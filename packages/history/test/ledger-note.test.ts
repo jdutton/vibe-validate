@@ -43,6 +43,15 @@ function expectRoundTrip(input: Record<string, unknown>): void {
   expect(expectRecord(serializeRecord(input as LedgerRecord))).toEqual(input);
 }
 
+/** A backslash, built from its code point so no source text holds an escape an editor could decode. */
+const BACKSLASH = String.fromCodePoint(92);
+
+/** A JSON key token spelling every character of `key` as a \uXXXX escape. */
+function unicodeEscapedKey(key: string): string {
+  const escaped = [...key].map(c => `${BACKSLASH}u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
+  return `"${escaped.join('')}"`;
+}
+
 /** Replaces the closing brace of a record's JSON with extra raw members. */
 function jsonWithRawMembers(raw: string, record: Record<string, unknown> = createFullRecord()): string {
   return `${JSON.stringify(record).slice(0, -1)},${raw}}`;
@@ -104,8 +113,16 @@ describe('parseNoteForDecision: duplicate keys', () => {
     expectBlocking(jsonWithRawMembers('"v":1'), 'duplicate-key');
   });
 
-  it('blocks a duplicate key spelled with a unicode escape', () => {
-    expectBlocking(jsonWithRawMembers(String.raw`"v":1`), 'duplicate-key');
+  it('blocks a duplicate v spelled with a unicode escape', () => {
+    const member = `${unicodeEscapedKey('v')}:1`;
+    expect(member).toBe(`"${BACKSLASH}u0076":1`);
+    expectBlocking(jsonWithRawMembers(member), 'duplicate-key: v');
+  });
+
+  it('blocks a duplicate runId spelled with unicode escapes', () => {
+    const member = `${unicodeEscapedKey('runId')}:"other"`;
+    expect(member.startsWith(`"${BACKSLASH}u0072${BACKSLASH}u0075`)).toBe(true);
+    expectBlocking(jsonWithRawMembers(member), 'duplicate-key: runId');
   });
 
   it('blocks a duplicate key inside a nested object', () => {
@@ -155,8 +172,25 @@ describe('parseNoteForDecision: whole-note and line handling', () => {
 
   it('ignores empty lines, CR-only lines and a final newline, keeping line numbers', () => {
     const line = JSON.stringify(createFullRecord());
-    const lines = expectLines(parseNoteForDecision(createNote('', line, '\r', '  ', line, ''), TREE));
-    expect(lines.map(l => [l.lineNo, l.kind])).toEqual([[2, 'record'], [5, 'record']]);
+    const lines = expectLines(parseNoteForDecision(createNote('', line, '\r', line, ''), TREE));
+    expect(lines.map(l => [l.lineNo, l.kind])).toEqual([[2, 'record'], [4, 'record']]);
+  });
+
+  it.each([
+    ['spaces', '  '],
+    ['a tab', '\t'],
+    ['spaces before CR', ' \r'],
+  ])('blocks a line of only %s (not one JSON object)', (_label, line) => {
+    expectBlocking(line, 'not-json');
+  });
+
+  it('blocks a byte-order mark on line 1 and on a later line, other lines readable', () => {
+    const bom = String.fromCodePoint(0xfeff);
+    const line = JSON.stringify(createFullRecord());
+    const bytes = createNote(`${bom}${line}`, line, `${bom}${line}`);
+    expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+    const lines = expectLines(parseNoteForDecision(bytes, TREE));
+    expect(lines.map(l => [l.lineNo, l.kind])).toEqual([[1, 'blocking'], [2, 'record'], [3, 'blocking']]);
   });
 
   it('keeps other lines readable beside a blocking one, in line order', () => {

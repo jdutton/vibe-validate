@@ -17,8 +17,11 @@ export type ClassifiedLine = { lineNo: number; record: LedgerRecord } | { lineNo
 
 export type ClassifiedNote = { unreadable: UnreadableCause } | { lines: ClassifiedLine[] };
 
-/** JSON's insignificant whitespace; a line of only this is empty and ignored. */
-const BLANK_LINE = /^[ \t\r]*$/;
+/**
+ * An empty line, or the bare CR a CRLF blank line leaves, is ignored. Any
+ * other whitespace-only line is not one JSON object, so it is blocking.
+ */
+const BLANK_LINE = /^\r?$/;
 
 /**
  * Classifies every non-empty line of a note.
@@ -34,7 +37,9 @@ export function classifyNote(bytes: Buffer, maxBytes: number, tree?: string): Cl
   }
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // ignoreBOM keeps a leading byte-order mark, so line 1 follows the same
+    // per-line rule as every other line (a BOM is not JSON: blocking).
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return { unreadable: 'not-utf8' };
   }
