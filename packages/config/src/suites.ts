@@ -55,6 +55,11 @@ interface RawStep {
   path: Path;
 }
 
+interface DeclaredSuite {
+  includes: string[];
+  optIn: unknown;
+}
+
 interface RawPhase {
   name: string;
   parallel: boolean;
@@ -63,8 +68,11 @@ interface RawPhase {
 interface RawConfigView {
   phases: RawPhase[];
   steps: RawStep[];
-  /** Declared suites, or undefined when `validation.suites` is absent or not an object. */
-  suites: Record<string, { includes: string[]; optIn: unknown }> | undefined;
+  /**
+   * Declared suites, or undefined when `validation.suites` is absent or not an object.
+   * A Map, so a user-supplied name never resolves through Object.prototype.
+   */
+  suites: Map<string, DeclaredSuite> | undefined;
   hookSuite: unknown;
   ciSuite: unknown;
 }
@@ -111,7 +119,7 @@ function viewRawConfig(raw: unknown): RawConfigView {
   }
   const suitesRecord = asRecord(validation['suites']);
   const suites = suitesRecord
-    ? Object.fromEntries(Object.entries(suitesRecord).map(([name, value]) => {
+    ? new Map(Object.entries(suitesRecord).map(([name, value]): [string, DeclaredSuite] => {
       const suite = asRecord(value) ?? {};
       return [name, { includes: strings(suite['includes']), optIn: suite['optIn'] }];
     }))
@@ -175,7 +183,7 @@ function stepLabel(step: RawStep): string {
 }
 
 function declaredList(view: RawConfigView): string {
-  return Object.keys(view.suites ?? {}).join(', ');
+  return [...(view.suites?.keys() ?? [])].join(', ');
 }
 
 /** `suites: []`, step suites without `validation.suites`, unknown step suites. */
@@ -196,7 +204,7 @@ function findStepSuiteIssues(view: RawConfigView): ConfigIssue[] {
       continue;
     }
     for (const [index, name] of strings(step.suites).entries()) {
-      if (!(name in view.suites)) {
+      if (!view.suites.has(name)) {
         issues.push({
           path: [...path, index],
           message: `unknown suite "${name}" in step "${stepLabel(step)}" suites; declared suites: ${declaredList(view)}`,
@@ -213,9 +221,10 @@ function includesClosure(view: RawConfigView, start: string): Set<string> {
   const pending = [start];
   while (pending.length > 0) {
     const name = pending.pop() as string;
-    if (closure.has(name) || !view.suites?.[name]) continue;
+    const suite = view.suites?.get(name);
+    if (closure.has(name) || !suite) continue;
     closure.add(name);
-    pending.push(...view.suites[name].includes);
+    pending.push(...suite.includes);
   }
   return closure;
 }
@@ -241,7 +250,7 @@ function findSuiteReferenceIssues(view: RawConfigView): ConfigIssue[] {
           message: `${label} "${name}" needs validation.suites; without declared suites only "${DEFAULT_SUITE}" exists`,
         });
       }
-    } else if (!(name in view.suites)) {
+    } else if (!view.suites.has(name)) {
       issues.push({ path, message: `unknown suite "${name}" in ${label}; declared suites: ${declaredList(view)}` });
     }
   }
@@ -268,12 +277,12 @@ function findSuiteDeclarationIssues(view: RawConfigView): ConfigIssue[] {
 
 /** Suite names that break the pattern, and `includes` naming an undeclared suite. */
 function findSuiteNameAndIncludesIssues(suites: DeclaredSuites): ConfigIssue[] {
-  const names = Object.keys(suites);
-  return names.flatMap((name) => [
+  const names = [...suites.keys()];
+  return [...suites].flatMap(([name, suite]) => [
     ...(SUITE_NAME_PATTERN.test(name)
       ? []
       : [{ path: [...SUITES_PATH, name], message: `suite name "${name}" must match ${SUITE_NAME_PATTERN.source}` }]),
-    ...suites[name].includes.flatMap((included, index) => (included in suites
+    ...suite.includes.flatMap((included, index) => (suites.has(included)
       ? []
       : [{
         path: [...SUITES_PATH, name, 'includes', index],
@@ -293,18 +302,19 @@ function findHookSuiteMissingIssues(view: RawConfigView): ConfigIssue[] {
 
 /** `default` declared, not optIn, and every other suite reachable from it or optIn. */
 function findDefaultSuiteIssues(view: RawConfigView, suites: DeclaredSuites): ConfigIssue[] {
-  if (!(DEFAULT_SUITE in suites)) {
+  const defaultSuite = suites.get(DEFAULT_SUITE);
+  if (!defaultSuite) {
     return [{ path: SUITES_PATH, message: 'validation.suites must declare `default` (the suite `vv validate` runs)' }];
   }
   const issues: ConfigIssue[] = [];
-  if (suites[DEFAULT_SUITE].optIn === true) {
+  if (defaultSuite.optIn === true) {
     issues.push({
       path: [...SUITES_PATH, DEFAULT_SUITE, 'optIn'],
       message: 'optIn is not allowed on `default`; default is what `vv validate` runs',
     });
   }
   const reachable = includesClosure(view, DEFAULT_SUITE);
-  const stranded = Object.keys(suites).filter((name) => !reachable.has(name) && suites[name].optIn !== true);
+  const stranded = [...suites].filter(([name, suite]) => !reachable.has(name) && suite.optIn !== true).map(([name]) => name);
   if (stranded.length > 0) {
     issues.push({
       path: SUITES_PATH,
@@ -316,7 +326,7 @@ function findDefaultSuiteIssues(view: RawConfigView, suites: DeclaredSuites): Co
 
 /** Suites whose `includes` closure selects no step. */
 function findEmptySuiteIssues(view: RawConfigView, suites: DeclaredSuites): ConfigIssue[] {
-  return Object.keys(suites).flatMap((name) => {
+  return [...suites.keys()].flatMap((name) => {
     const closure = includesClosure(view, name);
     const selectsAny = view.steps.some((step) => stepSuites(step).some((tag) => closure.has(tag)));
     return selectsAny
@@ -326,8 +336,8 @@ function findEmptySuiteIssues(view: RawConfigView, suites: DeclaredSuites): Conf
 }
 
 function findIncludesCycleIssues(suites: DeclaredSuites): ConfigIssue[] {
-  const edges = (name: string): string[] => suites[name].includes.filter((included) => included in suites);
-  return findCycles(Object.keys(suites), edges).map((cycle) => ({
+  const edges = (name: string): string[] => (suites.get(name)?.includes ?? []).filter((included) => suites.has(included));
+  return findCycles([...suites.keys()], edges).map((cycle) => ({
     path: [...SUITES_PATH, cycle[0], 'includes'],
     message: `validation.suites includes cycle: ${cycle.join(' -> ')}`,
   }));

@@ -314,6 +314,41 @@ describe('spec 2.16 startup errors through the real loader', () => {
   });
 });
 
+describe('only declared suite names are suites (Object.prototype names are not)', () => {
+  it('constructor as hook suite, ci suite, step suite and inside includes gives the unknown-suite error', async () => {
+    await expectLoadError(
+      createSuitesConfig({ hooks: { preCommit: { suite: 'constructor' } } }),
+      'unknown suite "constructor" in hooks.preCommit.suite',
+    );
+    await expectLoadError(createSuitesConfig({ ci: { suite: 'constructor' } }), 'unknown suite "constructor" in ci.suite');
+    await expectLoadError(
+      createSuitesConfig({ phases: [createPhase('Checks', [createStep('lint', { suites: ['constructor'] }), createStep('x', { suites: ['commit'] })])] }),
+      'unknown suite "constructor" in step "lint" suites',
+    );
+    await expectLoadError(
+      createSuitesConfig({ suites: { commit: {}, default: { includes: ['commit', 'constructor'] } } }),
+      'unknown suite "constructor" in validation.suites.default.includes',
+    );
+  });
+
+  it('toString in includes is a config error, not a throw', async () => {
+    const raw = createSuitesConfig({ suites: { commit: {}, default: { includes: ['commit', 'toString'] } } });
+    expect(() => findConfigIssues(raw)).not.toThrow();
+    const message = await expectLoadError(raw, 'unknown suite "toString" in validation.suites.default.includes');
+    expect(message).toContain('Invalid configuration');
+  });
+
+  it('negative control: constructor declared as a suite loads', async () => {
+    const config = await expectLoads(createSuitesConfig({
+      suites: { constructor: {}, default: { includes: ['constructor'] } },
+      phases: [createPhase('Checks', [createStep('lint', { suites: ['constructor'] }), createStep('unit')])],
+      hooks: { preCommit: { suite: 'constructor' } },
+      ci: { suite: 'constructor' },
+    }));
+    expect(declaredSuites(config)).toEqual(['constructor', 'default']);
+  });
+});
+
 describe('runScope (findConfigIssues until task 17b rejects it in the loader)', () => {
   const runScopeConfig = createPlainConfig([createStep('audit', { runScope: 'ci' }), createStep('lint')]);
 
