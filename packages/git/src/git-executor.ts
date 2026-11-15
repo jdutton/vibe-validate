@@ -41,6 +41,12 @@ export interface GitExecutionOptions {
   stdin?: string;
 
   /**
+   * Byte-exact mode; see {@link GitBinaryExecutionOptions}. Only `true` selects
+   * it, through the overload that returns a Buffer stdout.
+   */
+  binary?: false;
+
+  /**
    * Whether to ignore errors (return empty string instead of throwing)
    * @default false
    */
@@ -117,9 +123,39 @@ export interface GitExecutionOptions {
    * meant to be read as a value, and every existing caller compares it against
    * an untrimmed string.
    *
+   * Does not apply in binary mode ({@link GitBinaryExecutionOptions}), which
+   * never trims.
+   *
    * @default true
    */
   trimOutput?: boolean;
+}
+
+/**
+ * Options for byte-exact execution: `stdin` is a Buffer written as given and
+ * `stdout` comes back as a Buffer, so non-UTF-8 bytes, CR, trailing spaces and
+ * a missing final newline survive (spec 2.6: writers copy every byte).
+ *
+ * **Interaction with the string options:** binary mode never trims and never
+ * decodes stdout, so `trimOutput` and `encoding` do not apply. The type omits
+ * them; a caller that passes them anyway (untyped JS, a cast) gets them
+ * ignored, never a trimmed or decoded Buffer. `stderr` is still returned as an
+ * untrimmed string, for diagnostics only.
+ */
+export interface GitBinaryExecutionOptions extends Omit<GitExecutionOptions, 'binary' | 'stdin' | 'trimOutput' | 'encoding'> {
+  /** Select byte-exact mode. */
+  binary: true;
+  /** Bytes written to the command's standard input, unchanged. */
+  stdin?: Buffer;
+}
+
+/**
+ * Result of a binary-mode git command: as {@link GitExecutionResult}, with the
+ * raw stdout bytes.
+ */
+export interface GitBinaryExecutionResult extends Omit<GitExecutionResult, 'stdout'> {
+  /** Standard output, byte for byte, never trimmed or decoded. */
+  stdout: Buffer;
 }
 
 /**
@@ -179,6 +215,37 @@ function decodeOutput(
   return trimOutput ? { stdout: stdout.trim(), stderr: stderr.trim() } : { stdout, stderr };
 }
 
+/** The result type for an options type: a Buffer stdout exactly when `binary: true`. */
+export type GitResultFor<O> = O extends { binary: true } ? GitBinaryExecutionResult : GitExecutionResult;
+
+/**
+ * How stdout is captured. Binary mode overrides both string options, whatever
+ * the caller passed: it never decodes and never trims.
+ */
+function resolveOutputMode(options: GitExecutionOptions | GitBinaryExecutionOptions): {
+  binary: boolean;
+  encoding: BufferEncoding | 'buffer';
+  trimOutput: boolean;
+} {
+  const text = options.binary === true ? undefined : options;
+  return {
+    binary: text === undefined,
+    encoding: text ? (text.encoding ?? 'utf8') : 'buffer',
+    trimOutput: text ? (text.trimOutput ?? true) : false,
+  };
+}
+
+/** stdin is piped only when there is input; stderr is dropped when suppressed. */
+function stdioFor(hasStdin: boolean, suppressStderr: boolean): Array<'pipe' | 'ignore'> {
+  return [hasStdin ? 'pipe' : 'ignore', 'pipe', suppressStderr ? 'ignore' : 'pipe'];
+}
+
+/** spawnSync's stdout as a Buffer (empty when the stream was not captured). */
+function toBuffer(output: string | Buffer | null | undefined): Buffer {
+  if (Buffer.isBuffer(output)) return output;
+  return Buffer.from(output ?? '');
+}
+
 /**
  * Execute a git command securely using spawnSync with array arguments
  *
@@ -186,7 +253,9 @@ function decodeOutput(
  * git operations must go through this function or higher-level abstractions.
  *
  * @param args - Git command arguments (e.g., ['rev-parse', '--git-dir'])
- * @param options - Execution options
+ * @param options - Execution options. With `binary: true`, stdin is a Buffer,
+ *   stdout is returned as an untrimmed Buffer, and `trimOutput`/`encoding` are
+ *   ignored (see {@link GitBinaryExecutionOptions}).
  * @returns Execution result
  * @throws Error if command fails and ignoreErrors is false
  *
@@ -206,13 +275,13 @@ function decodeOutput(
  * executeGitCommand(['status'], { cwd: '/path/to/repo' });
  * ```
  */
-export function executeGitCommand(
+export function executeGitCommand<O extends GitExecutionOptions | GitBinaryExecutionOptions = GitExecutionOptions>(
   args: string[],
-  options: GitExecutionOptions = {}
-): GitExecutionResult {
+  options?: O
+): GitResultFor<O> {
+  const opts: GitExecutionOptions | GitBinaryExecutionOptions = options ?? {};
   const {
     timeout = GIT_TIMEOUT,
-    encoding = 'utf8',
     stdin,
     ignoreErrors = false,
     suppressStderr = false,
@@ -220,8 +289,8 @@ export function executeGitCommand(
     cwd,
     scrubGitEnv = false,
     maxBuffer = 10 * 1024 * 1024, // 10MB buffer
-    trimOutput = true,
-  } = options;
+  } = opts;
+  const { binary, encoding, trimOutput } = resolveOutputMode(opts);
 
   // Validate arguments
   if (!Array.isArray(args) || args.length === 0) {
@@ -243,12 +312,8 @@ export function executeGitCommand(
   };
 
   // Configure stdio
-  if (stdin === undefined) {
-    spawnOptions.stdio = ['ignore', 'pipe', suppressStderr ? 'ignore' : 'pipe'];
-  } else {
-    spawnOptions.input = stdin;
-    spawnOptions.stdio = ['pipe', 'pipe', suppressStderr ? 'ignore' : 'pipe'];
-  }
+  spawnOptions.stdio = stdioFor(stdin !== undefined, suppressStderr);
+  if (stdin !== undefined) spawnOptions.input = stdin;
 
   // Execute command
   // eslint-disable-next-line sonarjs/no-os-command-from-path -- git is a standard system command
@@ -279,8 +344,7 @@ export function executeGitCommand(
 
   // Handle errors
   if (success || ignoreErrors) {
-    return {
-      stdout,
+    const fields = {
       // Substituted only when git said nothing itself, so a real stderr is never
       // overwritten. This is what makes the diagnostic reach callers that format
       // the failure from `stderr` alone — `withStagedTempIndex` below throws
@@ -291,6 +355,12 @@ export function executeGitCommand(
       success,
       ...(spawnError === undefined ? {} : { error: spawnError }),
     };
+    const executed: GitExecutionResult | GitBinaryExecutionResult = binary
+      ? { ...fields, stdout: toBuffer(result.stdout) }
+      : { ...fields, stdout };
+    // The conditional return type cannot be narrowed by `binary` at compile time;
+    // resolveOutputMode makes `binary` true exactly when O has `binary: true`.
+    return executed as GitResultFor<O>;
   }
 
   const errorMessage = spawnMessage || stderr || stdout || 'Git command failed';

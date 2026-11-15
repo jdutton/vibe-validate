@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+  executeGitCommand,
   validateGitRef,
   validateNotesRef,
   validateTreeHash,
@@ -157,5 +158,34 @@ describe('git-executor - validateTreeHash - command injection prevention', () =>
 
   it('should reject empty hashes', () => {
     expect(() => validateTreeHash('')).toThrow('non-empty string');
+  });
+});
+
+/** `git hash-object` of BYTES below, computed once with git 2.54. */
+const BYTES_BLOB_ID = 'c6d3d99e538792d6b1b155897134af09a8ed8a86';
+
+describe('git-executor - executeGitCommand binary mode', () => {
+  const BYTES = Buffer.from([0x20, 0xff, 0x0d, 0x0a, 0x00, 0x20, 0x0a]);
+
+  it('passes Buffer stdin byte for byte and returns stdout as an untrimmed Buffer', () => {
+    const result = executeGitCommand(['hash-object', '--stdin'], { binary: true, stdin: BYTES });
+    expect(Buffer.isBuffer(result.stdout)).toBe(true);
+    expect(result.stdout.toString()).toBe(`${BYTES_BLOB_ID}\n`);
+  });
+
+  it('never trims, even when trimOutput and encoding are passed', () => {
+    const options = { binary: true, stdin: BYTES, trimOutput: true, encoding: 'hex' } as unknown as Parameters<
+      typeof executeGitCommand
+    >[1] & { binary: true };
+    const result = executeGitCommand(['hash-object', '--stdin'], options);
+    expect(result.stdout.toString()).toBe(`${BYTES_BLOB_ID}\n`);
+  });
+
+  it('returns a Buffer stdout on failure with ignoreErrors and throws without it', () => {
+    const args = ['hash-object', '--no-such-option'];
+    const result = executeGitCommand(args, { binary: true, ignoreErrors: true, suppressStderr: true });
+    expect(result.success).toBe(false);
+    expect(Buffer.isBuffer(result.stdout)).toBe(true);
+    expect(() => executeGitCommand(args, { binary: true, suppressStderr: true })).toThrow(/Git command failed/);
   });
 });

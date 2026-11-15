@@ -87,7 +87,9 @@ export {
   validateNotesRef,
   validateTreeHash,
   type GitExecutionOptions,
-  type GitExecutionResult
+  type GitExecutionResult,
+  type GitBinaryExecutionOptions,
+  type GitBinaryExecutionResult
 } from './git-executor.js';
 
 // Git notes operations (high-level abstraction)
@@ -104,6 +106,31 @@ export {
   mergeAppendRuns,
 } from './git-notes.js';
 export type { NoteMergeStrategy } from './git-notes.js';
+
+// Verdict ledger plumbing (refs/vibe-validate/ledger, compare-and-swap writes)
+export {
+  LEDGER_REF,
+  LedgerObjectMissingError,
+  notePath,
+  readLedgerNote,
+  openLedgerSession,
+  readLedgerObjects,
+  hashObject,
+  mkTree,
+  commitTree,
+  updateRefCas,
+  deleteRefCas,
+  listRefs,
+  deleteRefsTransaction,
+  lsTreeNames,
+  diffNameOnly,
+  revParseDisplay,
+  refLockFiles,
+  type NoteRead,
+  type TreeEntry,
+  type LedgerTipRead,
+  type LedgerSession
+} from './ledger-plumbing.js';
 
 // Git staging detection (prevent partially staged files in pre-commit)
 export {
