@@ -18,6 +18,20 @@ export type {
 
 export { DEFAULT_HISTORY_CONFIG } from './types.js';
 
+// Ledger (0.21). The decision reader (ledger-note.ts) is deliberately not
+// exported: only the cache-hit decision may import it (spec 3.4).
+export type { LedgerRecord, LedgerStepEntry } from './types.js';
+export {
+  LEDGER_RECORD_VERSION,
+  MAX_NOTE_BYTES,
+  KNOWN_OUTCOMES,
+  COVERING_OUTCOMES,
+  LedgerRecordSchema,
+  LedgerStepEntrySchema,
+  serializeRecord,
+} from './ledger-schema.js';
+export { readNoteForDisplay, type DisplayRecord, type DisplayNote } from './ledger-display.js';
+
 // Recorder
 export {
   recordValidationHistory,

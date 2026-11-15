@@ -15,6 +15,9 @@ export type {
   RunCacheNote,
 } from './schemas.js';
 
+// Ledger record types (0.21; one schema per record version in ledger-schema.ts)
+export type { LedgerRecord, LedgerStepEntry } from './ledger-schema.js';
+
 export {
   ValidationRunSchema,
   HistoryNoteSchema,
