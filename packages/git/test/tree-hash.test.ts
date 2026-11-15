@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, unlinkSync, readdirSync, statSync, type Stats
 import { join, dirname } from 'node:path';
 
 import * as utils from '@vibe-validate/utils';
-import { mkdirSyncReal } from '@vibe-validate/utils';
+import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import * as gitExecutor from '../src/git-executor.js';
@@ -822,10 +822,30 @@ describe('getGitTreeHash with submodules (integration)', () => {
   });
 });
 
-/** A `runGit` stub answering `git submodule status` with `result`, recording each call. */
-function createSubmoduleStatusRunner(result: gitExecutor.GitExecutionResult) {
-  return vi.fn((_args: string[], _options?: { ignoreErrors?: boolean; maxBuffer?: number }) => result);
+/** `git ls-files --stage` failing, so a cause falls back to git's own error text. */
+const LS_FILES_FAILED = { success: false, stdout: '', stderr: 'fatal: index unreadable', exitCode: 128 };
+
+/**
+ * A `runGit` stub answering `git submodule status` with `status` and
+ * `git ls-files --stage` with `lsFiles`, recording each call.
+ */
+function createSubmoduleStatusRunner(
+  status: gitExecutor.GitExecutionResult,
+  lsFiles: gitExecutor.GitExecutionResult = LS_FILES_FAILED,
+) {
+  return vi.fn((args: string[], _options?: { ignoreErrors?: boolean; maxBuffer?: number }) =>
+    args[0] === 'ls-files' ? lsFiles : status);
 }
+
+/** A top level with no `.gitmodules`, so no gitlink is mapped. */
+const NO_GITMODULES_ROOT = join(normalizedTmpdir(), 'vv-no-such-repo-for-gitmodules');
+
+const UNMAPPED_STATUS_FAILURE = {
+  success: false,
+  stdout: '',
+  stderr: "fatal: no submodule mapping found in .gitmodules for path 'vendor/emb'\n",
+  exitCode: 128,
+};
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
@@ -844,7 +864,7 @@ describe('getSubmodules', () => {
       exitCode: 0,
     });
 
-    const listing = getSubmodules({ runGit });
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
 
     expect(listing).toEqual({
       ok: true,
@@ -867,7 +887,7 @@ describe('getSubmodules', () => {
   it('reports no submodules only when the listing itself succeeds empty', () => {
     const runGit = createSubmoduleStatusRunner(NO_SUBMODULES);
 
-    expect(getSubmodules({ runGit })).toEqual({ ok: true, submodules: [] });
+    expect(getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT })).toEqual({ ok: true, submodules: [] });
     expect(runGit).toHaveBeenCalledTimes(1);
     expect(gitExecutor.executeGitCommand).not.toHaveBeenCalled();
   });
@@ -876,19 +896,56 @@ describe('getSubmodules', () => {
   // fails", whose silent half read a non-zero exit as "no submodules". An
   // unmapped gitlink is exactly what makes the listing exit 128.
   it('a non-zero exit is unknown, naming the unmapped gitlink path', () => {
-    const runGit = createSubmoduleStatusRunner({
-      success: false,
-      stdout: '',
-      stderr: "fatal: no submodule mapping found in .gitmodules for path 'vendor/emb'\n",
-      exitCode: 128,
-    });
+    const runGit = createSubmoduleStatusRunner(UNMAPPED_STATUS_FAILURE);
 
-    const listing = getSubmodules({ runGit });
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
 
     expect(listing.ok).toBe(false);
     const cause = listing.ok ? '' : listing.cause;
     expect(cause).toContain("'vendor/emb'");
     expect(cause).toContain('160000');
+  });
+
+  // git stops at the first unmapped gitlink, so one `ls-files --stage` on the
+  // same (temporary) index names them all.
+  it('a failed listing names every unmapped gitlink the index holds', () => {
+    const runGit = createSubmoduleStatusRunner(UNMAPPED_STATUS_FAILURE, {
+      success: true,
+      stdout: [`160000 ${SHA_A} 0\tvendor/emb`, `100644 ${SHA_B} 0\tREADME.md`, `160000 ${SHA_C} 0\tvendor/two`, ''].join('\u0000'),
+      stderr: '',
+      exitCode: 0,
+    });
+
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
+
+    expect(listing).toEqual({
+      ok: false,
+      cause: "unmapped gitlink (mode 160000) with no .gitmodules entry at 'vendor/emb', 'vendor/two'",
+    });
+    expect(runGit.mock.calls.map(([args]) => args)).toEqual([['submodule', 'status'], ['ls-files', '--stage', '-z']]);
+  });
+
+  it("falls back to git's own error text when the index listing fails too", () => {
+    const runGit = createSubmoduleStatusRunner(UNMAPPED_STATUS_FAILURE, LS_FILES_FAILED);
+
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
+
+    expect(listing).toEqual({
+      ok: false,
+      cause: "unmapped gitlink (mode 160000) with no .gitmodules entry at 'vendor/emb'",
+    });
+  });
+
+  it('runs the index listing only after git submodule status fails', () => {
+    const runGit = createSubmoduleStatusRunner({
+      success: true,
+      stdout: ` ${SHA_A} libs/a (heads/main)\n-${SHA_B} libs/b\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+
+    expect(getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT }).ok).toBe(true);
+    expect(runGit.mock.calls.map(([args]) => args)).toEqual([['submodule', 'status']]);
   });
 
   it('a non-zero exit for any other reason is unknown, naming the failed command and its stderr', () => {
@@ -899,7 +956,7 @@ describe('getSubmodules', () => {
       exitCode: 1,
     });
 
-    const listing = getSubmodules({ runGit });
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
 
     expect(listing).toEqual({
       ok: false,
@@ -920,7 +977,7 @@ describe('getSubmodules', () => {
       error: new Error('stdout maxBuffer length exceeded'),
     });
 
-    const listing = getSubmodules({ runGit });
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
 
     expect(listing.ok).toBe(false);
     expect(listing.ok ? '' : listing.cause).toContain('maxBuffer');
@@ -936,7 +993,7 @@ describe('getSubmodules', () => {
       exitCode: 0,
     });
 
-    const listing = getSubmodules({ runGit });
+    const listing = getSubmodules({ runGit, repoRoot: NO_GITMODULES_ROOT });
 
     expect(listing.ok).toBe(false);
     expect(listing.ok ? '' : listing.cause).toContain('something unexpected');

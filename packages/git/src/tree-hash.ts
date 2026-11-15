@@ -14,6 +14,7 @@
  * shared with {@link "./tree-snapshot".getGitTreeSnapshot}.
  */
 
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { executeGitCommand } from './git-executor.js';
@@ -289,16 +290,69 @@ function parseSubmoduleStatusLine(line: string): SubmoduleInfo | null {
 /** git's message for a gitlink with no `.gitmodules` entry. */
 const UNMAPPED_GITLINK = /no submodule mapping found in \.gitmodules for path '([^']+)'/g;
 
+function unmappedGitlinkCause(paths: string[]): string {
+  const quoted = paths.map((path) => "'" + path + "'").join(', ');
+  return `unmapped gitlink (mode 160000) with no .gitmodules entry at ${quoted}`;
+}
+
+/** The value of a `path = <value>` line in `.gitmodules`, or null for any other line. */
+function parseGitmodulesPathLine(line: string): string | null {
+  const equals = line.indexOf('=');
+  if (equals < 0 || line.slice(0, equals).trim() !== 'path') return null;
+  return line.slice(equals + 1).trim() || null;
+}
+
 /**
- * Explain a failed `git submodule status`, naming every unmapped gitlink path
- * git reported, or the failed command and its stderr.
+ * Explain a failed `git submodule status` from its own output: every unmapped
+ * gitlink path git reported (it stops at the first), or the failed command and
+ * its stderr.
  */
 function describeListingFailure(stderr: string, exitCode: number): string {
-  const unmapped = [...stderr.matchAll(UNMAPPED_GITLINK)].map((match) => `'${match[1]}'`);
-  if (unmapped.length > 0) {
-    return `unmapped gitlink (mode 160000) with no .gitmodules entry at ${unmapped.join(', ')}`;
-  }
+  const unmapped = [...stderr.matchAll(UNMAPPED_GITLINK)].map((match) => match[1] ?? '');
+  if (unmapped.length > 0) return unmappedGitlinkCause(unmapped);
   return `git submodule status failed (exit ${exitCode}): ${stderr.trim()}`;
+}
+
+/** The submodule paths `.gitmodules` at the top level maps; none when it is absent. */
+function readGitmodulesPaths(repoRoot: string): Set<string> {
+  let content: string;
+  try {
+    content = readFileSync(join(repoRoot, '.gitmodules'), 'utf-8');
+  } catch {
+    return new Set();
+  }
+  const paths = new Set<string>();
+  for (const line of content.split(/\r?\n/)) {
+    const path = parseGitmodulesPathLine(line);
+    if (path) paths.add(path);
+  }
+  return paths;
+}
+
+/**
+ * Every gitlink (mode 160000) in the temporary index that `.gitmodules` does not
+ * map, from one `git ls-files --stage`. Run only after the listing failed, so a
+ * successful hash never pays for it.
+ *
+ * @returns The unmapped paths, or null when the index could not be read
+ */
+function findUnmappedGitlinks(context: Pick<StagedIndexContext, 'runGit' | 'repoRoot'>): string[] | null {
+  const staged = context.runGit(['ls-files', '--stage', '-z'], {
+    ignoreErrors: true,
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (!staged.success || staged.error) return null;
+
+  const mapped = readGitmodulesPaths(context.repoRoot);
+  const unmapped: string[] = [];
+  for (const entry of staged.stdout.split('\0')) {
+    // "<mode> <object> <stage>\t<path>"
+    const tab = entry.indexOf('\t');
+    if (tab < 0 || !entry.startsWith('160000 ')) continue;
+    const path = entry.slice(tab + 1);
+    if (!mapped.has(path) && !unmapped.includes(path)) unmapped.push(path);
+  }
+  return unmapped;
 }
 
 /**
@@ -315,12 +369,16 @@ function describeListingFailure(stderr: string, exitCode: number): string {
  *                 ^^^^^^  ^^^^^^^^^ (description)
  *                 hash    path
  *
- * @param context - The staged index's `runGit`
+ * git names only the first unmapped gitlink before exiting, so after a non-zero
+ * exit one `git ls-files --stage` on the same index finds every one; if that
+ * fails too, git's own error text is the cause.
+ *
+ * @param context - The staged index's `runGit` and the top level holding `.gitmodules`
  * @returns The listed submodules, or the cause of the failure
  *
  * @internal Exported for testing
  */
-export function getSubmodules(context: Pick<StagedIndexContext, 'runGit'>): SubmoduleListing {
+export function getSubmodules(context: Pick<StagedIndexContext, 'runGit' | 'repoRoot'>): SubmoduleListing {
   const result = context.runGit(['submodule', 'status'], {
     ignoreErrors: true,
     // ~60 bytes per submodule, so the 10 MiB default only runs out somewhere
@@ -332,7 +390,13 @@ export function getSubmodules(context: Pick<StagedIndexContext, 'runGit'>): Subm
     return { ok: false, cause: `git submodule status could not run: ${result.error.message}` };
   }
   if (!result.success) {
-    return { ok: false, cause: describeListingFailure(result.stderr, result.exitCode) };
+    const unmapped = findUnmappedGitlinks(context);
+    return {
+      ok: false,
+      cause: unmapped && unmapped.length > 0
+        ? unmappedGitlinkCause(unmapped)
+        : describeListingFailure(result.stderr, result.exitCode),
+    };
   }
 
   const submodules: SubmoduleInfo[] = [];

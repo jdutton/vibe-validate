@@ -126,9 +126,24 @@ describe('tree hash submodule map', () => {
     const result = await hashIn(outer);
 
     expect(result.submodules).toBe('unknown');
-    expect(result.submoduleUnknownCause).toContain('emb');
+    expect(result.submoduleUnknownCause).toContain("'emb'");
+    // `b` is mapped in .gitmodules, so it is not named as unmapped.
+    expect(result.submoduleUnknownCause).not.toContain("'b'");
     expect(result.submoduleHashes).toBeUndefined();
   }, SUBMODULE_TIMEOUT_MS);
+
+  it('two embedded repos with no .gitmodules: the cause names both paths', async () => {
+    const outer = createRepo('outer');
+    createRepo(join('outer', 'emb-one'));
+    createRepo(join('outer', 'vendor', 'emb-two'));
+
+    const result = await hashIn(outer);
+
+    expect(result.submodules).toBe('unknown');
+    expect(result.submoduleUnknownCause).toBe(
+      "unmapped gitlink (mode 160000) with no .gitmodules entry at 'emb-one', 'vendor/emb-two'",
+    );
+  });
 
   it('nested submodule appears under its full path', async () => {
     const outer = createNestedFixture();
