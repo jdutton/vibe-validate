@@ -449,15 +449,18 @@ export function deleteRefCas(ref: string, old: string): boolean {
  * List the commit refs matching a `for-each-ref` pattern with their committer
  * time. Refs that do not point at a commit are left out.
  *
- * @param pattern - A `for-each-ref` pattern, e.g. `refs/notes/vibe-validate/`
+ * @param pattern - A `for-each-ref` pattern, e.g. `refs/notes/vibe-validate/`,
+ *   or several, all answered by the one spawn
  * @throws Error when `for-each-ref` fails
  */
-export function listRefs(pattern: string): Array<{ ref: string; oid: string; committerUnix: number }> {
-  validateGitRef(pattern);
+export function listRefs(pattern: string | readonly string[]): Array<{ ref: string; oid: string; committerUnix: number }> {
+  const patterns = typeof pattern === 'string' ? [pattern] : [...pattern];
+  if (patterns.length === 0) throw new Error('listRefs needs at least one pattern');
+  for (const candidate of patterns) validateGitRef(candidate);
   const output = runText([
     'for-each-ref',
     '--format=%(objecttype)%00%(refname)%00%(objectname)%00%(committerdate:unix)',
-    pattern,
+    ...patterns,
   ]);
   return output
     .split('\n')

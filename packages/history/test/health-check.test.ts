@@ -9,7 +9,7 @@
 import * as git from '@vibe-validate/git';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-import { checkHistoryHealth } from '../src/health-check.js';
+import { checkHistoryHealth, checkLedgerHealth } from '../src/health-check.js';
 
 // Mock @vibe-validate/git module
 vi.mock('@vibe-validate/git');
@@ -69,7 +69,7 @@ function mockHealthCheckScenario(noteCount: number, ageDate: string | null): voi
  * @param expected - Expected values
  */
 function expectHealthCheckResult(
-  result: Awaited<ReturnType<typeof checkHistoryHealth>>,
+  result: Awaited<ReturnType<typeof checkHistoryHealth>> | ReturnType<typeof checkLedgerHealth>,
   expected: {
     totalNotes: number;
     oldNotesCount: number;
@@ -308,5 +308,46 @@ describe('checkHistoryHealth', () => {
       // oldNotesCount should be totalNotes (estimate: all are old)
       expect(result.oldNotesCount).toBe(50);
     });
+  });
+});
+
+describe('checkLedgerHealth (one spawn, count only; ambiguity 9)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('counts ledger notes with one ls-tree and nothing else', () => {
+    vi.mocked(git.lsTreeNames).mockReturnValue(createFakeHashes(3));
+    const result = checkLedgerHealth();
+    expect(git.lsTreeNames).toHaveBeenCalledTimes(1);
+    expect(git.lsTreeNames).toHaveBeenCalledWith('refs/vibe-validate/ledger');
+    expect(git.executeGitCommand).not.toHaveBeenCalled();
+    expect(git.listNoteObjects).not.toHaveBeenCalled();
+    expectHealthCheckResult(result, { totalNotes: 3, oldNotesCount: 0, shouldWarn: false });
+  });
+
+  it('warns above warnAfterCount (default 1000) with a prune command the new parser accepts', () => {
+    vi.mocked(git.lsTreeNames).mockReturnValue(createFakeHashes(1001));
+    expectHealthCheckResult(checkLedgerHealth(), {
+      totalNotes: 1001,
+      oldNotesCount: 0,
+      shouldWarn: true,
+      warningContains: ['1001 notes', 'history prune --older-than 90'],
+      warningNotContains: ['days"'],
+    });
+    vi.mocked(git.lsTreeNames).mockReturnValue(createFakeHashes(1000));
+    expect(checkLedgerHealth().shouldWarn).toBe(false);
+  });
+
+  it('honours a lower warnAfterCount', () => {
+    vi.mocked(git.lsTreeNames).mockReturnValue(createFakeHashes(6));
+    expect(checkLedgerHealth(5).shouldWarn).toBe(true);
+  });
+
+  it('with no ledger (ls-tree fails) reports nothing to warn about', () => {
+    vi.mocked(git.lsTreeNames).mockImplementation(() => {
+      throw new Error('git ls-tree failed with exit code 128');
+    });
+    expectHealthCheckResult(checkLedgerHealth(), { totalNotes: 0, oldNotesCount: 0, shouldWarn: false });
   });
 });

@@ -245,6 +245,18 @@ describe('listings', () => {
     ]);
   });
 
+  it('listRefs passes several patterns to one for-each-ref', () => {
+    stubGit('');
+    expect(listRefs(['refs/notes/a', 'refs/notes/b'])).toEqual([]);
+    expect(executeGitCommand).toHaveBeenCalledTimes(1);
+    expect(gitCall().args.slice(-2)).toEqual(['refs/notes/a', 'refs/notes/b']);
+  });
+
+  it('listRefs refuses an empty pattern list, which would list every ref', () => {
+    expect(() => listRefs([])).toThrow(/at least one pattern/);
+    expect(executeGitCommand).not.toHaveBeenCalled();
+  });
+
   it('listRefs throws when for-each-ref fails', () => {
     stubGit('', 128);
     expect(() => listRefs('refs/notes/')).toThrow(/for-each-ref/);

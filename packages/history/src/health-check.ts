@@ -6,7 +6,7 @@
  * - git log on the notes ref: single spawn to check last modification time
  */
 
-import { listNoteObjects, executeGitCommand } from '@vibe-validate/git';
+import { listNoteObjects, executeGitCommand, LEDGER_REF, lsTreeNames } from '@vibe-validate/git';
 import type { NotesRef } from '@vibe-validate/git';
 
 import type { HealthCheckResult, HistoryConfig } from './types.js';
@@ -92,5 +92,38 @@ export async function checkHistoryHealth(
     oldNotesCount,
     shouldWarn,
     warningMessage,
+  };
+}
+
+/**
+ * Ledger history health (spec 2.12): one `git ls-tree -r --name-only` counts
+ * the notes under `refs/vibe-validate/ledger`. Callers run it after an
+ * executing verdict only. One listing can count notes but not age them, so
+ * the warning is count-only (ambiguity 9) and `oldNotesCount` is always 0.
+ *
+ * @param warnAfterCount - Warn above this many notes (default 1000, as main)
+ * @returns Never throws; with no ledger (or any listing failure) there is nothing to warn about
+ */
+export function checkLedgerHealth(
+  warnAfterCount: number = DEFAULT_HISTORY_CONFIG.retention.warnAfterCount
+): HealthCheckResult {
+  let totalNotes = 0;
+  try {
+    totalNotes = lsTreeNames(LEDGER_REF).length;
+  } catch {
+    // No ledger yet: ls-tree exits non-zero. Health is a hint, never a failure.
+  }
+  const shouldWarn = totalNotes > warnAfterCount;
+  return {
+    totalNotes,
+    oldNotesCount: 0,
+    shouldWarn,
+    ...(shouldWarn
+      ? {
+          warningMessage:
+            `Validation history has grown large (${totalNotes} notes)\n` +
+            `   Consider pruning: vibe-validate history prune --older-than 90`,
+        }
+      : {}),
   };
 }

@@ -51,6 +51,23 @@ export {
   type CasAttemptResult,
   type CasRetryOutcome,
 } from './ledger-writer.js';
+export {
+  parseOlderThan,
+  parsePruneTree,
+  pruneLedgerByAge,
+  pruneLedgerTree,
+  deleteLedger,
+  type PruneDeps,
+  type PruneOutcome,
+} from './ledger-prune.js';
+export {
+  OLD_REFS,
+  OLD_REF_IDLE_DAYS,
+  cleanupOldRefs,
+  listOldRefs,
+  type OldRef,
+  type OldRefsDeps,
+} from './old-refs.js';
 export { stepFingerprint, effectiveWorkingDirectory, type FingerprintInput } from './fingerprint.js';
 export {
   computeRuntime,
@@ -90,7 +107,7 @@ export {
 export { pruneHistoryByAge, pruneAllHistory, pruneLegacyNotes, pruneAllRunCache } from './pruner.js';
 
 // Health check
-export { checkHistoryHealth } from './health-check.js';
+export { checkHistoryHealth, checkLedgerHealth } from './health-check.js';
 
 // Truncate
 export { truncateValidationOutput } from './truncate.js';

@@ -6,58 +6,42 @@
  * each test makes its repository the cwd and restores both afterwards.
  */
 
-import { existsSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 
-import { executeGitCommand, readLedgerNote, stripGitEnv } from '@vibe-validate/git';
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readLedgerNote } from '@vibe-validate/git';
+import { mkdirSyncReal } from '@vibe-validate/utils';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { readNoteForDisplay } from '../src/ledger-display.js';
 import type { LedgerRecord } from '../src/ledger-schema.js';
 import { withholdPasses, writeLedgerRecord, type WriteOutcome, type WriterDeps } from '../src/ledger-writer.js';
 
 import { createFullRecord, createStepEntry } from './helpers/ledger-fixtures.js';
+import {
+  backendLockPath,
+  BACKENDS,
+  createInjectedClock,
+  expectBlockedByStaleLock,
+  LEDGER,
+  ledgerTip,
+  runGit,
+  seedNote,
+  setupRepository as setupRepositoryIn,
+  skipUnsupportedBackend,
+  useScratchRepositories,
+  type Backend,
+} from './helpers/ledger-repo.js';
 
-type Backend = 'files' | 'reftable';
-
-const LEDGER = 'refs/vibe-validate/ledger';
 const SHA1_TREE = `5e${'7'.repeat(38)}`;
 const SHA256_TREE = `5e${'7'.repeat(62)}`;
 
-/** reftable needs git 2.45 or later; older git skips that backend with a logged reason. */
-const REFTABLE_SUPPORTED = (() => {
-  // "git version 2.54.0 (Apple Git-157)"
-  const [major = 0, minor = 0] = executeGitCommand(['version']).stdout.replace('git version ', '').split('.').map(Number);
-  return major > 2 || (major === 2 && minor >= 45);
-})();
-if (!REFTABLE_SUPPORTED) console.warn('ledger-writer: git is older than 2.45; reftable backend skipped');
-
-let scratch: string;
-let homeCwd: string;
-let envSnapshot: NodeJS.ProcessEnv;
-
-/** Fixture git in `repo`, isolated from any repository an outer hook exported. */
-function runGit(repo: string, args: string[]): string {
-  return executeGitCommand(['-c', 'user.name=fixture', '-c', 'user.email=fixture@test', ...args], {
-    cwd: repo,
-    scrubGitEnv: true,
-    suppressStderr: true,
-  }).stdout;
-}
+const scratch = useScratchRepositories('vv-ledger-writer-');
 
 /** A new repository on the given backend; it becomes the process cwd. */
 function setupRepository(backend: Backend, objectFormat: 'sha1' | 'sha256' = 'sha1', name = 'repo'): string {
-  const repo = mkdirSyncReal(join(scratch, `${name}-${backend}-${objectFormat}`), { recursive: true });
-  runGit(repo, ['init', '-q', `--ref-format=${backend}`, `--object-format=${objectFormat}`]);
-  process.chdir(repo);
-  return repo;
-}
-
-/** The ledger tip in `repo`, or '' when the ref does not exist. */
-function ledgerTip(repo: string): string {
-  return executeGitCommand(['rev-parse', '-q', '--verify', LEDGER], { cwd: repo, scrubGitEnv: true, ignoreErrors: true }).stdout;
+  return setupRepositoryIn(scratch(), backend, objectFormat, name);
 }
 
 /** A full record for `tree` whose one step has `outcome`. */
@@ -72,15 +56,6 @@ function readNoteBytes(tree: string): Buffer | null {
   return read.kind === 'bytes' ? read.bytes : null;
 }
 
-/** Publish a note holding exactly `bytes` for `tree`, as a foreign tool might. */
-function seedNote(repo: string, tree: string, bytes: Buffer): void {
-  const options = { cwd: repo, scrubGitEnv: true } as const;
-  const blob = executeGitCommand(['hash-object', '-w', '--stdin'], { ...options, binary: true, stdin: bytes }).stdout.toString('utf8').trim();
-  const subtree = executeGitCommand(['mktree'], { ...options, stdin: `100644 blob ${blob}\t${tree.slice(2)}\n` }).stdout;
-  const top = executeGitCommand(['mktree'], { ...options, stdin: `040000 tree ${subtree}\t${tree.slice(0, 2)}\n` }).stdout;
-  runGit(repo, ['update-ref', LEDGER, runGit(repo, ['commit-tree', top, '-m', 'seed'])]);
-}
-
 /** The runIds of the records in the note for `tree`, in line order. */
 function readRunIds(tree: string): string[] {
   const bytes = readNoteBytes(tree);
@@ -93,27 +68,6 @@ async function writeRecord(tree: string, runId: string, deps?: WriterDeps): Prom
   const outcome = await writeLedgerRecord(tree, () => createRecord(tree, runId), deps);
   expect(outcome.kind).toBe('committed');
   return outcome;
-}
-
-/** The ref lock that blocks a ledger update on each backend (2.6). */
-function backendLockPath(repo: string, backend: Backend): string {
-  return backend === 'files'
-    ? join(repo, '.git', 'refs', 'vibe-validate', 'ledger.lock')
-    : join(repo, '.git', 'reftable', 'tables.list.lock');
-}
-
-/** A clock that moves only when the writer sleeps; `onSleep` runs before each sleep returns. */
-function createInjectedClock(onSleep?: (count: number) => Promise<void> | void): WriterDeps {
-  let time = 0;
-  let count = 0;
-  return {
-    now: () => time,
-    random: () => 1,
-    sleep: async (ms: number) => {
-      time += ms;
-      await onSleep?.(++count);
-    },
-  };
 }
 
 /**
@@ -140,7 +94,7 @@ async function waitForFile(path: string, timeoutMs = 20_000): Promise<void> {
  * that waits for a release file. `release()` lets it commit.
  */
 async function holdUnrelatedRefUpdate(repo: string, oid: string): Promise<{ release: () => Promise<boolean> }> {
-  const marks = mkdirSyncReal(join(scratch, 'marks'), { recursive: true }).replaceAll('\\', '/');
+  const marks = mkdirSyncReal(join(scratch(), 'marks'), { recursive: true }).replaceAll('\\', '/');
   const hook = [
     '#!/bin/sh',
     'test "$1" = prepared || exit 0',
@@ -171,29 +125,8 @@ async function holdUnrelatedRefUpdate(repo: string, oid: string): Promise<{ rele
   };
 }
 
-beforeEach(() => {
-  homeCwd = process.cwd();
-  envSnapshot = { ...process.env };
-  scratch = mkdtempSync(join(normalizedTmpdir(), 'vv-ledger-writer-'));
-  // An outer hook's GIT_DIR would point every ambient spawn elsewhere.
-  for (const key of Object.keys(process.env)) {
-    if (!(key in stripGitEnv(process.env))) delete process.env[key];
-  }
-});
-
-afterEach(() => {
-  process.chdir(homeCwd);
-  for (const key of Object.keys(process.env)) {
-    if (!(key in envSnapshot)) delete process.env[key];
-  }
-  Object.assign(process.env, envSnapshot);
-  rmSync(scratch, { recursive: true, force: true });
-});
-
-describe.each<Backend>(['files', 'reftable'])('ledger writer (%s refs)', (backend) => {
-  beforeEach((context) => {
-    if (backend === 'reftable' && !REFTABLE_SUPPORTED) context.skip();
-  });
+describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
+  beforeEach((context) => skipUnsupportedBackend(backend, context));
 
   it('first write is a root commit: parentless, created with an empty old value', async () => {
     const repo = setupRepository(backend);
@@ -221,7 +154,7 @@ describe.each<Backend>(['files', 'reftable'])('ledger writer (%s refs)', (backen
     for (const key of ['HOME', 'USERPROFILE', 'EMAIL', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']) {
       delete process.env[key];
     }
-    process.env.XDG_CONFIG_HOME = mkdirSyncReal(join(scratch, 'no-config'), { recursive: true });
+    process.env.XDG_CONFIG_HOME = mkdirSyncReal(join(scratch(), 'no-config'), { recursive: true });
     process.env.GIT_CONFIG_NOSYSTEM = '1';
     await writeRecord(SHA1_TREE, 'anonymous');
     expect(runGit(repo, ['cat-file', '-p', ledgerTip(repo)])).toMatch(/^committer vibe-validate <vibe-validate@localhost> /m);
@@ -376,19 +309,7 @@ describe.each<Backend>(['files', 'reftable'])('ledger writer (%s refs)', (backen
   it('a lock file held through the budget gives write-failed naming the file and its age', async () => {
     const repo = setupRepository(backend);
     await writeRecord(SHA1_TREE, 'first');
-    const tip = ledgerTip(repo);
-    const lock = backendLockPath(repo, backend);
-    writeFileSync(lock, '');
-    const twoMinutesAgo = new Date(Date.now() - 120_000);
-    utimesSync(lock, twoMinutesAgo, twoMinutesAgo);
-    const outcome = await writeLedgerRecord(SHA1_TREE, () => createRecord(SHA1_TREE, 'blocked'), createInjectedClock());
-    unlinkSync(lock);
-    expect(outcome).toMatchObject({ kind: 'write-failed', cause: expect.stringContaining('update-ref did not commit') });
-    const lockFiles = outcome.kind === 'write-failed' ? outcome.lockFiles : [];
-    expect(lockFiles).toHaveLength(1);
-    expect(lockFiles[0]?.path.endsWith(backend === 'files' ? join('refs', 'vibe-validate', 'ledger.lock') : join('reftable', 'tables.list.lock'))).toBe(true);
-    expect(lockFiles[0]?.ageSecs).toBeGreaterThanOrEqual(119);
-    expect(ledgerTip(repo)).toBe(tip);
+    await expectBlockedByStaleLock(repo, backend, (clock) => writeLedgerRecord(SHA1_TREE, () => createRecord(SHA1_TREE, 'blocked'), clock));
   });
 
   it('concurrent writers on one tree keep every record within the budget', async () => {
