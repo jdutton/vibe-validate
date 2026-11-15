@@ -358,6 +358,47 @@ function createNestedSubmoduleFixture(): Fixture {
   return fx;
 }
 
+/** Files a CI-generating project carries: pnpm as package manager and a workflow whose validate line has no --suite. */
+const CI_PROJECT_FILES: Record<string, string> = {
+  'package.json': JSON.stringify({ name: 'spec33', packageManager: 'pnpm@9.15.0', scripts: { validate: 'vv validate' } }),
+  'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+  [join('.github', 'workflows', 'validate.yml')]:
+    'on: push\njobs:\n  v:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm validate\n',
+};
+
+/** 3.3 #6 with 0.21 keys: ci.suite full selects an opt-in suite. */
+function createCiSuiteFixture(): Fixture {
+  return createFixture(
+    (cmd) => ({
+      validation: {
+        suites: { default: {}, full: { includes: ['default'], optIn: true } },
+        phases: [phase('Checks', [step('lint', cmd('lint')), step('audit', cmd('audit'), { suites: ['full'] })])],
+      },
+      hooks: { preCommit: { suite: 'default' } },
+      ci: { suite: 'full', disableWorkflowCheck: true },
+    }),
+    { files: CI_PROJECT_FILES },
+  );
+}
+
+/**
+ * 3.3 #6 control: the same project with a config main accepts, set up so every doctor check passes
+ * (an origin remote, the hook check off, the lock check on pre-commit only).
+ */
+function createMainValidCiFixture(): Fixture {
+  const fx = createFixture(
+    markerSteps([{ name: 'lint' }], {
+      extra: {
+        ci: { disableWorkflowCheck: true, dependencyLockCheck: { runOn: 'pre-commit' } },
+        hooks: { preCommit: { enabled: false } },
+      },
+    }),
+    { files: CI_PROJECT_FILES },
+  );
+  fx.git('remote', 'add', 'origin', fx.dir);
+  return fx;
+}
+
 afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -788,30 +829,18 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     let positional: VvRun;
     let generated: VvRun;
     let doctor: VvRun;
+    let mainGenerated: VvRun;
+    let mainDoctor: VvRun;
 
     beforeAll(async () => {
       const passing = createFixture(markerSteps([{ name: 'p' }]));
       positional = await passing.vv(['validate', 'ci']);
-      const fx = createFixture(
-        (cmd) => ({
-          validation: {
-            suites: { default: {}, full: { includes: ['default'], optIn: true } },
-            phases: [phase('Checks', [step('lint', cmd('lint')), step('audit', cmd('audit'), { suites: ['full'] })])],
-          },
-          hooks: { preCommit: { suite: 'default' } },
-          ci: { suite: 'full', disableWorkflowCheck: true },
-        }),
-        {
-          files: {
-            'package.json': JSON.stringify({ name: 'spec33', packageManager: 'pnpm@9.15.0', scripts: { validate: 'vv validate' } }),
-            'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
-            [join('.github', 'workflows', 'validate.yml')]:
-              'on: push\njobs:\n  v:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm validate\n',
-          },
-        },
-      );
+      const fx = createCiSuiteFixture();
       generated = await fx.vv(['generate-workflow', '--dry-run']);
       doctor = await fx.vv(['doctor']);
+      const mainValid = createMainValidCiFixture();
+      mainGenerated = await mainValid.vv(['generate-workflow', '--dry-run']);
+      mainDoctor = await mainValid.vv(['doctor']);
     }, SCENARIO_TIMEOUT_MS);
 
     it('control (T12): `vv validate ci` ignores the positional and runs (exit 0)', () => {
@@ -826,17 +855,21 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(positional.output).toContain('--suite is read only before --');
     });
 
-    it('control (T18): the generated workflow does not pass --suite', () => {
-      expect(generated.output).not.toContain('--suite');
+    it('control (T18): the generated workflow runs `pnpm validate` with no --suite', () => {
+      expect(mainGenerated.exitCode, mainGenerated.output).toBe(0);
+      expect(mainGenerated.stdout).toContain('run: pnpm validate\n');
+      expect(mainGenerated.output).not.toContain('--suite');
     });
 
     it.fails('spec (T18): the generated pnpm command is `pnpm validate --suite full`', () => {
-      expect(generated.exitCode).toBe(0);
       expect(generated.stdout).toContain('pnpm validate --suite full');
+      expect(generated.exitCode).toBe(0);
     });
 
-    it('control (T18): doctor says nothing about a workflow line without --suite', () => {
-      expect(doctor.output).not.toContain('--suite');
+    it('control (T18): doctor passes every check and says nothing about a validate line without --suite', () => {
+      expect(mainDoctor.exitCode, mainDoctor.output).toBe(0);
+      expect(mainDoctor.output).toContain('All checks passed');
+      expect(mainDoctor.output).not.toContain('--suite');
     });
 
     it.fails('spec (T18): doctor names the workflow whose validate line has no --suite, even with disableWorkflowCheck', () => {
@@ -854,12 +887,14 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     let hitYaml: VvRun;
     let notRunYaml: VvRun;
     let state: VvRun;
+    let mainState: VvRun;
 
     beforeAll(async () => {
       const fx = createFixture(markerSteps([{ name: 'p' }]));
       missYaml = await fx.vv(['validate', '--yaml']);
       hitText = await fx.vv(['validate']);
       hitYaml = await fx.vv(['validate', '--yaml']);
+      mainState = await fx.vv(['state']);
       const twoPhase = createFixture((cmd) => ({
         validation: { phases: [phase('First', [step('bad', cmd('bad', 'fail'))]), phase('Second', [step('later', cmd('later'))])] },
       }));
@@ -890,9 +925,13 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(notRunYaml.output).toContain('NOT RUN (earlier phase failed)');
     });
 
-    it('control (T16): vv state prints no per-suite coverage line', () => {
-      expect(state.output).not.toContain('commit: covered');
-      expect(state.output).not.toContain('commit: uncovered');
+    // `treeHash:` is in main's state output both with a legacy note and once 14a-1 stops writing
+    // them (`exists: false`); `passed: true` is not, so it is not pinned.
+    it('control (T16): after a pass, vv state reports the tree with no per-suite coverage line', () => {
+      expect(mainState.exitCode, mainState.output).toBe(0);
+      expect(mainState.output).toMatch(/^treeHash: [0-9a-f]{40}$/m);
+      expect(mainState.output).not.toContain('default: covered');
+      expect(mainState.output).not.toContain('default: uncovered');
     });
 
     it.fails('spec (T16): vv state prints one coverage line per declared suite', () => {
