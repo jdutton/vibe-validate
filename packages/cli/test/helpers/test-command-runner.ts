@@ -367,9 +367,10 @@ export async function executeWrapperCommand(
 export interface SpawnOptions extends ExecOptions {
   /**
    * Custom environment variables to merge with process.env
-   * If not provided, inherits parent environment by default
+   * If not provided, inherits parent environment by default.
+   * A key set to `undefined` is removed from the child's environment.
    */
-  env?: Record<string, string>;
+  env?: Record<string, string | undefined>;
   /**
    * Optional callback invoked immediately after process spawns
    * Receives the child process object for manual control (e.g., sending signals)
