@@ -31,6 +31,13 @@ export {
   serializeRecord,
 } from './ledger-schema.js';
 export { readNoteForDisplay, type DisplayRecord, type DisplayNote } from './ledger-display.js';
+export { stepFingerprint, effectiveWorkingDirectory, type FingerprintInput } from './fingerprint.js';
+export {
+  computeRuntime,
+  describeRuntimeMismatch,
+  type RuntimeComponents,
+  type Libc,
+} from './runtime-key.js';
 
 // Recorder
 export {
