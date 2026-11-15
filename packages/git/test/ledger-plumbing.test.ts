@@ -20,6 +20,7 @@ import {
   deleteRefsTransaction,
   diffNameOnly,
   hashObject,
+  LEDGER_NOTE_MAX_BYTES,
   LEDGER_REF,
   LedgerObjectMissingError,
   listRefs,
@@ -377,5 +378,51 @@ describe('openLedgerSession', () => {
   ] as const)('rejects a damaged ledger: %s', async (_label, overrides, message) => {
     stubNextSpawn(createLedgerObjects(overrides as Record<string, FakeObject>));
     await expect(readLedgerObjects(TREE)).rejects.toThrow(message);
+  });
+});
+
+describe('note size cap', () => {
+  it('is 8 MiB', () => {
+    expect(LEDGER_NOTE_MAX_BYTES).toBe(8 * 1024 * 1024);
+  });
+
+  it('readLedgerNote sizes maxBuffer to the cap plus the header margin', () => {
+    stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`));
+    readLedgerNote(TREE);
+    expect(gitCall().options).toMatchObject({ maxBuffer: LEDGER_NOTE_MAX_BYTES + 256 });
+    stubGit(Buffer.from(`${OID_D} blob 3\nabc\n`));
+    readLedgerNote(TREE, 16);
+    expect(gitCall(1).options).toMatchObject({ maxBuffer: 16 + 256 });
+  });
+
+  it('readLedgerNote reports oversize from the header of a truncated, failed read (maxBuffer overrun)', () => {
+    stubGit(Buffer.from(`${OID_D} blob 5000\nabcdefgh`), 1);
+    expect(readLedgerNote(TREE, 1024)).toEqual({ kind: 'oversize', size: 5000 });
+  });
+
+  it('readLedgerNote reports oversize when the whole note arrived but is over the cap', () => {
+    stubGit(Buffer.from(`${OID_D} blob 5\nabcde\n`));
+    expect(readLedgerNote(TREE, 4)).toEqual({ kind: 'oversize', size: 5 });
+  });
+
+  it('readLedgerNote returns a note exactly at the cap', () => {
+    stubGit(Buffer.from(`${OID_D} blob 4\nabcd\n`));
+    const read = readLedgerNote(TREE, 4);
+    expect(read.kind === 'bytes' && read.bytes.toString()).toBe('abcd');
+  });
+
+  it('readLedgerNote throws when a read under the cap failed', () => {
+    stubGit(Buffer.from(`${OID_D} blob 3\nab`), 1);
+    expect(() => readLedgerNote(TREE, 1024)).toThrow(/exit code 1/);
+    stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`), 1);
+    expect(() => readLedgerNote(TREE)).toThrow(/exit code 1/);
+  });
+
+  it('session readBlob defaults to the cap and reports oversize; readLedgerObjects reads any size', async () => {
+    stubNextSpawn(createLedgerObjects());
+    const session = await openLedgerSession();
+    expect(await session.readBlob(OID_D, 2)).toEqual({ kind: 'oversize', size: 5 });
+    expect(await session.readBlob(OID_D)).toEqual({ kind: 'bytes', bytes: Buffer.from('note\n') });
+    await session.close();
   });
 });

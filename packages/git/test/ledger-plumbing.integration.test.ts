@@ -21,6 +21,7 @@ import {
   deleteRefsTransaction,
   diffNameOnly,
   hashObject,
+  LEDGER_NOTE_MAX_BYTES,
   LEDGER_REF,
   LedgerObjectMissingError,
   listRefs,
@@ -182,6 +183,40 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     expect(read.noteBytes?.equals(bytes)).toBe(true);
   });
 
+  it('readLedgerNote reports oversize from the batch header with the cap lowered', async () => {
+    setupRepo(refFormat);
+    const bytes = Buffer.alloc(4096, 0x61);
+    await setupNote(TREE_A, bytes);
+    // Far over the cap: the read overruns maxBuffer and the header decides.
+    expect(readLedgerNote(TREE_A, 1024)).toEqual({ kind: 'oversize', size: 4096 });
+    // One byte over: the whole note fits in maxBuffer and is still oversize.
+    expect(readLedgerNote(TREE_A, 4095)).toEqual({ kind: 'oversize', size: 4096 });
+    expectBytes(readLedgerNote(TREE_A, 4096), bytes);
+  });
+
+  it('a note over 10 MiB is oversize to readers and read whole by the writer', async () => {
+    setupRepo(refFormat);
+    const size = 11 * 1024 * 1024;
+    const bytes = Buffer.alloc(size, 0x62);
+    bytes[size - 1] = 0xff;
+    await setupNote(TREE_A, bytes);
+    expect(LEDGER_NOTE_MAX_BYTES).toBe(8 * 1024 * 1024);
+    expect(readLedgerNote(TREE_A)).toEqual({ kind: 'oversize', size });
+
+    const read = await readLedgerObjects(TREE_A);
+    expect(read.noteBytes?.equals(bytes)).toBe(true);
+
+    const session = await openLedgerSession();
+    try {
+      const blob = (await session.readSubtree('ab'))[0]?.oid ?? '';
+      expect(await session.readBlob(blob)).toEqual({ kind: 'oversize', size });
+      const whole = await session.readBlob(blob, Number.POSITIVE_INFINITY);
+      expect(whole.kind === 'bytes' && whole.bytes.length).toBe(size);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('parentless commit', async () => {
     const dir = setupRepo(refFormat);
     const commit = await setupNote(TREE_A, Buffer.from('x\n'));
@@ -273,7 +308,7 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
       expect(session.top.map((entry) => entry.name)).toEqual(['ab']);
       const sub = await session.readSubtree('ab');
       expect(sub).toHaveLength(1);
-      expect((await session.readBlob(sub[0]?.oid ?? '')).toString()).toBe('a\n');
+      expect(await session.readBlob(sub[0]?.oid ?? '')).toEqual({ kind: 'bytes', bytes: Buffer.from('a\n') });
       expect(await session.readSubtree('cd')).toEqual([]);
       expect(session.tip).toBe(pinned);
     } finally {

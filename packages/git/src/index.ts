@@ -110,6 +110,7 @@ export type { NoteMergeStrategy } from './git-notes.js';
 // Verdict ledger plumbing (refs/vibe-validate/ledger, compare-and-swap writes)
 export {
   LEDGER_REF,
+  LEDGER_NOTE_MAX_BYTES,
   LedgerObjectMissingError,
   notePath,
   readLedgerNote,
@@ -127,6 +128,7 @@ export {
   revParseDisplay,
   refLockFiles,
   type NoteRead,
+  type BlobRead,
   type TreeEntry,
   type LedgerTipRead,
   type LedgerSession

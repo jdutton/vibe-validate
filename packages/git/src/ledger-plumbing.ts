@@ -18,11 +18,24 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { openCatFileSession, parseBatchResponse, type BatchResponse, type CatFileSession } from './cat-file-session.js';
+import { openCatFileSession, parseBatchHeader, type CatFileSession } from './cat-file-session.js';
 import { executeGitCommand, validateGitRef, type GitBinaryExecutionResult } from './git-executor.js';
 
 /** The one ref holding every ledger note. */
 export const LEDGER_REF = 'refs/vibe-validate/ledger';
+
+/**
+ * The largest note read as a whole (spec 2.3: 8 MiB). A larger note is
+ * `oversize`, which the answer rule treats as unreadable as a whole. Readers
+ * take it as an optional parameter so tests can lower it.
+ */
+export const LEDGER_NOTE_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Room for the `cat-file --batch` header and trailing newline above the cap:
+ * `<64 hex> blob <size>\n` plus `\n` is under 100 bytes.
+ */
+const BATCH_HEADER_MARGIN = 256;
 
 /** Applied to every ledger spawn, over the inherited environment. */
 const LEDGER_ENV = { LC_ALL: 'C' } as const;
@@ -54,8 +67,18 @@ const RAW_MODES: Readonly<Record<string, { mode: string; type: TreeEntry['type']
 };
 const WRITABLE_MODES = new Set(Object.values(RAW_MODES).map((entry) => entry.mode));
 
-/** The result of reading one note for the answer rule (2.4). */
-export type NoteRead = { kind: 'missing' } | { kind: 'bytes'; bytes: Buffer };
+/**
+ * A blob read under a size cap: its bytes, or `oversize` with the size from the
+ * `cat-file` header when it exceeds the cap (its content is never buffered).
+ */
+export type BlobRead = { kind: 'bytes'; bytes: Buffer } | { kind: 'oversize'; size: number };
+
+/**
+ * The result of reading one note for the answer rule (2.4): `missing` (no
+ * ledger, directory or note), its bytes, or `oversize` (over
+ * {@link LEDGER_NOTE_MAX_BYTES}: unreadable as a whole, 2.3).
+ */
+export type NoteRead = { kind: 'missing' } | BlobRead;
 
 /** One tree entry, in `ls-tree` form (trees are `040000`). */
 export interface TreeEntry {
@@ -108,10 +131,14 @@ export interface LedgerSession {
    */
   readSubtree(dir: string): Promise<TreeEntry[]>;
   /**
-   * One blob's bytes, exactly.
+   * One blob's bytes, exactly, or `oversize` (size from the header, content
+   * discarded as it streams) when it is larger than `maxBytes`.
+   * @param maxBytes - Defaults to {@link LEDGER_NOTE_MAX_BYTES}; pass
+   *   `Number.POSITIVE_INFINITY` to read any size (the writer appends to a note
+   *   regardless of size, 2.6)
    * @throws LedgerObjectMissingError when the blob is missing
    */
-  readBlob(oid: string): Promise<Buffer>;
+  readBlob(oid: string, maxBytes?: number): Promise<BlobRead>;
   /** End the `cat-file` process. */
   close(): Promise<void>;
 }
@@ -190,14 +217,30 @@ function noteObjectName(tree: string): string {
  * @param tree - The tree hash whose note to read
  * @throws Error when git fails or the path names something other than a blob
  */
-export function readLedgerNote(tree: string): NoteRead {
-  const result = runBinary(['cat-file', '--batch'], Buffer.from(`${noteObjectName(tree)}\n`));
-  const parsed = parseBatchResponse(result.stdout);
-  if (parsed === null) throw new Error('git cat-file --batch returned an incomplete response');
-  const { response } = parsed;
-  if (response.kind === 'missing') return { kind: 'missing' };
-  if (response.type !== 'blob') throw new Error(`ledger note for ${tree} is not a blob (${response.type})`);
-  return { kind: 'bytes', bytes: response.content };
+export function readLedgerNote(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): NoteRead {
+  // maxBuffer covers a note at the cap. A larger one overruns it, and the
+  // truncated stdout still begins with the header, whose size decides
+  // `oversize` without parsing any error text.
+  const result = executeGitCommand(['cat-file', '--batch'], {
+    binary: true,
+    stdin: Buffer.from(`${noteObjectName(tree)}\n`),
+    env: LEDGER_ENV,
+    ignoreErrors: true,
+    suppressStderr: true,
+    maxBuffer: maxBytes + BATCH_HEADER_MARGIN,
+  });
+  const newline = result.stdout.indexOf(0x0a);
+  if (newline === -1) throw new Error(`git cat-file failed with exit code ${result.exitCode} and no response`);
+  const header = parseBatchHeader(result.stdout.subarray(0, newline).toString('utf8'));
+  if (header.kind === 'object' && header.type !== 'blob') {
+    throw new Error(`ledger note for ${tree} is not a blob (${header.type})`);
+  }
+  if (header.kind === 'object' && header.size > maxBytes) return { kind: 'oversize', size: header.size };
+  if (!result.success) throw new Error(`git cat-file failed with exit code ${result.exitCode}`);
+  if (header.kind === 'missing') return { kind: 'missing' };
+  const end = newline + 1 + header.size;
+  if (result.stdout.length < end + 1) throw new Error('git cat-file --batch returned an incomplete response');
+  return { kind: 'bytes', bytes: result.stdout.subarray(newline + 1, end) };
 }
 
 /**
@@ -228,17 +271,27 @@ function parseTree(content: Buffer, hashLength: 40 | 64, oid: string): TreeEntry
   return entries;
 }
 
-/** Ask the session for an object by id and require its type. */
+/** Ask the session for an object by id and require its type; over `maxBytes` it is `oversize`. */
 async function requestObject(
   session: CatFileSession,
   oid: string,
   type: 'tree' | 'blob',
   what: string,
-): Promise<Buffer> {
-  const response: BatchResponse = await session.request(oid);
+  maxBytes: number,
+): Promise<BlobRead> {
+  const response = await session.request(oid, maxBytes);
   if (response.kind === 'missing') throw new LedgerObjectMissingError(oid, what);
   if (response.type !== type) throw new Error(`ledger ${what} ${oid}: expected a ${type}, found a ${response.type}`);
-  return response.content;
+  if (response.kind === 'oversize') return { kind: 'oversize', size: response.size };
+  return { kind: 'bytes', bytes: response.content };
+}
+
+/** A tree object's raw content; trees are read without a cap. */
+async function requestTree(session: CatFileSession, oid: string, what: string): Promise<Buffer> {
+  const read = await requestObject(session, oid, 'tree', what, Number.POSITIVE_INFINITY);
+  // Unreachable: nothing exceeds an infinite cap.
+  if (read.kind === 'oversize') throw new Error(`ledger ${what} ${oid} reported oversize without a cap`);
+  return read.bytes;
 }
 
 /** The hash length of a repository with no ledger, from which empty tree it knows. */
@@ -252,13 +305,14 @@ async function probeHashLength(session: CatFileSession): Promise<40 | 64> {
 async function readTip(session: CatFileSession): Promise<{ tip: string | null; hashLength: 40 | 64; top: TreeEntry[] }> {
   const head = await session.request(LEDGER_REF);
   if (head.kind === 'missing') return { tip: null, hashLength: await probeHashLength(session), top: [] };
-  if (head.type !== 'commit') throw new Error(`${LEDGER_REF} is not a commit (${head.type})`);
+  // Requested without a cap, so a commit is never `oversize`.
+  if (head.kind !== 'object' || head.type !== 'commit') throw new Error(`${LEDGER_REF} is not a commit (${head.type})`);
   const tip = head.oid;
   const hashLength = tip.length === 64 ? 64 : 40;
   const treeLine = /^tree ([0-9a-f]+)\n/.exec(head.content.toString('latin1'));
   if (!treeLine?.[1]) throw new Error(`ledger commit ${tip} names no tree`);
   const topOid = treeLine[1];
-  const top = parseTree(await requestObject(session, topOid, 'tree', 'top tree'), hashLength, topOid);
+  const top = parseTree(await requestTree(session, topOid, 'top tree'), hashLength, topOid);
   return { tip, hashLength, top };
 }
 
@@ -290,10 +344,10 @@ export async function openLedgerSession(): Promise<LedgerSession> {
       const entry = top.find((candidate) => candidate.name === dir);
       if (!entry) return [];
       if (entry.type !== 'tree') throw new Error(`ledger entry ${dir} is not a tree`);
-      return parseTree(await requestObject(session, entry.oid, 'tree', `subtree ${dir}`), hashLength, entry.oid);
+      return parseTree(await requestTree(session, entry.oid, `subtree ${dir}`), hashLength, entry.oid);
     },
-    readBlob(oid: string): Promise<Buffer> {
-      return requestObject(session, oid, 'blob', 'blob');
+    readBlob(oid: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): Promise<BlobRead> {
+      return requestObject(session, oid, 'blob', 'blob', maxBytes);
     },
     async close(): Promise<void> {
       await session.close();
@@ -303,7 +357,9 @@ export async function openLedgerSession(): Promise<LedgerSession> {
 
 /**
  * The writer's step 1 (2.6): one session reads the ledger ref, then by object
- * id the tip's tree, the subtree `T[0:2]` and the note blob.
+ * id the tip's tree, the subtree `T[0:2]` and the note blob. The note is read
+ * whatever its size, since writers append to a note regardless of size (2.6);
+ * the cap applies to readers ({@link readLedgerNote}, {@link LedgerSession.readBlob}).
  *
  * @param tree - The tree hash whose note the writer will append to
  * @throws LedgerObjectMissingError when an object the tip names is missing
@@ -315,7 +371,10 @@ export async function readLedgerObjects(tree: string): Promise<LedgerTipRead> {
     const sub = await session.readSubtree(dir);
     const note = sub.find((entry) => entry.name === file);
     if (note && note.type !== 'blob') throw new Error(`ledger note ${dir}/${file} is not a blob`);
-    const noteBytes = note ? await session.readBlob(note.oid) : null;
+    const read = note ? await session.readBlob(note.oid, Number.POSITIVE_INFINITY) : null;
+    // Unreachable with an infinite cap; thrown rather than read as "no note".
+    if (read?.kind === 'oversize') throw new Error(`ledger note ${dir}/${file} reported oversize without a cap`);
+    const noteBytes = read ? read.bytes : null;
     return { tip: session.tip, hashLength: session.hashLength, top: session.top, sub, noteBytes };
   } finally {
     await session.close();

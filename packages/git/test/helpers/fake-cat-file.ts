@@ -24,6 +24,8 @@ export interface FakeCatFileOptions {
   exitCode?: number;
   /** Record requests but never answer them (the test writes stdout itself). */
   silent?: boolean;
+  /** Deliver each response in data events of at most this many bytes (1 = byte by byte). */
+  chunkSize?: number;
 }
 
 export interface FakeChild extends EventEmitter {
@@ -32,6 +34,14 @@ export interface FakeChild extends EventEmitter {
   stderr: PassThrough;
   requests: string[];
   kill: () => boolean;
+}
+
+/** Write `bytes` to the fake's stdout, in separate writes of `chunkSize` when set. */
+function writeChunked(child: FakeChild, bytes: Buffer, chunkSize?: number): void {
+  const step = chunkSize ?? bytes.length;
+  for (let offset = 0; offset < bytes.length && !child.stdout.writableEnded; offset += step) {
+    child.stdout.write(bytes.subarray(offset, offset + step));
+  }
 }
 
 /** Encode raw tree object content, as `cat-file --batch` returns it. */
@@ -83,9 +93,9 @@ export function createFakeCatFile(
         // Leave the answer to the test.
       } else if (object) {
         const header = Buffer.from(`${object.oid ?? name} ${object.type} ${object.content.length}\n`);
-        child.stdout.write(Buffer.concat([header, object.content, Buffer.from('\n')]));
+        writeChunked(child, Buffer.concat([header, object.content, Buffer.from('\n')]), options.chunkSize);
       } else {
-        child.stdout.write(`${name} missing\n`);
+        writeChunked(child, Buffer.from(`${name} missing\n`), options.chunkSize);
       }
       newline = pending.indexOf('\n');
     }

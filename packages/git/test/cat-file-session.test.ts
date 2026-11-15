@@ -122,3 +122,65 @@ describe('openCatFileSession', () => {
     await session.close();
   });
 });
+
+describe('openCatFileSession streaming and limits', () => {
+  it('reassembles responses split byte by byte across data events', async () => {
+    const content = Buffer.from([0x0a, 0x00, 0xff, 0x0d, 0x0a]);
+    stubNextSpawn({ one: { type: 'blob', oid: OID, content } }, { chunkSize: 1 });
+    const session = openCatFileSession();
+    const [a, b] = await Promise.all([session.request('one'), session.request('nope')]);
+    expect(a.kind === 'object' && a.content.equals(content)).toBe(true);
+    expect(b).toEqual({ kind: 'missing', name: 'nope' });
+    await session.close();
+  });
+
+  it('answers an object over maxBytes as oversize from its header, then keeps reading', async () => {
+    stubNextSpawn({ big: blob('0123456789'), small: blob('ok', OID_TWO) }, { chunkSize: 3 });
+    const session = openCatFileSession();
+    const [big, small] = await Promise.all([session.request('big', 4), session.request('small', 4)]);
+    expect(big).toEqual({ kind: 'oversize', oid: OID, type: 'blob', size: 10 });
+    expect(small.kind === 'object' && small.content.toString()).toBe('ok');
+    await session.close();
+  });
+
+  it('an object exactly at maxBytes is returned whole', async () => {
+    stubNextSpawn({ one: blob('1234') });
+    const session = openCatFileSession();
+    const read = await session.request('one', 4);
+    expect(read.kind === 'object' && read.content.toString()).toBe('1234');
+    await session.close();
+  });
+
+  it('rejects a skipped oversize body not followed by a newline', async () => {
+    const child = stubNextSpawn({}, { silent: true });
+    const session = openCatFileSession();
+    const pending = session.request('x', 1);
+    child.stdout.write(`${OID} blob 3\nabcX`);
+    await expect(pending).rejects.toThrow(/not followed by a newline/);
+    await session.close();
+  });
+
+  it('rejects output that arrives with no request pending', async () => {
+    const child = stubNextSpawn({}, { silent: true });
+    const session = openCatFileSession();
+    child.stdout.write('x missing\n');
+    await expect(session.request('y')).rejects.toThrow(/no request pending/);
+    await session.close();
+  });
+
+  it('close called twice before exit resolves both calls with the exit code', async () => {
+    stubNextSpawn({});
+    const session = openCatFileSession();
+    const first = session.close();
+    const second = session.close();
+    expect(await Promise.all([first, second])).toEqual([0, 0]);
+    expect(await session.close()).toBe(0);
+  });
+
+  it('close settles when git never started', async () => {
+    const child = stubNextSpawn({}, { silent: true });
+    const session = openCatFileSession();
+    child.emit('error', new Error('spawn git ENOENT'));
+    expect(await session.close()).toBe(1);
+  });
+});
