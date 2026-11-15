@@ -30,6 +30,13 @@ export {
   LedgerStepEntrySchema,
   serializeRecord,
 } from './ledger-schema.js';
+export {
+  decide,
+  type Decision,
+  type DecisionRequest,
+  type Coverage,
+  type UncoveredReason,
+} from './decide.js';
 export { readNoteForDisplay, type DisplayRecord, type DisplayNote } from './ledger-display.js';
 export { stepFingerprint, effectiveWorkingDirectory, type FingerprintInput } from './fingerprint.js';
 export {
