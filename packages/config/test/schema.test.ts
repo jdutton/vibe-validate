@@ -1187,3 +1187,55 @@ describe('ValidationStepSchema - runScope', () => {
     expect(steps?.[2]?.runScope).toBe('local');
   });
 });
+
+describe('suites, needs and cacheEnv keys (spec 2.15)', () => {
+  const suitesConfig = {
+    validation: {
+      cacheEnv: ['CI', 'NODE_ENV', 'NET_AVAILABLE'],
+      suites: { commit: {}, default: { includes: ['commit'] }, release: { includes: ['default'], optIn: true } },
+      phases: [
+        { name: 'Build', steps: [{ name: 'build', command: 'pnpm build', suites: ['commit'] }] },
+        {
+          name: 'Checks',
+          parallel: true,
+          steps: [
+            { name: 'typecheck', command: 'pnpm typecheck', suites: ['commit'], needs: ['build'] },
+            { name: 'integration', command: 'pnpm test:int' },
+          ],
+        },
+      ],
+    },
+    hooks: { preCommit: { suite: 'commit' } },
+    ci: { suite: 'release' },
+  };
+
+  it('safeValidateConfig accepts the 2.15 keys and keeps them', () => {
+    const result = expectValidConfig(suitesConfig);
+    expect(result.data?.validation.suites?.release).toEqual({ includes: ['default'], optIn: true });
+    expect(result.data?.validation.cacheEnv).toEqual(['CI', 'NODE_ENV', 'NET_AVAILABLE']);
+    expect(result.data?.validation.phases[1].steps[0].needs).toEqual(['build']);
+    expect(result.data?.hooks.preCommit.suite).toBe('commit');
+    expect(result.data?.ci?.suite).toBe('release');
+  });
+
+  it('safeValidateConfig reports a 2.16 error the structural schema does not see', () => {
+    const result = safeValidateConfig({ ...suitesConfig, ci: { suite: 'nightly' } });
+    expect(result.success).toBe(false);
+    expect(result.success ? [] : result.errors).toEqual([
+      'ci.suite: unknown suite "nightly" in ci.suite; declared suites: commit, default, release',
+    ]);
+  });
+
+  it('rejects an unknown key inside a suite', () => {
+    const result = safeValidateConfig({
+      ...suitesConfig,
+      validation: { ...suitesConfig.validation, suites: { ...suitesConfig.validation.suites, commit: { include: [] } } },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('keeps the phase timeout default until the failFast/timeout task removes it', () => {
+    const result = expectValidConfig(suitesConfig);
+    expect(result.data?.validation.phases[0].timeout).toBe(300000);
+  });
+});

@@ -8,7 +8,8 @@
 import { z } from 'zod';
 
 import { GIT_DEFAULTS } from './constants.js';
-import { createSafeValidator, createStrictValidator } from './schema-utils.js';
+import { createStrictValidator } from './schema-utils.js';
+import { EMPTY_STEP_SUITES_MESSAGE, findConfigIssues, isRunScopeIssue } from './suites.js';
 
 /**
  * Validation Step Schema
@@ -39,6 +40,12 @@ export const ValidationStepSchema = z.object({
 
   /** Optional: Restrict step to run only in CI or only locally */
   runScope: z.enum(['ci', 'local']).optional(),
+
+  /** Optional: Suites this step belongs to (default: the `default` suite). Needs validation.suites. */
+  suites: z.array(z.string()).min(1, EMPTY_STEP_SUITES_MESSAGE).optional(),
+
+  /** Optional: Earlier steps this step needs; selecting this step selects them */
+  needs: z.array(z.string()).optional(),
 }).strict();
 
 export type ValidationStep = z.infer<typeof ValidationStepSchema>;
@@ -70,6 +77,21 @@ export const ValidationPhaseSchema = z.object({
 export type ValidationPhase = z.input<typeof ValidationPhaseSchema>;
 
 /**
+ * Suite Schema
+ *
+ * A named set of steps: those tagged with it plus those of the suites it includes.
+ */
+export const SuiteSchema = z.object({
+  /** Optional: Suites whose steps this suite also selects (set union) */
+  includes: z.array(z.string()).optional(),
+
+  /** Optional: Run only when asked for by name (not reachable from `default`) */
+  optIn: z.boolean().optional(),
+}).strict();
+
+export type Suite = z.infer<typeof SuiteSchema>;
+
+/**
  * Validation Config Schema
  */
 export const ValidationConfigSchema = z.object({
@@ -78,6 +100,18 @@ export const ValidationConfigSchema = z.object({
 
   /** Optional: Fail fast - stop all validation on first phase failure (default: true) */
   failFast: z.boolean().optional().default(true),
+
+  /**
+   * Optional: Named suites. Absent means one implicit `default` suite holding every step.
+   * When present, `default` must be declared and hooks.preCommit.suite set.
+   */
+  suites: z.record(z.string(), SuiteSchema).optional(),
+
+  /**
+   * Optional: Environment variable names whose values key cached verdicts
+   * (default: [CI, NODE_ENV]; a list replaces the default). Never list a secret.
+   */
+  cacheEnv: z.array(z.string()).optional(),
 }).strict();
 
 // Use input type (before defaults applied) to maintain optional field semantics
@@ -196,6 +230,9 @@ export const CIConfigSchema = z.object({
   /** Optional: GitHub Actions permissions for the workflow */
   permissions: z.record(z.string()).optional(),
 
+  /** Optional: Suite the generated workflow runs (read only by generate-workflow and doctor) */
+  suite: z.string().optional(),
+
   /** Optional: Concurrency settings for CI workflows */
   concurrency: z.object({
     /** Concurrency group expression */
@@ -290,6 +327,9 @@ export const HooksConfigSchema = z.object({
 
     /** Secret scanning configuration (optional) */
     secretScanning: SecretScanningSchema.optional(),
+
+    /** Suite `vv pre-commit` runs; required when validation.suites is present */
+    suite: z.string().optional(),
   }).strict().optional().default({
     enabled: true,
     command: DEFAULT_PRE_COMMIT_COMMAND,
@@ -458,7 +498,14 @@ export const VibeValidateConfigSchema = z.object({
    * - Teams wanting to improve validation feedback
    */
   developerFeedback: z.boolean().optional().default(false),
-}).strict();
+}).strict().superRefine((config, ctx) => {
+  // Reached when the structure parsed (possibly with non-fatal issues); the
+  // loader and safeValidateConfig also run findConfigIssues on the raw object,
+  // so a structural failure never hides these.
+  for (const issue of findConfigIssues(config).filter((found) => !isRunScopeIssue(found))) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: issue.path, message: issue.message });
+  }
+});
 
 // Use input type (before defaults applied) to maintain optional field semantics
 export type VibeValidateConfig = z.input<typeof VibeValidateConfigSchema>;
@@ -472,10 +519,33 @@ export type VibeValidateConfig = z.input<typeof VibeValidateConfigSchema>;
  */
 export const validateConfig = createStrictValidator(VibeValidateConfigSchema);
 
+/** Format a path and message the way createSafeValidator does. */
+function formatIssue(path: ReadonlyArray<string | number>, message: string): string {
+  return path.length > 0 ? `${path.join('.')}: ${message}` : message;
+}
+
 /**
  * Safe validation function for VibeValidateConfig
+ *
+ * Reports every error at once: Zod's issues merged with the spec 2.16 startup
+ * errors found on the raw object (so a structural failure does not hide them),
+ * each distinct message once.
  *
  * @param config - Configuration data to validate
  * @returns Validation result with success/error information
  */
-export const safeValidateConfig = createSafeValidator(VibeValidateConfigSchema);
+export function safeValidateConfig(config: unknown):
+  | { success: true; data: z.infer<typeof VibeValidateConfigSchema> }
+  | { success: false; errors: string[] } {
+  const result = VibeValidateConfigSchema.safeParse(config);
+  if (result.success) {
+    return { success: true, data: result.data };
+  }
+  const errors = [
+    ...result.error.errors.map((issue) => formatIssue(issue.path, issue.message)),
+    ...findConfigIssues(config)
+      .filter((issue) => !isRunScopeIssue(issue))
+      .map((issue) => formatIssue(issue.path, issue.message)),
+  ];
+  return { success: false, errors: [...new Set(errors)] };
+}
