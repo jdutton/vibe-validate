@@ -14,7 +14,7 @@
  * executes (a harmless `echo`); only git is faked.
  */
 
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import * as core from '@vibe-validate/core';
@@ -56,9 +56,6 @@ const CACHE_MISS = 'No cached result found';
 let notes: Map<string, string>;
 /** The worktree's current submodule hashes (undefined: no submodules) */
 let submodules: Record<string, git.TreeHash> | undefined;
-/** A file whose presence changes the tree hash (to TREE_CHANGED), as a generated file would */
-let treeChangingFile: string | undefined;
-const TREE_CHANGED = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5' as git.TreeHash;
 
 function setTree(submoduleHashes?: Record<string, git.TreeHash>): void {
   submodules = submoduleHashes;
@@ -70,7 +67,7 @@ function setTree(submoduleHashes?: Record<string, git.TreeHash>): void {
  */
 function installFakeGit(): void {
   vi.mocked(git.getGitTreeHash).mockImplementation(async () => ({
-    hash: treeChangingFile && existsSync(treeChangingFile) ? TREE_CHANGED : TREE,
+    hash: TREE,
     ...(submodules ? { submoduleHashes: submodules } : {}),
   }));
   vi.mocked(git.addNote).mockImplementation((ref, _object, content) => {
@@ -126,11 +123,10 @@ async function withScratchCommand(
 }
 
 /** `vv run --force` goes red; then a plain run executes the command instead of replaying a pass */
-async function expectForcedRedThenRerun(command: string, beforeRerun: () => void = () => {}): Promise<void> {
+async function expectForcedRedThenRerun(command: string): Promise<void> {
   expect((await vvRun(['--force', command])).stdout).toContain('exitCode: 1');
   // --force propagates to nested runs through the environment; the next is a fresh invocation
   delete process.env.VV_FORCE_EXECUTION;
-  beforeRerun();
 
   const next = await vvRun([command]);
   expect(next.stdout).not.toContain(CACHE_HIT);
@@ -141,7 +137,6 @@ describe('vv run cache key and lookup', () => {
   beforeEach(() => {
     notes = new Map();
     submodules = undefined;
-    treeChangingFile = undefined;
     delete process.env.VV_PARENT_CONTEXT;
     delete process.env.VV_FORCE_EXECUTION;
   });
@@ -216,32 +211,6 @@ describe('vv run cache key and lookup', () => {
 
       writeFileSync(flag, '');
       await expectForcedRedThenRerun(command);
-    });
-  });
-
-  it('keys the store on the tree the command ran on, though the command changed the tree', async () => {
-    await withScratchCommand(async ({ dir, flag, script, command }) => {
-      const generated = join(dir, 'generated');
-      treeChangingFile = generated;
-      // Writes the tree-changing file, then fails while the flag is present
-      const changesTree = `require('node:fs').writeFileSync(${JSON.stringify(generated)}, ''); ${exitWhileFlagged(flag)}`;
-      writeFileSync(script, changesTree);
-      setTree();
-
-      // A pass that changed the tree is stored for neither tree
-      expect((await vvRun([command])).stdout).toContain('exitCode: 0');
-      expect(notes.size).toBe(0);
-
-      // A pass on a tree it left unchanged is stored...
-      rmSync(generated);
-      writeFileSync(script, exitWhileFlagged(flag));
-      expect((await vvRun([command])).stdout).toContain('exitCode: 0');
-      expect(notes.size).toBe(1);
-
-      // ...and a forced red that changes the tree removes it from the tree it ran on
-      writeFileSync(script, changesTree);
-      writeFileSync(flag, '');
-      await expectForcedRedThenRerun(command, () => rmSync(generated));
     });
   });
 });

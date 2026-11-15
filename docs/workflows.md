@@ -143,16 +143,12 @@ Run: npx vibe-validate doctor
        Check cache behavior:
        vv validate --check
        ↓
-       ├─ Exit 0: Cached pass (working correctly)
-       ├─ Exit 1: Last run on this tree failed (never replayed)
-       │    ↓
-       │    vv state  →  fix  →  vv validate
-       └─ Exit 2: Nothing recorded for this tree at this level
-                  (or an unknown --level, or a missing or invalid configuration)
+       ├─ Exit 0: Cached (working correctly)
+       └─ Exit 1: Not cached
             ↓
-            Run: vv validate
+            Force refresh: vv validate --force
             ↓
-            Check if passes (suspect a wrong green? vv validate --force)
+            Check if passes
 ```
 
 ## Decision Tree: When User Lost Work
@@ -274,17 +270,16 @@ vv validate
 ### With Force Refresh
 
 ```bash
-# Suspect a recorded pass is wrong (a failure is never replayed, so
-# --force only ever re-runs a green; a red result overturns that green)
+# Suspect stale cache
 vv validate --force
 
 # Or just check cache state
 vv validate --check
-case $? in
-  0) echo "Cached pass" ;;
-  1) echo "Last run on this tree failed (vv validate will re-run it)" ;;
-  2) echo "Cannot answer: nothing recorded at this level (need to run), an unknown --level, or a missing or invalid configuration" ;;
-esac
+if [ $? -eq 0 ]; then
+  echo "Cached (validation passed)"
+else
+  echo "Not cached (need to run)"
+fi
 ```
 
 ## Workflow Pattern: PR Validation Monitoring
@@ -314,7 +309,7 @@ vv watch-pr 123
 # - Recovery commands
 
 # Fix locally
-vv validate
+vv validate --force
 
 # Push fix
 git push
@@ -465,10 +460,8 @@ vv state | grep treeHash  # Cached tree hash
 ls -la | grep -E "coverage|dist|.tsbuildinfo"
 # Add these to .gitignore
 
-# Same tree hash but still a miss? Either the deciding run on the tree
-# failed (a failure is never a hit), or only an earlier level passed
-# (a `vv pre-commit` pass never answers `vv validate`):
-vv history list
+# Force refresh
+vv validate --force
 ```
 
 ### "Errors not being extracted"

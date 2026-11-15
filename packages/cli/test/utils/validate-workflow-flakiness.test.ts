@@ -5,7 +5,8 @@
 import './validate-workflow-test-setup.js';
 
 import { runValidation } from '@vibe-validate/core';
-import { readHistoryNote } from '@vibe-validate/history';
+import { findCachedValidation, readHistoryNote } from '@vibe-validate/history';
+import type { ValidationRun } from '@vibe-validate/history';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
@@ -16,22 +17,24 @@ import {
   setupGitMock,
   executeWorkflow,
   MOCK_TREE_HASH,
-  TWO_LEVEL_CONFIG,
 } from './validate-workflow-test-helpers.js';
 
 /**
- * Setup mocks for workflow execution with optional history (the real cache
- * lookup reads it: a passing run in it is a cache hit)
+ * Setup mocks for workflow execution with optional cached run and history
  */
 function setupWorkflowMocks(options: {
+  cachedRun?: ValidationRun | null;
   historyNote?: Parameters<typeof createMockNote>[0] | null;
   validationResult?: Parameters<typeof createMockResult>[0];
 }) {
-  const { historyNote, validationResult } = options;
+  const { cachedRun, historyNote, validationResult } = options;
 
   setupGitMock();
+  vi.mocked(findCachedValidation).mockResolvedValue(cachedRun ?? null);
 
-  vi.mocked(readHistoryNote).mockResolvedValue(historyNote ? createMockNote(historyNote) : null);
+  if (historyNote !== undefined) {
+    vi.mocked(readHistoryNote).mockResolvedValue(historyNote === null ? null : createMockNote(historyNote));
+  }
 
   if (validationResult !== undefined) {
     vi.mocked(runValidation).mockResolvedValue(
@@ -68,7 +71,6 @@ describe('validate-workflow flakiness integration', () => {
   let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    vi.clearAllMocks();
     const mocks = setupConsoleMocks();
     consoleWarnSpy = mocks.warnSpy;
   });
@@ -123,62 +125,36 @@ describe('validate-workflow flakiness integration', () => {
       expectNoFlakinessWarning(consoleWarnSpy);
     });
 
-  });
-
-  describe('when the recorded failure is at another level', () => {
-    it('warns when a step both runs executed failed before and passes now (commit red, full green)', async () => {
-      // The commit run's failed step ("Tests") is part of the full run too
+    it('should handle readHistoryNote errors gracefully', async () => {
       setupWorkflowMocks({
         validationResult: true,
-        historyNote: [createMockRun(false, '2026-02-12T10:00:00Z', 'commit')],
       });
+      vi.mocked(readHistoryNote).mockRejectedValue(new Error('Git error'));
 
-      await executeWorkflow({ level: 'full' }, TWO_LEVEL_CONFIG);
+      await executeWorkflow();
 
-      expect(runValidation).toHaveBeenCalledTimes(1);
-      expectFlakinessWarning(consoleWarnSpy);
-    });
-
-    it('does not warn when the earlier red failed only on a step this run did not execute', async () => {
-      // A full red whose only failure is a full-only step, then a commit green
-      const fullRed = createMockRun(false, '2026-02-12T10:00:00Z', 'full');
-      fullRed.result.phases = [{
-        name: 'Test Phase',
-        passed: false,
-        durationSecs: 10,
-        steps: [
-          { name: 'Tests', command: 'npm test', passed: true, exitCode: 0, durationSecs: 5 },
-          { name: 'E2E', command: 'npm run e2e', passed: false, exitCode: 1, durationSecs: 5 },
-        ],
-      }];
-      fullRed.result.failedStep = 'E2E';
-
-      setupWorkflowMocks({
-        validationResult: createMockResult(true, '2026-02-12T10:05:00Z', 'commit'),
-        historyNote: [fullRed],
-      });
-
-      await executeWorkflow({ level: 'commit' }, TWO_LEVEL_CONFIG);
-
-      expect(runValidation).toHaveBeenCalledTimes(1);
+      // Should not throw or display warning
       expectNoFlakinessWarning(consoleWarnSpy);
     });
   });
 
   describe('when validation passes (cached run)', () => {
-    it('does not warn: a cache hit is not a fresh pass, so nothing was observed to flip', async () => {
+    it('should check for flakiness and display warning if detected', async () => {
       const failedRun = createMockRun(false, '2026-02-12T10:00:00Z');
       const passedRun = createMockRun(true, '2026-02-12T10:05:00Z');
 
       setupWorkflowMocks({
+        cachedRun: passedRun,
         historyNote: [failedRun, passedRun],
       });
 
-      const result = await executeWorkflow();
+      await executeWorkflow();
 
-      expect(result.isCachedResult).toBe(true);
-      expect(runValidation).not.toHaveBeenCalled();
-      expectNoFlakinessWarning(consoleWarnSpy);
+      // Should load history note
+      expect(readHistoryNote).toHaveBeenCalledWith(MOCK_TREE_HASH);
+
+      // Should display flakiness warning
+      expectFlakinessWarning(consoleWarnSpy);
     });
   });
 
@@ -186,7 +162,6 @@ describe('validate-workflow flakiness integration', () => {
     it('should not check for flakiness', async () => {
       setupWorkflowMocks({
         validationResult: false,
-        historyNote: [createMockRun(false, '2026-02-12T10:00:00Z')],
       });
 
       await executeWorkflow();
@@ -221,10 +196,12 @@ describe('validate-workflow flakiness integration', () => {
         historyNote: [failedRun],
       });
 
-      await executeWorkflow({ retryFailed: true });
+      // Simulate retry logic: second call to findCachedValidation returns failed run
+      vi.mocked(findCachedValidation)
+        .mockResolvedValueOnce(null) // Cache check
+        .mockResolvedValueOnce(failedRun); // Retry check
 
-      // The failed run was handed to the runner as the retry base
-      expect(runValidation).toHaveBeenCalledWith(expect.objectContaining({ previousRun: failedRun }));
+      await executeWorkflow({ retryFailed: true });
 
       // Should display flakiness warning
       expectFlakinessWarning(consoleWarnSpy);

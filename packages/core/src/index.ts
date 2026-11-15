@@ -62,7 +62,6 @@ export type {
 // Export runtime types (from runner.ts - non-serializable)
 export type {
   ValidationConfig,
-  RunLevel,
   StepsOutcome,
 } from './runner.js';
 
@@ -74,7 +73,7 @@ export {
   setupSignalHandlers,
   findPreviousStepResult,
   shouldUseCachedResult,
-  selectPhasesForLevel,
+  shouldSkipByRunScope,
 } from './runner.js';
 
 // Export process utilities

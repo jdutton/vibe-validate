@@ -58,7 +58,7 @@ function setupRunnerTest(
 ) {
   const config = createMockConfig(configPhases);
   const context = createMockContext(contextOverrides);
-  const runnerConfig = createRunnerConfig(config, { level: 'full', verbose, context });
+  const runnerConfig = createRunnerConfig(config, { verbose, context });
 
   return { config, context, runnerConfig };
 }
@@ -184,17 +184,12 @@ describe('runner-adapter', () => {
       }
     });
 
-    it('hands the runner the implicit single level when the config declares none', () => {
-      const { runnerConfig } = setupRunnerTest([]);
+    it('should use empty phases array if validation config is missing', () => {
+      const config: VibeValidateConfig = {};
+      const context = createMockContext();
+      const runnerConfig = createRunnerConfig(config, { verbose: true, context });
 
-      expect(runnerConfig.level).toEqual({ name: 'full', levels: ['full'] });
-    });
-
-    it('hands the runner the requested level and the declared levels in order', () => {
-      const config: VibeValidateConfig = { validation: { levels: ['commit', 'full'], phases: [] } };
-      const runnerConfig = createRunnerConfig(config, { level: 'commit', verbose: true, context: createMockContext() });
-
-      expect(runnerConfig.level).toEqual({ name: 'commit', levels: ['commit', 'full'] });
+      expect(runnerConfig.phases).toEqual([]);
     });
 
     it('should include verbose callbacks when verbose=true', () => {

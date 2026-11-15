@@ -16,6 +16,7 @@ import {
   type LoadPlan,
 } from '../src/command-registry.js';
 import { configCommand } from '../src/commands/config.js';
+import { doctorCommand } from '../src/commands/doctor.js';
 import { stateCommand } from '../src/commands/state.js';
 import { syncCheckCommand } from '../src/commands/sync-check.js';
 import { validateCommand } from '../src/commands/validate.js';
@@ -238,16 +239,16 @@ describe('bin.ts - CLI entry point', () => {
       // sliding-match repeated `{ name:, needles: [...] }` object shapes.
       const sections: Record<string, readonly string[]> = {
         'Markdown headers': ['# vibe-validate CLI Reference', '> Agent-friendly validation framework', '## Usage', '## Commands'],
-        'exit codes for all commands': ['**Exit codes:**', '- `0` - Validation passed (or cached pass)', '- `1` - Validation failed, or the configuration is invalid (an unknown --level included)', '- `0` - Configuration created successfully', '- `0` - Up to date or no remote tracking', '- `1` - Branch is behind (needs merge)'],
-        '"What it does" sections': ['What it does:', 'Calculates git tree hash of working directory', 'Looks for a recorded PASS at the requested level', 'Creates vibe-validate.config.yaml in project root', 'Checks for partially staged files (fails if detected)', 'Runs validate'],
-        'file locations created/modified': ['Creates/modifies:', 'Git notes under refs/notes/vibe-validate/leveled-runs', 'vibe-validate.config.yaml (always)', '.husky/pre-commit (with --setup-hooks)', '.github/workflows/validate.yml'],
+        'exit codes for all commands': ['**Exit codes:**', '- `0` - Validation passed (or cached pass)', '- `1` - Validation failed', '- `2` - Configuration error', '- `0` - Configuration created successfully', '- `0` - Up to date or no remote tracking', '- `1` - Branch is behind (needs merge)'],
+        '"What it does" sections': ['What it does:', 'Calculates git tree hash of working directory', 'Checks if hash matches cached state', 'Creates vibe-validate.config.yaml in project root', 'Checks for partially staged files (fails if detected)', 'Runs validate'],
+        'file locations created/modified': ['Creates/modifies:', 'Git notes under refs/notes/vibe-validate/validate', 'vibe-validate.config.yaml (always)', '.husky/pre-commit (with --setup-hooks)', '.github/workflows/validate.yml'],
         'examples for commands': ['Examples:', 'vibe-validate validate              # Use cache if available', 'vibe-validate validate --force      # Always run validation', 'vibe-validate init --template typescript-nodejs', 'vibe-validate doctor         # Run diagnostics'],
         'error recovery guidance': ['**Error recovery:**', 'If **branch behind**:', 'git merge origin/main', 'If **validation failed**:', 'Fix errors shown in output'],
         '"When to use" guidance': ['When to use:', 'Run before every commit to ensure code is validated and in sync', 'Debug why validation is cached/not cached', 'Diagnose setup issues or verify environment'],
-        'FILES section': ['## Files', 'vibe-validate.config.yaml', 'refs/notes/vibe-validate/leveled-runs', '.github/workflows/validate.yml', '.husky/pre-commit'],
+        'FILES section': ['## Files', 'vibe-validate.config.yaml', 'refs/notes/vibe-validate/validate', '.github/workflows/validate.yml', '.husky/pre-commit'],
         'COMMON WORKFLOWS section': ['## Common Workflows', '### First-time setup', 'vibe-validate init --template typescript-nodejs --setup-workflow', '### Before every commit (recommended)', 'vibe-validate pre-commit', '### After PR merge', 'vibe-validate cleanup', '### Check validation state', 'vibe-validate state --verbose', '### Force re-validation', 'vibe-validate validate --force'],
-        'EXIT CODES section': ['## Exit Codes', '| `0` | Success |', '| `1` | Failure (validation failed, sync check failed, invalid config) |', '| `2` | Command-specific: `validate --check`'],
-        'CACHING section': ['## Caching', '**Cache key**: Git tree hash of your tracked + untracked files', '**Cache hit**: Validation skipped (sub-second)', '**Cache miss**: The steps of the requested level run (~60-90s)', '**Invalidation**: Any change to a file the key covers', '**Not covered**: ignored paths'],
+        'EXIT CODES section': ['## Exit Codes', '| `0` | Success |', '| `1` | Failure (validation failed, sync check failed, invalid config) |', '| `2` | Error (git command failed, file system error) |'],
+        'CACHING section': ['## Caching', '**Cache key**: Git tree hash of your tracked + untracked files', '**Cache hit**: Validation skipped (sub-second)', '**Cache miss**: Full validation runs (~60-90s)', '**Invalidation**: Any change to a file the key covers', '**Not covered**: ignored paths'],
         'repository link': ['For more details: https://github.com/jdutton/vibe-validate'],
       };
 
@@ -572,19 +573,17 @@ describe('bin.ts - CLI entry point', () => {
       const dir = mkdirSyncReal(join(sharedDir, `verbose-${flag.replaceAll('-', '')}`), { recursive: true });
       writeFileSync(join(dir, 'vibe-validate.config.yaml'), [
         'validation:',
-        '  levels: [commit, full]',
         '  phases:',
         '    - name: Checks',
         '      steps:',
-        '        - { name: Lint, command: "true", level: commit }',
-        '        - { name: Test, command: "true", level: full }',
+        '        - { name: Lint, command: "true" }',
         '',
       ].join('\n'));
 
       const result = await executeCLI(binPath, dir, ['config', flag]);
 
       expect(result.code).toBe(0);
-      expect(result.stdout).toContain('Levels: commit → full');
+      expect(result.stdout).toContain('Vibe-Validate Configuration');
     });
   });
 
@@ -610,6 +609,11 @@ describe('bin.ts - CLI entry point', () => {
     it('should have --validate option on config command', () => {
       configCommand(env.program);
       expect(hasOption(env.program, 'config', '--validate')).toBe(true);
+    });
+
+    it('should have its own -v, --verbose option on doctor command', () => {
+      doctorCommand(env.program);
+      expect(hasOption(env.program, 'doctor', '-v, --verbose')).toBe(true);
     });
   });
 

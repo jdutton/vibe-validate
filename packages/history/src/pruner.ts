@@ -1,45 +1,55 @@
 /**
  * History pruning utilities
- *
- * Validation history is pruned from VALIDATION_NOTES_REF only; the ref is not a
- * parameter or a config key.
  */
 
-import {
-  listNoteObjects,
-  readNote,
-  removeNote,
-  removeNotesRefs,
-  type TreeHash,
-  type NotesRef,
-} from '@vibe-validate/git';
-import { parse as parseYaml } from 'yaml';
+import { removeNote, removeNotesRefs, type TreeHash, type NotesRef } from '@vibe-validate/git';
 
 import { getAllHistoryNotes } from './reader.js';
 import { listRunCacheTreeHashes, getAllRunCacheForTree } from './run-cache-reader.js';
-import { VALIDATION_NOTES_REF } from './schemas.js';
-import type { PruneResult } from './types.js';
+import type { PruneResult, HistoryConfig } from './types.js';
+import { DEFAULT_HISTORY_CONFIG } from './types.js';
 
-const NOTES_REF = VALIDATION_NOTES_REF as NotesRef;
+// Removed: Git operations now use secure @vibe-validate/git functions
+
+/**
+ * Merge user config with defaults
+ */
+function mergeConfig(config: HistoryConfig = {}): {
+  gitNotes: { ref: string };
+} {
+  const mergedGitNotes = config.gitNotes
+    ? { ...DEFAULT_HISTORY_CONFIG.gitNotes, ...config.gitNotes }
+    : DEFAULT_HISTORY_CONFIG.gitNotes;
+
+  return {
+    ...DEFAULT_HISTORY_CONFIG,
+    ...config,
+    gitNotes: mergedGitNotes,
+  };
+}
 
 /**
  * Prune validation history older than specified days
  *
  * @param olderThanDays - Remove notes older than this many days
+ * @param config - History configuration
  * @param dryRun - If true, don't actually delete (default: false)
  * @returns Prune result
  */
 export async function pruneHistoryByAge(
   olderThanDays: number,
+  config: HistoryConfig = {},
   dryRun: boolean = false
 ): Promise<PruneResult> {
+  const mergedConfig = mergeConfig(config);
+  const notesRef = mergedConfig.gitNotes.ref;
   const cutoffTime = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
 
   let notesPruned = 0;
   let runsPruned = 0;
   const prunedTreeHashes: string[] = [];
 
-  const allNotes = await getAllHistoryNotes();
+  const allNotes = await getAllHistoryNotes(notesRef);
   const notesRemaining = allNotes.length;
 
   for (const note of allNotes) {
@@ -54,12 +64,12 @@ export async function pruneHistoryByAge(
     if (oldestTimestamp < cutoffTime) {
       // All runs in this note are old - delete entire note
       // Note: treeHash is always populated by readHistoryNote (falls back to ref path)
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- readHistoryNote always sets treeHash
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       const treeHash = note.treeHash! as TreeHash;
 
       if (!dryRun) {
         // Use secure removeNote function (no command injection risk)
-        removeNote(NOTES_REF, treeHash);
+        removeNote(notesRef as NotesRef, treeHash);
       }
 
       notesPruned++;
@@ -79,23 +89,30 @@ export async function pruneHistoryByAge(
 /**
  * Prune all validation history
  *
+ * @param config - History configuration
  * @param dryRun - If true, don't actually delete (default: false)
  * @returns Prune result
  */
-export async function pruneAllHistory(dryRun: boolean = false): Promise<PruneResult> {
-  const allNotes = await getAllHistoryNotes();
+export async function pruneAllHistory(
+  config: HistoryConfig = {},
+  dryRun: boolean = false
+): Promise<PruneResult> {
+  const mergedConfig = mergeConfig(config);
+  const notesRef = mergedConfig.gitNotes.ref;
+
+  const allNotes = await getAllHistoryNotes(notesRef);
   let notesPruned = 0;
   let runsPruned = 0;
   const prunedTreeHashes: string[] = [];
 
   for (const note of allNotes) {
     // Note: treeHash is always populated by readHistoryNote (falls back to ref path)
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- readHistoryNote always sets treeHash
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const treeHash = note.treeHash! as TreeHash;
 
     if (!dryRun) {
       // Use secure removeNote function (no command injection risk)
-      removeNote(NOTES_REF, treeHash);
+      removeNote(notesRef as NotesRef, treeHash);
     }
 
     notesPruned++;
@@ -112,22 +129,6 @@ export async function pruneAllHistory(dryRun: boolean = false): Promise<PruneRes
 }
 
 /**
- * Count the `runs` entries in a legacy note, whatever shape they have
- *
- * Legacy runs predate ValidationRunSchema, so they are counted raw, not parsed.
- */
-function countLegacyRuns(ref: NotesRef, treeHash: TreeHash): number {
-  try {
-    const parsed = parseYaml(readNote(ref, treeHash) ?? '', { uniqueKeys: false }) as unknown;
-    const runs = (parsed as { runs?: unknown } | null)?.runs;
-    return Array.isArray(runs) ? runs.length : 0;
-  } catch {
-    // Unparseable legacy note: it is still removed, it just has no countable runs
-    return 0;
-  }
-}
-
-/**
  * Clean up legacy git notes from pre-0.15.0 versions
  *
  * Removes notes from the old `refs/notes/vibe-validate/runs` namespace.
@@ -137,22 +138,27 @@ function countLegacyRuns(ref: NotesRef, treeHash: TreeHash): number {
  * @returns Prune result
  */
 export async function pruneLegacyNotes(dryRun: boolean = false): Promise<PruneResult> {
-  const legacyRef = 'vibe-validate/runs' as NotesRef;
+  const legacyRef = 'vibe-validate/runs';
 
   let notesPruned = 0;
   let runsPruned = 0;
   const prunedTreeHashes: string[] = [];
 
   try {
-    for (const treeHash of listNoteObjects(legacyRef)) {
-      runsPruned += countLegacyRuns(legacyRef, treeHash);
+    const allNotes = await getAllHistoryNotes(legacyRef);
+
+    for (const note of allNotes) {
+      // Note: treeHash is always populated by readHistoryNote (falls back to ref path)
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+      const treeHash = note.treeHash! as TreeHash;
 
       if (!dryRun) {
         // Use secure removeNote function (no command injection risk)
-        removeNote(legacyRef, treeHash);
+        removeNote(legacyRef as NotesRef, treeHash);
       }
 
       notesPruned++;
+      runsPruned += note.runs?.length ?? 0;
       prunedTreeHashes.push(treeHash);
     }
   } catch {

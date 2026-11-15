@@ -124,7 +124,6 @@ describe('history command', () => {
               timestamp: '2025-10-22T00:00:00.000Z',
               duration: 5000,
               passed: true,
-              level: 'full',
               branch: 'main',
               headCommit: 'def456',
               uncommittedChanges: false,
@@ -148,8 +147,7 @@ describe('history command', () => {
       await env.program.parseAsync(['history', 'list'], { from: 'user' });
 
       expect(history.getAllHistoryNotes).toHaveBeenCalled();
-      // The row names the level the run was recorded at
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('✓ PASSED  full      (5.0s)'));
+      expect(console.log).toHaveBeenCalled();
     });
 
     it('should filter by branch when --branch flag is provided', async () => {
@@ -162,7 +160,6 @@ describe('history command', () => {
               timestamp: '2025-10-22T00:00:00.000Z',
               duration: 5000,
               passed: true,
-              level: 'full',
               branch: 'main',
               headCommit: 'def456',
               uncommittedChanges: false,
@@ -180,7 +177,6 @@ describe('history command', () => {
               timestamp: '2025-10-22T01:00:00.000Z',
               duration: 5000,
               passed: true,
-              level: 'full',
               branch: 'feature/test',
               headCommit: 'ghi789',
               uncommittedChanges: false,
@@ -216,7 +212,6 @@ describe('history command', () => {
             timestamp: `2025-10-22T${String(i).padStart(2, '0')}:00:00.000Z`,
             duration: 5000,
             passed: true,
-            level: 'full',
             branch: 'main',
             headCommit: 'def456',
             uncommittedChanges: false,
@@ -252,7 +247,6 @@ describe('history command', () => {
               timestamp: '2025-10-22T00:00:00.000Z',
               duration: 5000,
               passed: true,
-              level: 'full',
               branch: 'main',
               headCommit: 'def456',
               uncommittedChanges: false,
@@ -301,7 +295,6 @@ describe('history command', () => {
               timestamp: '2025-10-22T00:00:00.000Z',
               duration: 5000,
               passed: true,
-              level: 'full',
               branch: 'main',
               headCommit: 'def456',
               uncommittedChanges: false,
@@ -499,7 +492,6 @@ describe('history command', () => {
             timestamp: '2025-10-22T00:00:00.000Z',
             duration: 5000,
             passed: true,
-            level: 'full',
             branch: 'main',
             headCommit: 'def456',
             uncommittedChanges: false,
@@ -522,7 +514,7 @@ describe('history command', () => {
       await env.program.parseAsync(['history', 'show', 'abc123'], { from: 'user' });
 
       expect(history.readHistoryNote).toHaveBeenCalledWith('abc123');
-      expect(console.log).toHaveBeenCalledWith('  Level: full');
+      expect(console.log).toHaveBeenCalled();
     });
 
     it('should output YAML when --yaml flag is provided', async () => {
@@ -534,7 +526,6 @@ describe('history command', () => {
             timestamp: '2025-10-22T00:00:00.000Z',
             duration: 5000,
             passed: true,
-            level: 'full',
             branch: 'main',
             headCommit: 'def456',
             uncommittedChanges: false,
@@ -594,7 +585,6 @@ describe('history command', () => {
             timestamp: '2025-10-22T00:00:00.000Z',
             duration: 5000,
             passed: true,
-            level: 'full',
             branch: 'main',
             headCommit: 'def456',
             uncommittedChanges: false,
@@ -722,7 +712,6 @@ describe('history command', () => {
             timestamp: '2025-10-22T00:00:00.000Z',
             duration: 5000,
             passed: true,
-            level: 'full',
             branch: 'main',
             headCommit: 'def456',
             uncommittedChanges: false,
@@ -794,7 +783,7 @@ describe('history command', () => {
 
       await env.program.parseAsync(['history', 'prune'], { from: 'user' });
 
-      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(90, false);
+      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(90, {}, false);
       expect(console.log).toHaveBeenCalled();
     });
 
@@ -811,7 +800,7 @@ describe('history command', () => {
 
       await env.program.parseAsync(['history', 'prune', '--older-than', '30'], { from: 'user' });
 
-      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(30, false);
+      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(30, {}, false);
     });
 
     it('should prune all history when --all flag is provided', async () => {
@@ -827,7 +816,7 @@ describe('history command', () => {
 
       await env.program.parseAsync(['history', 'prune', '--all'], { from: 'user' });
 
-      expect(history.pruneAllHistory).toHaveBeenCalledWith(false);
+      expect(history.pruneAllHistory).toHaveBeenCalledWith({}, false);
       expect(console.log).toHaveBeenCalled();
     });
 
@@ -844,7 +833,7 @@ describe('history command', () => {
 
       await env.program.parseAsync(['history', 'prune', '--dry-run'], { from: 'user' });
 
-      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(90, true);
+      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(90, {}, true);
     });
 
     it('should display message when no history to prune', async () => {

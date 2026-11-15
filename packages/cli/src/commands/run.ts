@@ -168,7 +168,7 @@ export function runCommand(program: Command): void {
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || is correct here: force flag can be explicitly false, and we need to check env var as fallback
         const shouldForce = actualOptions.force || process.env.VV_FORCE_EXECUTION === '1';
         // Hashed once, before the command runs: the lookup, the store and the
-        // removal all use the tree the command ran on
+        // removal all use this key
         const slot = await findCacheSlot(commandString, actualOptions.cwd);
         // Try cache first (a forced run skips it)
         const cachedResult = shouldForce ? null : await tryGetCachedResult(slot);
@@ -385,8 +385,8 @@ async function tryGetCachedResult(slot: CacheSlot | null): Promise<RunResult | n
  *
  * A failure is never stored (it may be transient), but it must overturn the
  * green it re-checked: `vv run --force` going red would otherwise leave the old
- * green to answer the next run. Both act on the tree the command ran on (the
- * slot); a pass that changed the tree is not stored.
+ * green to answer the next run. Both act on the key hashed before the command
+ * ran (the slot).
  */
 async function storeCacheResult(slot: CacheSlot | null, commandString: string, result: RunResult): Promise<void> {
   try {
@@ -414,14 +414,6 @@ async function storeCacheResult(slot: CacheSlot | null, commandString: string, r
       // Deletes the ref itself: `git notes remove` would leave an empty notes ref behind
       logDebug('cache', 'Command failed: removing any stored pass', { exitCode: result.exitCode, refPath });
       removeNotesRefs(refPath);
-      return;
-    }
-
-    // The same tree (and submodule state) after the run, or the command, or
-    // something beside it, changed what the pass would be stored for
-    const after = await getGitTreeHash();
-    if (after.hash !== treeHash || runCacheKeyFor(commandString, workdir, after) !== runCacheKeyFor(commandString, workdir, treeHashResult)) {
-      logDebug('cache', 'Cache storage skipped: the tree changed while the command ran', { before: treeHash, after: after.hash });
       return;
     }
 
