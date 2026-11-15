@@ -38,6 +38,19 @@ export {
   type UncoveredReason,
 } from './decide.js';
 export { readNoteForDisplay, type DisplayRecord, type DisplayNote } from './ledger-display.js';
+export {
+  writeLedgerRecord,
+  withholdPasses,
+  withCasRetry,
+  RETRY_POLICY,
+  type WithholdReason,
+  type WriterDeps,
+  type WriterStep,
+  type WriteOutcome,
+  type RetryPolicy,
+  type CasAttemptResult,
+  type CasRetryOutcome,
+} from './ledger-writer.js';
 export { stepFingerprint, effectiveWorkingDirectory, type FingerprintInput } from './fingerprint.js';
 export {
   computeRuntime,
