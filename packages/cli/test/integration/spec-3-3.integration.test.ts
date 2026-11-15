@@ -1083,8 +1083,8 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #15 submodule map. Flips: 14a-2 (CLI half), T18 (doctor half). Part D also lists T3,
-  // which may change the nested-edit control.
+  // 3.3 #15 submodule map. Flips: 14a-2 (CLI half), T18 (doctor half). T3 flipped the
+  // nested-edit control.
   describe('3.3 #15 submodule map', () => {
     const embeddedPath = 'embedded-repo-spec33';
     let embedded: { first: VvRun; second: VvRun; doctor: VvRun };
@@ -1116,9 +1116,11 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(embedded.second.output).toContain('submodule-state-unknown');
     });
 
-    it('control (14a-2): an edit inside a nested submodule after a pass hits', () => {
+    // T3 put nested submodules in the map, so the edit now misses and the step
+    // executes again; main hit here. The spec half still waits on 14a-2's verdict line.
+    it('control (T3): an edit inside a nested submodule after a pass executes the step again', () => {
       expect(nested.first.steps).toEqual(['p']);
-      expect(nested.second.steps).toEqual([]);
+      expect(nested.second.steps).toEqual(['p']);
     });
 
     it.fails('spec (14a-2): an edit inside a nested submodule after a pass misses', () => {

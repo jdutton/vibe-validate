@@ -74,6 +74,9 @@ const mockIsProcessRunning = utils.isProcessRunning as ReturnType<typeof vi.fn>;
  */
 const DISCOVERY_STDOUT = 'true\n.git\n/repo/root';
 
+/** `git submodule status` succeeding with an empty listing: the repository has no submodules. */
+const NO_SUBMODULES = { success: true, stdout: '', stderr: '', exitCode: 0 };
+
 /**
  * Helper to mock initial git commands (repo discovery, add)
  * Reduces duplication in test setup
@@ -91,8 +94,7 @@ function mockInitialGitCommands() {
 function mockStandardGitCommands(writeTreeOutput = 'abc123\n') {
   mockInitialGitCommands()
     .mockReturnValueOnce({ success: true, stdout: writeTreeOutput, stderr: '', exitCode: 0 })  // git write-tree
-    .mockReturnValueOnce({ success: true, stdout: '/repo/root', stderr: '', exitCode: 0 })  // git rev-parse --show-toplevel (getSubmodules fast-path)
-    .mockReturnValueOnce({ success: false, stdout: '', stderr: '', exitCode: 0 });  // git submodule status (no submodules)
+    .mockReturnValueOnce(NO_SUBMODULES);  // git submodule status (temp index, no submodules)
 }
 
 /**
@@ -137,26 +139,18 @@ describe('getGitTreeHash', () => {
         stderr: '',
         exitCode: 0,
       })  // git write-tree (with temp index)
-      .mockReturnValueOnce({
-        success: true,
-        stdout: '/repo/root',
-        stderr: '',
-        exitCode: 0,
-      })  // git rev-parse --show-toplevel (getSubmodules fast-path)
-      .mockReturnValueOnce({
-        success: false,
-        stdout: '',
-        stderr: '',
-        exitCode: 0,
-      });  // git submodule status (no submodules)
+      .mockReturnValueOnce(NO_SUBMODULES);  // git submodule status (with temp index)
 
     const result = await getGitTreeHash();
 
     expect(result.hash).toBe('abc123def456');
     expect(result.submoduleHashes).toBeUndefined();
+    expect(result.submodules).toEqual({});
+    expect(result.topLevel).toBe('/repo/root');
 
-    // 5 times: rev-parse (combined discovery), add, write-tree, show-toplevel
-    // (getSubmodules fast path), submodule status.
+    // 4 times: rev-parse (combined discovery), add, write-tree, submodule status.
+    // There is no `.gitmodules` fast path: a gitlink can be staged without one,
+    // so the listing always runs, on the temporary index (spec 2.2, 3.4).
     //
     // ⭐ This count is the POINT of the assertion, not incidental bookkeeping.
     // Every git call in this package is `spawnSync`, so they are strictly serial
@@ -165,7 +159,7 @@ describe('getGitTreeHash', () => {
     // separate questions it answers in one invocation. If this number rises,
     // something re-split them or added a spawn, and the pinned Nth-call
     // assertions below say which.
-    expect(gitExecutor.executeGitCommand).toHaveBeenCalledTimes(5);
+    expect(gitExecutor.executeGitCommand).toHaveBeenCalledTimes(4);
 
     // Verify fs.copyFileSync was called (SECURITY: replaces cp shell command)
     expect(mockCopyFileSync).toHaveBeenCalledTimes(1);
@@ -200,6 +194,18 @@ describe('getGitTreeHash', () => {
         cwd: expect.any(String)
       })
     );
+    // The listing reads the TEMPORARY index: an embedded repository staged by
+    // `git add --all` exists only there, and the real index reads clean.
+    expect(gitExecutor.executeGitCommand).toHaveBeenNthCalledWith(
+      4,
+      ['submodule', 'status'],
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_INDEX_FILE: expect.stringContaining('vibe-validate-temp-index')
+        }),
+        cwd: '/repo/root'
+      })
+    );
 
     // Verify fs.unlinkSync was called (SECURITY: replaces rm shell command)
     expect(mockUnlinkSync).toHaveBeenCalledTimes(1);
@@ -221,12 +227,12 @@ describe('getGitTreeHash', () => {
       .mockReturnValueOnce({ success: true, stdout: '/od\nd', stderr: '', exitCode: 0 })  // rev-parse --show-toplevel
       .mockReturnValueOnce({ success: true, stdout: '', stderr: '', exitCode: 0 })  // git add
       .mockReturnValueOnce({ success: true, stdout: 'oddHash\n', stderr: '', exitCode: 0 })  // git write-tree
-      .mockReturnValueOnce({ success: true, stdout: '/od\nd', stderr: '', exitCode: 0 })  // getSubmodules fast path
-      .mockReturnValueOnce({ success: false, stdout: '', stderr: '', exitCode: 0 });  // git submodule status
+      .mockReturnValueOnce(NO_SUBMODULES);  // git submodule status (temp index)
 
     const result = await getGitTreeHash();
 
     expect(result.hash).toBe('oddHash');
+    expect(result.topLevel).toBe('/od\nd');
     expect(gitExecutor.executeGitCommand).toHaveBeenNthCalledWith(
       2,
       ['rev-parse', '--absolute-git-dir'],
@@ -251,13 +257,11 @@ describe('getGitTreeHash', () => {
       .mockReturnValueOnce({ success: true, stdout: DISCOVERY_STDOUT, stderr: '', exitCode: 0 })  // git rev-parse (combined discovery, 1st run)
       .mockReturnValueOnce({ success: true, stdout: '', stderr: '', exitCode: 0 })  // git add (1st run)
       .mockReturnValueOnce({ success: true, stdout: 'sameHash123\n', stderr: '', exitCode: 0 })  // git write-tree (1st run)
-      .mockReturnValueOnce({ success: true, stdout: '/repo/root', stderr: '', exitCode: 0 })  // git rev-parse --show-toplevel (getSubmodules, 1st run)
-      .mockReturnValueOnce({ success: false, stdout: '', stderr: '', exitCode: 0 })  // git submodule status (1st run, no submodules)
+      .mockReturnValueOnce(NO_SUBMODULES)  // git submodule status (1st run, temp index)
       .mockReturnValueOnce({ success: true, stdout: DISCOVERY_STDOUT, stderr: '', exitCode: 0 })  // git rev-parse (combined discovery, 2nd run)
       .mockReturnValueOnce({ success: true, stdout: '', stderr: '', exitCode: 0 })  // git add (2nd run)
       .mockReturnValueOnce({ success: true, stdout: 'sameHash123\n', stderr: '', exitCode: 0 })  // git write-tree (2nd run)
-      .mockReturnValueOnce({ success: true, stdout: '/repo/root', stderr: '', exitCode: 0 })  // git rev-parse --show-toplevel (getSubmodules, 2nd run)
-      .mockReturnValueOnce({ success: false, stdout: '', stderr: '', exitCode: 0 });  // git submodule status (2nd run, no submodules)
+      .mockReturnValueOnce(NO_SUBMODULES);  // git submodule status (2nd run, temp index)
 
     const result1 = await getGitTreeHash();
     const result2 = await getGitTreeHash();
@@ -818,96 +822,174 @@ describe('getGitTreeHash with submodules (integration)', () => {
   });
 });
 
+/** A `runGit` stub answering `git submodule status` with `result`, recording each call. */
+function createSubmoduleStatusRunner(result: gitExecutor.GitExecutionResult) {
+  return vi.fn((_args: string[], _options?: { ignoreErrors?: boolean; maxBuffer?: number }) => result);
+}
+
+const SHA_A = 'a'.repeat(40);
+const SHA_B = 'b'.repeat(40);
+const SHA_C = 'c'.repeat(40);
+
 describe('getSubmodules', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('should return empty array when .gitmodules does not exist (fast path)', () => {
-    // Mock rev-parse to succeed but .gitmodules doesn't exist
-    vi.mocked(gitExecutor.executeGitCommand)
-      .mockReturnValueOnce({
-        success: true,
-        stdout: '/test/repo',
-        stderr: '',
-        exitCode: 0,
-      });
+  it('lists every submodule from one git submodule status on the given (temporary) index', () => {
+    const runGit = createSubmoduleStatusRunner({
+      success: true,
+      stdout: ` ${SHA_A} libs/a (heads/main)\n-${SHA_B} libs/b\n+${SHA_C} vendor/c (v1.0-2-gabc)\n`,
+      stderr: '',
+      exitCode: 0,
+    });
 
-    const result = getSubmodules();
+    const listing = getSubmodules({ runGit });
 
-    expect(result).toEqual([]);
-    // Should only call rev-parse, not submodule status
-    expect(gitExecutor.executeGitCommand).toHaveBeenCalledTimes(1);
-    expect(gitExecutor.executeGitCommand).toHaveBeenCalledWith(
-      ['rev-parse', '--show-toplevel'],
-      expect.any(Object)
-    );
+    expect(listing).toEqual({
+      ok: true,
+      submodules: [
+        { path: 'libs/a', status: ' ', gitlink: SHA_A },
+        { path: 'libs/b', status: '-', gitlink: SHA_B },
+        { path: 'vendor/c', status: '+', gitlink: SHA_C },
+      ],
+    });
+    expect(runGit).toHaveBeenCalledTimes(1);
+    expect(runGit.mock.calls[0]?.[0]).toEqual(['submodule', 'status']);
+    // Failures are read, never thrown: a non-zero exit is an answer ("unknown").
+    expect(runGit.mock.calls[0]?.[1]).toMatchObject({ ignoreErrors: true });
   });
 
-  it('should fall back to git submodule status when fast path check fails', () => {
-    // Also the SILENT half of the warn/silent pair at the end of this describe:
-    // an ordinary non-zero exit here means "no submodules", and must not warn.
+  // Replaces "should return empty array when .gitmodules does not exist (fast
+  // path)". A missing .gitmodules proves nothing (a gitlink can be staged
+  // without one), so "no submodules" comes only from a listing that succeeded
+  // empty, and nothing else is asked first.
+  it('reports no submodules only when the listing itself succeeds empty', () => {
+    const runGit = createSubmoduleStatusRunner(NO_SUBMODULES);
+
+    expect(getSubmodules({ runGit })).toEqual({ ok: true, submodules: [] });
+    expect(runGit).toHaveBeenCalledTimes(1);
+    expect(gitExecutor.executeGitCommand).not.toHaveBeenCalled();
+  });
+
+  // Replaces "should fall back to git submodule status when fast path check
+  // fails", whose silent half read a non-zero exit as "no submodules". An
+  // unmapped gitlink is exactly what makes the listing exit 128.
+  it('a non-zero exit is unknown, naming the unmapped gitlink path', () => {
+    const runGit = createSubmoduleStatusRunner({
+      success: false,
+      stdout: '',
+      stderr: "fatal: no submodule mapping found in .gitmodules for path 'vendor/emb'\n",
+      exitCode: 128,
+    });
+
+    const listing = getSubmodules({ runGit });
+
+    expect(listing.ok).toBe(false);
+    const cause = listing.ok ? '' : listing.cause;
+    expect(cause).toContain("'vendor/emb'");
+    expect(cause).toContain('160000');
+  });
+
+  it('a non-zero exit for any other reason is unknown, naming the failed command and its stderr', () => {
+    const runGit = createSubmoduleStatusRunner({
+      success: false,
+      stdout: '',
+      stderr: 'fatal: something else went wrong\n',
+      exitCode: 1,
+    });
+
+    const listing = getSubmodules({ runGit });
+
+    expect(listing).toEqual({
+      ok: false,
+      cause: 'git submodule status failed (exit 1): fatal: something else went wrong',
+    });
+  });
+
+  // Replaces "warns rather than reporting no submodules when the spawn itself
+  // failed". A warning beside an empty list still fed `{}` into the cache key;
+  // the failure now travels in the result instead.
+  it('a spawn failure is unknown rather than a warning beside an empty list', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    // Mock rev-parse to fail
-    vi.mocked(gitExecutor.executeGitCommand)
-      .mockReturnValueOnce({
-        success: false,
-        stdout: '',
-        stderr: 'not a git repository',
-        exitCode: 128,
-      })
-      .mockReturnValueOnce({
-        success: true,
-        stdout: '',
-        stderr: '',
-        exitCode: 0,
-      });
+    const runGit = createSubmoduleStatusRunner({
+      success: false,
+      stdout: ` ${SHA_A} libs/a (heads/main)\n`,
+      stderr: '',
+      exitCode: 0,
+      error: new Error('stdout maxBuffer length exceeded'),
+    });
 
-    const result = getSubmodules();
+    const listing = getSubmodules({ runGit });
 
-    expect(result).toEqual([]);
-    // Should call both rev-parse AND submodule status
-    expect(gitExecutor.executeGitCommand).toHaveBeenCalledTimes(2);
-    expect(gitExecutor.executeGitCommand).toHaveBeenNthCalledWith(
-      1,
-      ['rev-parse', '--show-toplevel'],
-      expect.any(Object)
-    );
-    expect(gitExecutor.executeGitCommand).toHaveBeenNthCalledWith(
-      2,
-      ['submodule', 'status'],
-      expect.any(Object)
-    );
+    expect(listing.ok).toBe(false);
+    expect(listing.ok ? '' : listing.cause).toContain('maxBuffer');
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
-  // A truncated listing and a repository with no submodules both parse to `[]`,
-  // and that empty array feeds a cache key -- so "no submodules exist" would be
-  // committed to on the strength of a question that was never answered. The
-  // return value cannot carry the difference, so the warning is the only
-  // observable. Pairs with the silent direction asserted in the fast-path
-  // fallback test above.
-  it('warns rather than reporting no submodules when the spawn itself failed', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.mocked(gitExecutor.executeGitCommand)
-      .mockReturnValueOnce({
-        success: false,
-        stdout: '',
-        stderr: 'not a git repository',
-        exitCode: 128,
-      })
-      .mockReturnValueOnce({
-        success: false,
-        stdout: '',
-        stderr: 'stdout maxBuffer length exceeded',
-        exitCode: 1,
-        error: new Error('stdout maxBuffer length exceeded'),
-      });
+  it('a line it cannot parse is unknown rather than skipped', () => {
+    const runGit = createSubmoduleStatusRunner({
+      success: true,
+      stdout: ` ${SHA_A} libs/a (heads/main)\nsomething unexpected\n`,
+      stderr: '',
+      exitCode: 0,
+    });
 
-    expect(getSubmodules()).toEqual([]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[0]).toContain('Could not list submodules');
+    const listing = getSubmodules({ runGit });
+
+    expect(listing.ok).toBe(false);
+    expect(listing.ok ? '' : listing.cause).toContain('something unexpected');
+  });
+});
+
+describe('getGitTreeHash submodule map (mocked git)', () => {
+  beforeEach(() => {
+    // The real-git describe above installs pass-through implementations, which
+    // survive clearAllMocks; reset them so these tests run on mocks alone.
+    for (const mock of [vi.mocked(gitExecutor.executeGitCommand), mockCopyFileSync, mockUnlinkSync, mockStatSync]) {
+      mock.mockReset();
+    }
+    mockExistsSync.mockReset().mockReturnValue(true);
+    mockReaddirSync.mockReset().mockReturnValue([]);
+  });
+
+  it('an uninitialized submodule maps to its recorded gitlink without hashing it', async () => {
+    mockInitialGitCommands()
+      .mockReturnValueOnce({ success: true, stdout: 'parentTree\n', stderr: '', exitCode: 0 })
+      .mockReturnValueOnce({ success: true, stdout: `-${SHA_B} libs/b\n`, stderr: '', exitCode: 0 });
+
+    const result = await getGitTreeHash();
+
+    expect(result.submodules).toEqual({ 'libs/b': SHA_B });
+    expect(result.submoduleHashes).toEqual({ 'libs/b': SHA_B });
+    expect(gitExecutor.executeGitCommand).toHaveBeenCalledTimes(4);
+  });
+
+  it('a submodule whose hash fails makes the whole map unknown, naming it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockInitialGitCommands()
+      .mockReturnValueOnce({ success: true, stdout: 'parentTree\n', stderr: '', exitCode: 0 })
+      .mockReturnValueOnce({ success: true, stdout: ` ${SHA_A} libs/a (heads/main)\n`, stderr: '', exitCode: 0 })
+      // The submodule's own hash: discovery succeeds, its `git add --all` fails.
+      .mockReturnValueOnce({ success: true, stdout: 'true\n/repo/root/.git/modules/libs/a\n/repo/root/libs/a', stderr: '', exitCode: 0 })
+      .mockReturnValueOnce({ success: false, stdout: '', stderr: "error: unable to index file 'locked.txt'", exitCode: 128 });
+
+    const result = await getGitTreeHash();
+
+    expect(result.hash).toBe('parentTree');
+    expect(result.topLevel).toBe('/repo/root');
+    expect(result.submodules).toBe('unknown');
+    expect(result.submoduleUnknownCause).toContain("submodule 'libs/a'");
+    expect(result.submoduleUnknownCause).toContain('locked.txt');
+    expect(result.submoduleHashes).toBeUndefined();
+    // The submodule is hashed from its absolute path, not by moving the process.
+    expect(gitExecutor.executeGitCommand).toHaveBeenNthCalledWith(
+      5,
+      ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'],
+      expect.objectContaining({ cwd: expect.stringMatching(/libs[/\\]a$/), scrubGitEnv: true })
+    );
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 });
