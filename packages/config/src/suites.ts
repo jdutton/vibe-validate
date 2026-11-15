@@ -215,13 +215,21 @@ function findStepSuiteIssues(view: RawConfigView): ConfigIssue[] {
   return issues;
 }
 
-/** Suites reachable from `start` through `includes` (start included). */
-function includesClosure(view: RawConfigView, start: string): Set<string> {
+/** The `includes` of each declared suite; the shape selection and validation both walk. */
+export type SuiteIncludes = ReadonlyMap<string, { includes: readonly string[] }>;
+
+/**
+ * Suites reachable from `start` through `includes` (start included)
+ *
+ * Only names present in `suites` count, so a user-supplied name never resolves
+ * through Object.prototype.
+ */
+export function includesClosure(suites: SuiteIncludes | undefined, start: string): Set<string> {
   const closure = new Set<string>();
   const pending = [start];
   while (pending.length > 0) {
     const name = pending.pop() as string;
-    const suite = view.suites?.get(name);
+    const suite = suites?.get(name);
     if (closure.has(name) || !suite) continue;
     closure.add(name);
     pending.push(...suite.includes);
@@ -313,7 +321,7 @@ function findDefaultSuiteIssues(view: RawConfigView, suites: DeclaredSuites): Co
       message: 'optIn is not allowed on `default`; default is what `vv validate` runs',
     });
   }
-  const reachable = includesClosure(view, DEFAULT_SUITE);
+  const reachable = includesClosure(view.suites, DEFAULT_SUITE);
   const stranded = [...suites].filter(([name, suite]) => !reachable.has(name) && suite.optIn !== true).map(([name]) => name);
   if (stranded.length > 0) {
     issues.push({
@@ -327,7 +335,7 @@ function findDefaultSuiteIssues(view: RawConfigView, suites: DeclaredSuites): Co
 /** Suites whose `includes` closure selects no step. */
 function findEmptySuiteIssues(view: RawConfigView, suites: DeclaredSuites): ConfigIssue[] {
   return [...suites.keys()].flatMap((name) => {
-    const closure = includesClosure(view, name);
+    const closure = includesClosure(view.suites, name);
     const selectsAny = view.steps.some((step) => stepSuites(step).some((tag) => closure.has(tag)));
     return selectsAny
       ? []

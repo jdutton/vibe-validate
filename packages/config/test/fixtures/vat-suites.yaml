@@ -1,0 +1,44 @@
+# Frozen copy of the VAT adopter config proposal (suites spec 2.15 shape), kept
+# as a regression fixture. The six Checks steps carry placeholder commands.
+hooks:
+  preCommit:
+    suite: commit
+    secretScanning: { enabled: true }
+
+validation:
+  suites:
+    commit:  {}
+    default: { includes: [commit] }
+  cacheEnv: [CI, NODE_ENV, NET_AVAILABLE]
+  phases:
+    - name: 'Build'
+      parallel: false
+      steps:
+        - { name: 'Build packages',           command: 'bun run build',     suites: [commit] }
+        - { name: 'TypeScript type checking', command: 'bun run typecheck', suites: [commit] }
+        - { name: 'ESLint',                   command: 'bun run lint',      suites: [commit] }
+        - name: 'VAT dogfood: build skills and claude artifacts'
+          command: 'bun run vat build --cwd packages/vat-development-agents'
+          needs: ['Build packages']
+        - name: 'VAT dogfood: verify all artifacts'
+          command: 'bun run vat verify --cwd packages/vat-development-agents'
+          needs: ['Build packages', 'VAT dogfood: build skills and claude artifacts']
+    - name: 'Checks'
+      parallel: true
+      steps:
+        - { name: 'Check one',   command: 'echo check-one' }
+        - { name: 'Check two',   command: 'echo check-two' }
+        - { name: 'Check three', command: 'echo check-three' }
+        - { name: 'Check four',  command: 'echo check-four' }
+        - { name: 'Check five',  command: 'echo check-five' }
+        - { name: 'Check six',   command: 'echo check-six' }
+    - name: 'VAT dogfood'
+      parallel: false
+      steps:
+        - { name: 'Documentation validation', command: 'bun run vat resources validate', needs: ['Build packages'] }
+        - { name: 'VAT dogfood: resource projection checks', command: 'bun run vat resources check', needs: ['Build packages'] }
+        - { name: 'VAT dogfood: audit quality gate', command: 'bun run guard:audit-quality', needs: ['Build packages'] }
+        - { name: 'Skills validation: vat-development-agents', command: 'bun run vat skills validate packages/vat-development-agents', needs: ['Build packages'] }
+    - { name: 'Unit Tests',        steps: [{ name: 'Unit tests', command: 'bun run test:unit' }] }
+    - { name: 'Integration Tests', steps: [{ name: 'Integration tests', command: 'bun run test:integration' }] }
+    - { name: 'System Tests',      steps: [{ name: 'End-to-end system tests', command: 'bun run test:system' }] }

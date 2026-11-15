@@ -70,7 +70,18 @@ export {
   effectiveCacheEnv,
   findCacheEnvSecretWarnings,
   declaredSuites,
+  includesClosure,
+  type SuiteIncludes,
 } from './suites.js';
+export {
+  type SelectedPhase,
+  type SuiteCommand,
+  UnknownSuiteError,
+  selectPhases,
+  needsClosure,
+  needsMap,
+  resolveSuite,
+} from './selection.js';
 export {
   RUNSCOPE_RECIPES,
   RUNSCOPE_RECIPE_CI,
