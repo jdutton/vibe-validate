@@ -185,9 +185,16 @@ function failedEffect(record: LedgerRecord, step: StepEntry): EntryEffect {
   };
 }
 
-/** A full record's runtime components; a minimal record has none. */
-function recordedRuntime(record: LedgerRecord): RuntimeComponents | undefined {
-  return 'runtime' in record ? (record.runtime as RuntimeComponents) : undefined;
+/**
+ * A full record's runtime components (schema-typed). A minimal record has no
+ * typed runtime: any `runtime` it carries is an unchecked passthrough field,
+ * so it is ignored.
+ */
+function recordedRuntime(record: LedgerRecord): unknown {
+  if (typeof record.writeError === 'string' || !('runtime' in record)) {
+    return undefined;
+  }
+  return record.runtime;
 }
 
 /** Two complete maps are the same when they hold the same paths with the same hashes. */

@@ -188,6 +188,47 @@ describe('decide: 2.4 table rows', () => {
     expectUncovered(decision, F1, { code: 'runtime-mismatch', components: 'no runtime recorded' });
   });
 
+  it.each([
+    ['null', null],
+    ['a string', 'v24.21.0'],
+    ['a number', 42],
+  ])('2.4 row: exhausted with a skipped other-key minimal record whose runtime is %s never throws', (_label, runtime) => {
+    const minimal = createMinimalRecord({
+      runtimeKey: KEY_B,
+      runtime,
+      steps: [{ fingerprint: F1, name: 'unit tests', phase: 'Checks', outcome: 'failed', scope: 42, extraction: null }],
+    });
+    const decision = decide(createRequest(), noteOf(minimal));
+    expectUncovered(decision, F1, { code: 'runtime-mismatch', components: 'no runtime recorded' });
+  });
+
+  it('2.4 row: a minimal record with odd passthrough step fields under the request key never throws', () => {
+    const minimal = createMinimalRecord({
+      runtime: null,
+      submodules: MAP_M1,
+      steps: [{ fingerprint: F1, name: 'unit tests', phase: 'Checks', outcome: 'passed', scope: { full: true }, extraction: 7 }],
+    });
+    const decision = decide(createRequest(), noteOf(minimal));
+    expectUncovered(decision, F1, { code: 'never-ran' });
+  });
+
+  it('2.4 row: a full record with a malformed runtime is a blocking line, not a throw', () => {
+    const malformed = JSON.stringify(passF1('run-bad', { runtimeKey: KEY_B, runtime: null }));
+    const decision = decide(createRequest(), noteOf(malformed));
+    expectUncovered(decision, F1, { code: 'blocked-by-line', line: 1 });
+  });
+
+  it('2.4: within one record, a fail for f beats a pass for f', () => {
+    const both = createRun('run-both', [createStep(F1, 'passed'), createStep(F1, 'failed')]);
+    const decision = decide(createRequest(), noteOf(both));
+    expectUncovered(decision, F1, { code: 'failed', runId: 'run-both', outcome: 'failed' });
+  });
+
+  it('2.4: a pass under map {} does not cover a request whose map has keys', () => {
+    const decision = decide(createRequest(), noteOf(passF1('run-empty-map', { submodules: {} })));
+    expectUncovered(decision, F1, { code: 'never-ran' });
+  });
+
   it('2.4 row: exhausted with no record for f gives never-ran', () => {
     const decision = decide(createRequest([F1, F2]), noteOf(passF1(), createRun('run-b', [createStep(F3, 'passed')], { runtimeKey: KEY_B, runtime: RUNTIME_B })));
     expectCoveredBy(decision, F1, 'run-pass');

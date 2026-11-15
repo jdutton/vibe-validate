@@ -95,10 +95,15 @@ const NON_ENV_COMPONENTS = ['node', 'bun', 'platform', 'arch', 'libc'] as const;
  * The `runtime-mismatch` reason: names the differing non-env components, or,
  * when none differ, says the `cacheEnv` names or values differ (values are
  * never recorded, so which one cannot be told).
+ *
+ * `recorded` comes from foreign history, so any value is tolerated: anything
+ * that is not a plain object (absent, `null`, a string, an array) reads as
+ * no runtime recorded, and this never throws.
  */
-export function describeRuntimeMismatch(requested: RuntimeComponents, recorded: RuntimeComponents | undefined): string {
-  if (recorded === undefined) return 'no runtime recorded';
-  const differing = NON_ENV_COMPONENTS.filter((key) => requested[key] !== recorded[key]);
+export function describeRuntimeMismatch(requested: RuntimeComponents, recorded: unknown): string {
+  if (typeof recorded !== 'object' || recorded === null || Array.isArray(recorded)) return 'no runtime recorded';
+  const fields = recorded as Record<string, unknown>;
+  const differing = NON_ENV_COMPONENTS.filter((key) => requested[key] !== fields[key]);
   if (differing.length === 0) return 'cacheEnv names or values differ';
   return `${differing.join(', ')} ${differing.length === 1 ? 'differs' : 'differ'}`;
 }

@@ -200,4 +200,8 @@ describe('describeRuntimeMismatch', () => {
     const minimal: { runtime?: RuntimeComponents } = {};
     expect(describeRuntimeMismatch(createComponents(), minimal.runtime)).toBe('no runtime recorded');
   });
+
+  it.each([null, 'v24.21.0', 42, true, ['node']])('says no runtime recorded for a non-object recorded value (%j)', (recorded) => {
+    expect(describeRuntimeMismatch(createComponents(), recorded)).toBe('no runtime recorded');
+  });
 });
