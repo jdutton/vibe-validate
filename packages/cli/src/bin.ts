@@ -213,8 +213,8 @@ function showComprehensiveHelp(program: Command): void {
       ],
       exitCodes: {
         0: 'Validation passed (or cached pass)',
-        1: 'Validation failed',
-        2: 'Configuration error'
+        1: 'Validation failed, or a configuration or usage error',
+        2: 'With --check only: no recorded result for this tree'
       },
       creates: ['Git notes under refs/notes/vibe-validate/validate'],
       examples: [
@@ -258,7 +258,7 @@ function showComprehensiveHelp(program: Command): void {
       ],
       exitCodes: {
         0: 'Validation passed (and no sync guard set to `block` was violated)',
-        1: 'Validation failed, secrets detected, files partially staged, or a `block` sync guard was violated'
+        1: 'Validation failed, secrets detected, files partially staged, a `block` sync guard was violated, or `--suite` was given after `--`'
       },
       whenToUse: 'Run before every commit to ensure code is validated and in sync',
       errorGuidance: {

@@ -40,6 +40,7 @@ describe('process-utils', () => {
     let mockProcess: ChildProcess & EventEmitter;
     let processKillSpy: ReturnType<typeof vi.spyOn>;
     let consoleLogSpy: ReturnType<typeof vi.spyOn>;
+    let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
     const isWindows = process.platform === 'win32';
 
@@ -54,6 +55,7 @@ describe('process-utils', () => {
 
       // Spy on console.log
       consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     });
 
     afterEach(() => {
@@ -73,14 +75,15 @@ describe('process-utils', () => {
       expect(processKillSpy).toHaveBeenCalledWith(-12345, 'SIGTERM');
     });
 
-    it('should log process name when stopped', async () => {
+    it('should name the stopped process on stderr, keeping stdout for --yaml documents', async () => {
       const stopPromise = stopProcessGroup(mockProcess, 'MyTestProcess');
 
       setImmediate(() => mockProcess.emit('exit', 0, null));
 
       await stopPromise;
 
-      expect(consoleLogSpy).toHaveBeenCalledWith('🛑 MyTestProcess stopped');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 MyTestProcess stopped');
+      expect(consoleLogSpy).not.toHaveBeenCalled();
     });
 
     it('should use default process name if not provided', async () => {
@@ -90,7 +93,7 @@ describe('process-utils', () => {
 
       await stopPromise;
 
-      expect(consoleLogSpy).toHaveBeenCalledWith('🛑 Process stopped');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 Process stopped');
     });
 
     it.skipIf(isWindows)('should send SIGKILL after 1 second if process does not exit (Unix only)', async () => {
@@ -233,7 +236,7 @@ describe('process-utils', () => {
 
       await stopPromise;
 
-      expect(consoleLogSpy).toHaveBeenCalledWith('🛑 FailedProcess stopped');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 FailedProcess stopped');
     });
 
     it('should handle exit event with signal', async () => {
@@ -243,7 +246,7 @@ describe('process-utils', () => {
 
       await stopPromise;
 
-      expect(consoleLogSpy).toHaveBeenCalledWith('🛑 SignalledProcess stopped');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 SignalledProcess stopped');
     });
   });
 

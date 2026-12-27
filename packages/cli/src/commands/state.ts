@@ -17,23 +17,45 @@ import type { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
 
 import { getCommandName } from '../utils/command-name.js';
-import { findConfigPath } from '../utils/config-loader.js';
+import { reportUnusableConfig } from '../utils/config-error-reporter.js';
+import { findConfigPath, loadConfigWithDir } from '../utils/config-loader.js';
+import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { formatTreeHashOutput, cleanRunCacheEntries } from '../utils/tree-hash-output.js';
 
 export function stateCommand(program: Command): void {
-  program
+  const cmd = program
     .command('state')
     .description('Show current validation state from git notes (or run cache if no config)')
     .option('-v, --verbose', 'Show full error output without truncation')
     .option('--runs', 'Show only run cache (not validation history)')
     .option('--all', 'Show both validation history and run cache')
+    // Accepted here so the action can refuse them with a message about --suite
+    .allowExcessArguments(true);
+
+  addSuiteOption(cmd)
     .action(async (options) => {
       try {
+        rejectPositionalArgs(cmd.args);
+        await checkRequestedSuite(options.suite);
         await executeStateCommand(options);
       } catch (error) {
         handleStateError(error, options.verbose);
       }
     });
+}
+
+/**
+ * Check a requested suite against the config. `vv state` works without a config
+ * file, so the config is read only when a suite is asked for.
+ */
+async function checkRequestedSuite(requested: string | undefined): Promise<void> {
+  if (requested === undefined) return;
+  const loaded = findConfigPath() === null ? null : await loadConfigWithDir();
+  if (loaded === null && findConfigPath() !== null) {
+    await reportUnusableConfig();
+    process.exit(1);
+  }
+  resolveSuiteOrExit(loaded?.config ?? null, requested, 'state');
 }
 
 /**
@@ -299,6 +321,7 @@ The \`state\` command shows the current validation status without re-running val
 
 - \`-v, --verbose\` - Show full error output and details
 - \`-y, --yaml\` - Output as YAML (machine-readable)
+- \`--suite <name>\` - Suite to report on, from \`validation.suites\` in the config
 
 ## Exit Codes
 

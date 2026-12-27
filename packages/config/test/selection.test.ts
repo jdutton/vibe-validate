@@ -161,7 +161,7 @@ describe('needsMap and needsClosure', () => {
 
   it('closes transitively and includes the roots', async () => {
     const config = await load(await readVatFixtureText());
-    const closure = needsClosure(config, ['VAT dogfood: verify all artifacts']);
+    const closure = needsClosure(needsMap(config), ['VAT dogfood: verify all artifacts']);
     expect(closure).toEqual(new Set([
       'Build packages',
       'VAT dogfood: build skills and claude artifacts',
@@ -171,7 +171,7 @@ describe('needsMap and needsClosure', () => {
 
   it('ignores a prototype name as a root', async () => {
     const config = await load(CROSS_SUITE);
-    expect([...needsClosure(config, ['constructor'])]).toEqual(['constructor']);
+    expect([...needsClosure(needsMap(config), ['constructor'])]).toEqual(['constructor']);
   });
 });
 

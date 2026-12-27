@@ -5,7 +5,12 @@
  * (config, doctor, etc.)
  */
 
+import { basename } from 'node:path';
+
 import chalk from 'chalk';
+
+import { getCommandName } from './command-name.js';
+import { loadConfigWithErrors } from './config-loader.js';
 
 export interface ConfigErrorDetails {
   fileName: string;
@@ -77,6 +82,31 @@ export function displayConfigErrors(
 
   const suggestions = formatConfigSuggestions();
   for (const msg of suggestions) console.error(msg);
+}
+
+/**
+ * Print the errors of a config file that exists but does not load, to stderr
+ *
+ * `loadConfig` answers null for a missing file and for an invalid one; this
+ * tells them apart.
+ *
+ * @returns Whether there was an invalid config to report
+ */
+export async function displayInvalidConfig(): Promise<boolean> {
+  const { errors, filePath } = await loadConfigWithErrors();
+  if (!errors || !filePath) return false;
+  displayConfigErrors({ fileName: basename(filePath), errors });
+  return true;
+}
+
+/**
+ * Say why a command that needs a config has none: the file is invalid, with
+ * its errors, or there is no file. Prints to stderr; the caller exits.
+ */
+export async function reportUnusableConfig(): Promise<void> {
+  if (await displayInvalidConfig()) return;
+  console.error(chalk.red('❌ No configuration found'));
+  console.error(chalk.gray(`   Run: ${getCommandName()} init`));
 }
 
 /**

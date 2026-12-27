@@ -1,0 +1,238 @@
+/**
+ * Exit codes and verdict wording (spec 2.9). This is the only place that
+ * decides either; commands say what happened and print what comes back.
+ *
+ * | Command | 0 | 1 | 2 | 3 |
+ * |---|---|---|---|---|
+ * | `validate` | passed | failed | - | `--no-wait` met a held lock on an uncovered tree |
+ * | `pre-commit` | passed | failed | - | - |
+ * | `validate --check` | covered | a recorded failure | no answer | - |
+ * | `state` | it reported | - | - | - |
+ */
+
+import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
+import type { Decision, UncoveredReason, WithholdReason } from '@vibe-validate/history';
+
+import type { LockInfo } from './pid-lock.js';
+
+const NOT_VERIFIED = 'not-verified';
+const NOT_A_REPOSITORY = 'not-a-git-repository';
+
+export type Verdict = 'passed' | 'failed' | 'not-verified';
+
+/** How a command ended. */
+export type Outcome =
+  /** The ledger covers every step */
+  | { kind: 'hit' }
+  /** Steps ran; the verdict is the runner's, through {@link executedVerdict} */
+  | { kind: 'executed'; run: ValidationResult }
+  /** Nothing ran and the ledger does not cover every step (`--check`, `state`); from {@link outcomeOf} */
+  | { kind: 'uncovered'; recordedFailure: boolean; reasons: string[] }
+  /** `--no-wait`, and another run holds the lock */
+  | { kind: 'lock-held'; holder: Pick<LockInfo, 'pid' | 'startTime' | 'treeHash'> }
+  | { kind: 'dependency-check-failed' }
+  /** `--check` outside a repository: there is no ledger to read */
+  | { kind: 'not-a-git-repository' };
+
+/** The requested steps, in config order. */
+type RequiredSteps = ReadonlyArray<{ fingerprint: string; name: string }>;
+
+/** Why some of a run did not reach the ledger. The withheld reasons are the ledger writer's own names. */
+export type NotRecorded =
+  | { reason: Extract<WithholdReason, 'tree-changed'>; changedPaths: string[] }
+  | { reason: Extract<WithholdReason, 'submodule-state-unknown'>; cause: string }
+  | { reason: Extract<WithholdReason, 'unlocked'>; why: string }
+  | { reason: Extract<WithholdReason, 'no-lock' | 'lock-lost'> }
+  | { reason: 'write-failed'; cause: string }
+  | { reason: 'not-a-git-repository' };
+
+/** What of a run reached the ledger, as the result document shows it. */
+export interface RecordingStatus {
+  recorded: 'all' | 'failures-only' | 'none';
+  /** The reasons, joined with `,` */
+  reason?: string;
+  changedPaths?: string[];
+}
+
+const OWN_FAILURES: ReadonlySet<string> = new Set<StepOutcome>(['failed', 'killed', 'timed-out']);
+const STOPPED: StepOutcome = 'stopped';
+
+/** Whether the ledger's last word on a step is that it failed on its own, so it may be blamed; vv stopping it is not that. */
+export function failedOnItsOwn(reason: UncoveredReason | undefined): boolean {
+  return reason?.code === 'failed' && OWN_FAILURES.has(reason.outcome);
+}
+
+/**
+ * The outcome of a command that only read the ledger. A recorded outcome this
+ * version does not know (a newer vv wrote it) is no answer, not a failure.
+ */
+export function outcomeOf(required: RequiredSteps, decision: Decision): Outcome {
+  if (decision.kind === 'hit') return { kind: 'hit' };
+  return {
+    kind: 'uncovered',
+    recordedFailure: [...decision.uncovered.values()].some(
+      (reason) => failedOnItsOwn(reason) || (reason.code === 'failed' && reason.outcome === STOPPED),
+    ),
+    reasons: [...uncoveredByReason(required, decision, { nothingExecuted: true })].map(([why, names]) => `${why}: ${names.join(', ')}`),
+  };
+}
+
+/** The runner decides whether its run passed; a run with no steps verified nothing, so it is never a pass. */
+export function executedVerdict(run: Pick<ValidationResult, 'passed' | 'phases'>): 0 | 1 {
+  return run.passed && run.phases?.some(({ steps }) => steps.length > 0) ? 0 : 1;
+}
+
+export function verdictOf(outcome: Outcome): Verdict {
+  switch (outcome.kind) {
+    case 'hit':
+      return 'passed';
+    case 'executed':
+      return executedVerdict(outcome.run) === 0 ? 'passed' : 'failed';
+    case 'dependency-check-failed':
+      return 'failed';
+    case 'uncovered':
+      return outcome.recordedFailure ? 'failed' : NOT_VERIFIED;
+    case 'lock-held':
+    case NOT_A_REPOSITORY:
+      return NOT_VERIFIED;
+  }
+}
+
+/** What `validate`, `pre-commit` and `state` exit with; `state` exits 0 whenever it reports. */
+export function exitCodeFor(command: 'validate' | 'pre-commit' | 'state', outcome: Outcome): 0 | 1 | 3 {
+  if (command === 'state' || verdictOf(outcome) === 'passed') return 0;
+  return command === 'validate' && outcome.kind === 'lock-held' ? 3 : 1;
+}
+
+const CHECK_EXIT_CODES = { passed: 0, failed: 1, [NOT_VERIFIED]: 2 } as const;
+
+/** What `validate --check` exits with; `state` reports it without exiting with it. */
+export function checkExitCodeFor(outcome: Outcome): 0 | 1 | 2 {
+  return CHECK_EXIT_CODES[verdictOf(outcome)];
+}
+
+/** What of a run was recorded, given every reason something was not. */
+export function recordingStatus(notRecorded: readonly NotRecorded[]): RecordingStatus {
+  if (notRecorded.length === 0) return { recorded: 'all' };
+  const nothingWritten = notRecorded.some(({ reason }) => reason === 'write-failed' || reason === NOT_A_REPOSITORY);
+  const changedPaths = notRecorded.flatMap((entry) => (entry.reason === 'tree-changed' ? entry.changedPaths : []));
+  return {
+    recorded: nothingWritten ? 'none' : 'failures-only',
+    reason: notRecorded.map(({ reason }) => reason).join(','),
+    ...(changedPaths.length > 0 ? { changedPaths } : {}),
+  };
+}
+
+/** Changed paths named in the verdict line; the document lists them all. */
+const MAX_PATHS_IN_LINE = 5;
+
+function shortTree(tree: string): string {
+  return tree.slice(0, 12);
+}
+
+function describePaths(paths: readonly string[]): string {
+  const more = paths.length - MAX_PATHS_IN_LINE;
+  return paths.slice(0, MAX_PATHS_IN_LINE).join(', ') + (more > 0 ? ` and ${more} more` : '');
+}
+
+function describeNotRecorded(entry: NotRecorded): string {
+  switch (entry.reason) {
+    case 'tree-changed':
+      return `not recorded: the tree changed during the run: ${describePaths(entry.changedPaths)}`;
+    case 'submodule-state-unknown':
+      return `not recorded: submodule state unknown: ${entry.cause}`;
+    case 'unlocked':
+      return `passes not recorded: ran without the lock: ${entry.why}`;
+    case 'no-lock':
+      return 'passes not recorded: --no-lock';
+    case 'lock-lost':
+      return 'passes not recorded: lock lost';
+    case 'write-failed':
+      return `not recorded: write-failed: ${entry.cause}`;
+    case NOT_A_REPOSITORY:
+      return 'not recorded: not a git repository';
+  }
+}
+
+/** Everything the verdict line says in parentheses after the counts, in order. */
+export function verdictReasons(report: {
+  outcome: Outcome;
+  notRecorded?: readonly NotRecorded[];
+  advisoryFailures?: readonly string[];
+  dependencyCheckSkipped?: boolean;
+  nothingToRetry?: boolean;
+}): string[] {
+  const { outcome, notRecorded = [], advisoryFailures = [] } = report;
+  const reasons: string[] = [];
+  if (outcome.kind === 'lock-held') {
+    const { pid, startTime, treeHash } = outcome.holder;
+    reasons.push(`another run holds the lock: pid ${pid}, started ${startTime}, tree ${shortTree(treeHash)}`);
+  }
+  if (outcome.kind === 'uncovered') reasons.push(...outcome.reasons);
+  if (outcome.kind === NOT_A_REPOSITORY) reasons.push('not a git repository');
+  if (outcome.kind === 'dependency-check-failed') reasons.push('dependency lock check failed; nothing executed');
+  if (report.nothingToRetry) reasons.push('nothing to retry');
+  if (advisoryFailures.length > 0) reasons.push(`${advisoryFailures.length} advisory failure${advisoryFailures.length === 1 ? '' : 's'}`);
+  if (report.dependencyCheckSkipped) reasons.push('dependency lock check skipped');
+  return [...reasons, ...notRecorded.map(describeNotRecorded)];
+}
+
+export function formatVerdictLine(input: {
+  verdict: 'PASSED' | 'FAILED' | 'NOT VERIFIED';
+  suite: string;
+  tree: string;
+  node: string;
+  executed: number;
+  cached: number;
+  reasons: readonly string[];
+}): string {
+  const { verdict, suite, tree, node, executed, cached, reasons } = input;
+  const line = `${verdict} suite=${suite} tree=${shortTree(tree)} node=${node} (${executed} executed, ${cached} cached)`;
+  return [line, ...reasons.map((reason) => `(${reason})`)].join(' ');
+}
+
+function describeRecordedOutcome({ runId, outcome }: Extract<UncoveredReason, { code: 'failed' }>): string {
+  if (outcome === STOPPED) return `stopped in run ${runId}`;
+  if (OWN_FAILURES.has(outcome)) return `recorded failure in run ${runId}`;
+  return `outcome "${outcome}" recorded in run ${runId} is not known to this version`;
+}
+
+export interface UncoveredWording {
+  /** Set by the read-only commands: a recorded outcome then adds that this command executed nothing */
+  nothingExecuted?: boolean;
+}
+
+/** Why the ledger does not answer a step. */
+export function describeUncovered(reason: UncoveredReason, { nothingExecuted = false }: UncoveredWording = {}): string {
+  switch (reason.code) {
+    case 'failed':
+      return describeRecordedOutcome(reason) + (nothingExecuted ? ', nothing executed' : '');
+    case 'never-ran':
+      return 'never ran';
+    case 'runtime-mismatch':
+      return `runtime-mismatch (${reason.components})`;
+    case 'submodule-state-unknown':
+      return reason.code;
+    case 'blocked-by-line':
+      return `blocked-by-line (ledger line ${reason.line} is not readable by this version)`;
+    case 'unreadable-note':
+      return `unreadable-note (to discard it: ${reason.hint})`;
+  }
+}
+
+/** The uncovered steps' names grouped by why, in config order: one entry per reason. */
+export function uncoveredByReason(
+  required: RequiredSteps,
+  decision: Decision,
+  wordingOptions?: UncoveredWording,
+): Map<string, string[]> {
+  const groups = new Map<string, string[]>();
+  if (decision.kind === 'hit') return groups;
+  for (const { fingerprint, name } of required) {
+    const reason = decision.uncovered.get(fingerprint);
+    if (reason === undefined) continue;
+    const wording = describeUncovered(reason, wordingOptions);
+    groups.set(wording, [...(groups.get(wording) ?? []), name]);
+  }
+  return groups;
+}

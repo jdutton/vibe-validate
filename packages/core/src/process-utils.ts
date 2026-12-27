@@ -96,7 +96,8 @@ export async function stopProcessGroup(
       const pid = childProcess.pid;
 
       childProcess.on('exit', () => {
-        console.log(`🛑 ${processName} stopped`);
+        // stderr: under --yaml, stdout carries only the result document
+        console.error(`🛑 ${processName} stopped`);
         resolve();
       });
 

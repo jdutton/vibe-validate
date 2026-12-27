@@ -4,7 +4,7 @@
  * injected timers, never real waits.
  */
 
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { validateConfig, type ValidationPhase } from '@vibe-validate/config';
@@ -89,6 +89,7 @@ function expectTimedOut(result: RunResult, name: string): void {
   expect(result.passed).toBe(false);
   expect(result.failedStep).toBe(name);
   expectLogged(name, 'TIMED OUT');
+  expect(readFileSync(join(testDir, 'log.txt'), 'utf8')).toContain(`\n${name} - TIMED OUT\n`);
 }
 
 /** An advisory failure fails nothing; its summary and printed line still name the cause */
@@ -98,6 +99,7 @@ function expectAdvisoryFailure(result: RunResult, name: string, cause: string, l
   expectExecuted(result, name, 'failed-advisory');
   expect(findStepResult(result, name).extraction?.summary).toContain(cause);
   expectLogged(name, line);
+  expect(readFileSync(join(testDir, 'log.txt'), 'utf8')).toContain(`\n${name} - ADVISORY\n`);
 }
 
 /** evals, which needs the failed build, never ran; lint, which needs nothing, passed */
@@ -412,7 +414,9 @@ describe('result schema (2.10)', () => {
     };
     expect(() => ValidationResultStrictSchema.parse(document)).not.toThrow();
     expect(() => ValidationResultStrictSchema.parse({ ...document, verdict: 'not-verified', exitCode: 3, notVerified: { reason: 'lock-held', detail: 'pid 42' } })).not.toThrow();
-    expect(() => ValidationResultStrictSchema.parse({ ...document, exitCode: undefined, checkExitCode: 3, exists: false })).not.toThrow();
+    expect(() => ValidationResultStrictSchema.parse({ ...document, exitCode: undefined, checkExitCode: 2, exists: false })).not.toThrow();
+    // --check never waits for or meets a lock, so it never answers 3
+    expect(() => ValidationResultStrictSchema.parse({ ...document, exitCode: undefined, checkExitCode: 3 })).toThrow();
     expect(() => ValidationResultStrictSchema.parse({ ...document, exitCode: 2 })).toThrow();
 
     const definition = (validationResultJsonSchema as { definitions: { ValidationResult: { properties: object } } }).definitions.ValidationResult;

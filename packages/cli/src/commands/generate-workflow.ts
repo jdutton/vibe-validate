@@ -23,6 +23,7 @@ import { mkdirSyncReal } from '@vibe-validate/utils';
 import { type Command } from 'commander';
 import { stringify as yamlStringify } from 'yaml';
 
+import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
 import { findGitRoot } from '../utils/git-detection.js';
 import { normalizeLineEndings } from '../utils/normalize-line-endings.js';
@@ -547,8 +548,7 @@ export function generateWorkflowCommand(program: Command): void {
         // Load configuration
         const config = await loadConfig();
         if (!config) {
-          console.error('❌ Failed to load vibe-validate config');
-          console.error('   Make sure vibe-validate.config.yaml exists and is valid.');
+          await reportUnusableConfig();
           process.exit(1);
         }
 

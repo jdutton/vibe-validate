@@ -34,8 +34,8 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 **Exit codes:**
 
 - `0` - Validation passed (or cached pass)
-- `1` - Validation failed
-- `2` - Configuration error
+- `1` - Validation failed, or a configuration or usage error
+- `2` - With --check only: no recorded result for this tree
 
 **Creates/modifies:**
 
@@ -52,6 +52,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `--no-lock` - Allow concurrent validation runs (disables single-instance mode)
 - `--no-wait` - Exit immediately if validation is already running (for background hooks)
 - `--wait-timeout <seconds>` - Maximum time to wait for running validation (default: 300)
+- `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Examples:**
 
@@ -122,7 +123,7 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 **Exit codes:**
 
 - `0` - Validation passed (and no sync guard set to `block` was violated)
-- `1` - Validation failed, secrets detected, files partially staged, or a `block` sync guard was violated
+- `1` - Validation failed, secrets detected, files partially staged, a `block` sync guard was violated, or `--suite` was given after `--`
 
 **When to use:** Run before every commit to ensure code is validated and in sync
 
@@ -130,6 +131,7 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 
 - `--skip-sync` - Skip the base-branch sync check and its network fetch (same as hooks.preCommit.baseBranchSync: off)
 - `-v, --verbose` - Show detailed progress and output
+- `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Error recovery:**
 
@@ -185,6 +187,7 @@ Shows error summary (if failed)
 - `-v, --verbose` - Show full error output without truncation
 - `--runs` - Show only run cache (not validation history)
 - `--all` - Show both validation history and run cache
+- `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Examples:**
 

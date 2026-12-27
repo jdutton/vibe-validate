@@ -177,8 +177,11 @@ export const PhaseResultSchema = z.object({
   steps: z.array(StepResultSchema),
 });
 
-/** vv's exit codes for validate, pre-commit, state and --check: never 2 (2.9) */
+/** `validate` and `pre-commit` exits: 3 only when `--no-wait` met a held lock and nothing executed */
 const ExitCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(3)]);
+
+/** `--check` exits: 0 covered, 1 a recorded failure, 2 no answer for this tree */
+const CheckExitCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
 
 /**
  * Validation Result Schema
@@ -215,7 +218,7 @@ export const ValidationResultSchema = z.object({
   exitCode: ExitCodeSchema.optional(),
 
   /** The code `--check` returns, in place of `exitCode` in `vv state` and `--check` (2.10) */
-  checkExitCode: ExitCodeSchema.optional(),
+  checkExitCode: CheckExitCodeSchema.optional(),
 
   /** False when the tree has no ledger note (2.10) */
   exists: z.boolean().optional(),
@@ -244,7 +247,7 @@ export const ValidationResultSchema = z.object({
     changedPaths: z.array(z.string()).optional(),
   }).optional(),
 
-  /** Why vv has no answer (exit 3 only) */
+  /** Why vv has no answer: another run holds the lock (exit 3), or steps are uncovered (`--check` and `vv state`) */
   notVerified: z.object({
     reason: z.enum(['lock-held', 'uncovered']),
     detail: z.string(),

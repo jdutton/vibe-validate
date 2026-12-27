@@ -414,7 +414,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     expect(existsSync(join(fx.markDir, 'mark.cjs'))).toBe(true);
   }, SCENARIO_TIMEOUT_MS);
 
-  // 3.3 #1 keyed on (tree, suite). Flips: 14a-1 (execution and record), T16 (--check), T12 (CI=1).
+  // 3.3 #1 keyed on (tree, suite). Flips: 14a-1 (execution, record and CI=1), T16 (--check).
   describe('3.3 #1 keyed on (tree, suite)', () => {
     let spec: { commitRun: VvRun; check: VvRun; defaultRun: VvRun; records: Array<Record<string, any>> };
     let ciSpec: VvRun;
@@ -479,16 +479,16 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect([0, 2]).toContain(analog.check.exitCode);
     });
 
-    it.fails('spec (T16): --check after a commit pass exits 3', () => {
-      expect(spec.check.exitCode).toBe(3);
+    it.fails('spec (T16): --check after a commit pass exits 2: the default suite has no answer', () => {
+      expect(spec.check.exitCode).toBe(2);
     });
 
-    it('control (T12): CI=1 selects the runScope: ci step', () => {
+    it('control (14a-1): CI=1 selects the runScope: ci step', () => {
       expect(analog.ciRun.exitCode).toBe(0);
       expect(analog.ciRun.steps).toContain('x1');
     });
 
-    it.fails('spec (T12): CI=1 selects nothing extra', () => {
+    it.fails('spec (14a-1): CI=1 selects nothing extra', () => {
       expect(ciSpec.exitCode).toBe(0);
       expect([...ciSpec.steps].sort((a, b) => a.localeCompare(b))).toEqual(['lint', 'unit']);
       expectVerdict(ciSpec, 'PASSED', 'default');
@@ -573,12 +573,9 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         outside = await noRepo.vv(['validate', '--check']);
       }, SCENARIO_TIMEOUT_MS);
 
-      it('control: an uncovered tree exits 2', () => {
+      // --check keeps main's 2 for "no answer", so this and the last row are pins, not flips.
+      it('pin: an uncovered tree exits 2', () => {
         expect(neverRan.exitCode).toBe(2);
-      });
-
-      it.fails('spec: an uncovered tree exits 3', () => {
-        expect(neverRan.exitCode).toBe(3);
       });
 
       it('control: a hit carries no checkExitCode (exit 0 from legacy notes; 2 once 14a-1 stops writing them)', () => {
@@ -601,12 +598,8 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         expect(red.output).toContain(RECORDED_FAILURE);
       });
 
-      it('control: outside a repository exits 2', () => {
+      it('pin: outside a repository exits 2', () => {
         expect(outside.exitCode).toBe(2);
-      });
-
-      it.fails('spec: outside a repository exits 1', () => {
-        expect(outside.exitCode).toBe(1);
       });
     });
 
@@ -824,7 +817,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
   });
 
   // 3.3 #6 generated commands deliver --suite; doctor names a workflow without it; `vv validate ci`.
-  // Flips: T12 (positional), T18 (generate-workflow, doctor).
+  // Flips: T18 (generate-workflow, doctor).
   describe('3.3 #6 --suite reaches vv', () => {
     let positional: VvRun;
     let generated: VvRun;
@@ -843,12 +836,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       mainDoctor = await mainValid.vv(['doctor']);
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control (T12): `vv validate ci` ignores the positional and runs (exit 0)', () => {
-      expect(positional.exitCode).toBe(0);
-      expect(positional.steps).toEqual(['p']);
-    });
-
-    it.fails('spec (T12): `vv validate ci` exits 1 with the --suite hint and executes nothing', () => {
+    it('spec: `vv validate ci` exits 1 with the --suite hint and executes nothing', () => {
       expect(positional.exitCode).toBe(1);
       expect(positional.steps).toEqual([]);
       expect(positional.output).toContain("unexpected argument 'ci'");
@@ -1040,7 +1028,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
 
     it('control: after CI=1 vv validate, pre-commit reports no runtime-mismatch', () => {
       expect(ciSet.preCommit.exitCode).toBe(0);
-      expect(ciSet.preCommit.output).not.toContain('runtime-mismatch (cacheEnv)');
+      expect(ciSet.preCommit.output).not.toContain('runtime-mismatch (cacheEnv');
     });
 
     it.fails('spec: validate with CI unset covers pre-commit; CI=1 vv validate makes pre-commit miss with runtime-mismatch (cacheEnv)', () => {
@@ -1049,7 +1037,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(unset.preCommit.steps).toEqual([]);
       expect(ciSet.preCommit.exitCode).toBe(0);
       expect(ciSet.preCommit.steps).toEqual(['s']);
-      expect(ciSet.preCommit.output).toContain('runtime-mismatch (cacheEnv)');
+      expect(ciSet.preCommit.output).toContain('runtime-mismatch (cacheEnv');
     });
   });
 

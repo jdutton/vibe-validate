@@ -7,76 +7,10 @@
  */
 
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 import { toForwardSlash } from '../../utils/dist/path-helpers.js';
-import { safeExecSync } from '../../utils/dist/safe-exec.js';
 
-const BASELINE_FILE = join('.github', '.jscpd-baseline.json');
-const JSCPD_OUTPUT_DIR = './jscpd-report';
-
-/**
- * IMPORTANT: Test files are INTENTIONALLY included in duplication checks.
- *
- * Why we check test code duplication (shift-left principle):
- *
- * 1. **Consistency with SonarQube**: SonarQube checks both src and test code.
- *    Pre-commit checks should catch the same issues to prevent CI surprises.
- *
- * 2. **Early Detection**: Catching duplication in local pre-commit is faster and
- *    cheaper than discovering it in CI after push (shift-left testing).
- *
- * 3. **Test Quality**: Duplicated test code is just as problematic as duplicated
- *    production code. It makes tests harder to maintain, update, and understand.
- *
- * 4. **Baseline Approach**: We baseline existing duplication (technical debt) but
- *    prevent NEW duplication from being introduced going forward.
- */
-const JSCPD_ARGS = [
-  '.',
-  '--min-lines', '5',
-  '--min-tokens', '50',
-  '--reporters', 'json',
-  '--format', 'typescript,javascript',
-  '--ignore', '**/node_modules/**,**/dist/**,**/coverage/**,**/.turbo/**,**/jscpd-report/**,**/*.json,**/*.yaml,**/*.md,**/.claude/worktrees/**',
-  '--output', JSCPD_OUTPUT_DIR
-];
-
-/**
- * Run jscpd and return results
- */
-function runJscpd() {
-  try {
-    safeExecSync('npx', ['jscpd', ...JSCPD_ARGS], { encoding: 'utf-8', stdio: 'pipe' });
-  } catch (error) {
-    // Expected behavior: jscpd exits with non-zero when duplications found,
-    // but still generates JSON report which we process below
-    // Verify it's the expected failure (not a critical error like ENOENT)
-    if (error instanceof Error && error.message.includes('ENOENT')) {
-      throw new Error('jscpd executable not found. Install with: npm install -g jscpd');
-    }
-    // Otherwise continue - duplications found, but report still generated
-  }
-
-  const reportPath = join(JSCPD_OUTPUT_DIR, 'jscpd-report.json');
-  if (!existsSync(reportPath)) {
-    throw new Error(`jscpd report not found at ${reportPath}`);
-  }
-
-  return JSON.parse(readFileSync(reportPath, 'utf-8'));
-}
-
-interface CloneLocation {
-  name: string;
-  startLoc: { line: number };
-  endLoc: { line: number };
-}
-
-interface Clone {
-  format: string;
-  firstFile: CloneLocation;
-  secondFile: CloneLocation;
-}
+import { BASELINE_FILE, runJscpd, type Clone } from './jscpd-scan.js';
 
 /**
  * Create clone signature for comparison
@@ -93,7 +27,7 @@ function checkNewDuplications() {
 
   // Run current scan
   const currentReport = runJscpd();
-  const currentClones = currentReport.duplicates ?? [];
+  const currentClones = currentReport.duplicates;
 
   // Load baseline
   if (!existsSync(BASELINE_FILE)) {

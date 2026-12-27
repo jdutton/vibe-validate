@@ -52,8 +52,7 @@ export function needsMap(config: VibeValidateConfig): Map<string, readonly strin
 }
 
 /** The given steps plus, transitively, every step they need. */
-export function needsClosure(config: VibeValidateConfig, stepNames: Iterable<string>): Set<string> {
-  const needs = needsMap(config);
+export function needsClosure(needs: ReadonlyMap<string, readonly string[]>, stepNames: Iterable<string>): Set<string> {
   const closure = new Set<string>();
   const pending = [...stepNames];
   while (pending.length > 0) {
@@ -81,7 +80,7 @@ export function selectPhases(config: VibeValidateConfig, suite: string): Selecte
   const tagged = allSteps(config)
     .filter((step) => (step.suites ?? [DEFAULT_SUITE]).some((tag) => closure.has(tag)))
     .map((step) => step.name);
-  const selected = needsClosure(config, tagged);
+  const selected = needsClosure(needsMap(config), tagged);
   return config.validation.phases
     .map((phase) => ({ phase, steps: phase.steps.filter((step) => selected.has(step.name)) }))
     .filter((entry) => entry.steps.length > 0);

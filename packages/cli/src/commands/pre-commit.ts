@@ -28,7 +28,7 @@ import { isToolAvailable } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
-import { getCommandName } from '../utils/command-name.js';
+import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
 import { createPerfTimer } from '../utils/logger.js';
 import {
@@ -40,6 +40,7 @@ import {
   hasGitleaksConfig,
   type SecretScanningTool,
 } from '../utils/secret-scanning.js';
+import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
 import { withValidationLock } from '../utils/validation-lock-wrapper.js';
 
@@ -264,28 +265,33 @@ function handleScanResult(
   }
 }
 
+const COMMAND_NAME = 'pre-commit';
+
 export function preCommitCommand(program: Command): void {
   const cmd = program
-    .command('pre-commit')
+    .command(COMMAND_NAME)
     .description('Run branch sync check + validation (recommended before commit). Spawned steps run with GIT_* env vars stripped to prevent parent-repo corruption when invoked as a git hook (see docs/skills/vibe-validate/git-hook-safety.md).')
     .option('--skip-sync', 'Skip the base-branch sync check and its network fetch (same as hooks.preCommit.baseBranchSync: off)')
-    .option('-v, --verbose', 'Show detailed progress and output');
+    .option('-v, --verbose', 'Show detailed progress and output')
+    // Hook managers (pre-commit, lint-staged, lefthook) append the staged file names
+    .allowExcessArguments(true);
+  addSuiteOption(cmd);
 
   // eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 47 acceptable for pre-commit workflow orchestration (coordinates git sync, config loading, validation, and error handling)
   cmd.action(async (options) => {
+    rejectTrailingSuite(cmd.args);
     const programName = program.name();
     // Where the hook's own time goes before validation starts (VV_DEBUG=1 prints it)
-    const timer = createPerfTimer('pre-commit');
+    const timer = createPerfTimer(COMMAND_NAME);
       try {
         // Step 1: Load configuration (needed for git settings)
         const config = await loadConfig();
         timer.mark('loadConfig');
         if (!config) {
-          const cmd = getCommandName();
-          console.error(chalk.red('❌ No configuration found'));
-          console.error(chalk.gray(`   Run: ${cmd} init`));
+          await reportUnusableConfig();
           process.exit(1);
         }
+        resolveSuiteOrExit(config, options.suite, COMMAND_NAME);
 
         // Step 2: Create worktree snapshot BEFORE any git operations (CRITICAL for work protection)
         console.log(chalk.blue('📸 Creating worktree snapshot...'));
@@ -551,11 +557,12 @@ For hard enforcement, use \`vibe-validate sync-check\` in CI — it still exits 
 
 - \`--skip-sync\` - Skip the base-branch sync check and its network fetch (equivalent to \`baseBranchSync: off\`; does not affect \`trackingBranchSync\`)
 - \`-v, --verbose\` - Show detailed progress and output
+- \`--suite <name>\` - Suite to use, from \`validation.suites\` in the config. Without it, \`hooks.preCommit.suite\`
 
 ## Exit Codes
 
 - \`0\` - Validation passed (and no sync guard set to \`block\` was violated)
-- \`1\` - Validation failed, secrets detected, files partially staged, or a \`block\` sync guard was violated
+- \`1\` - Validation failed, secrets detected, files partially staged, a \`block\` sync guard was violated, or \`--suite\` was given after \`--\`
 
 ## Examples
 

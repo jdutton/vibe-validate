@@ -85,7 +85,7 @@ export class WorkflowSetupCheck implements SetupCheck {
     const config = await loadConfig(cwd);
     if (!config) {
       return {
-        description: 'Cannot generate workflow: No vibe-validate config found',
+        description: 'Cannot generate workflow: no valid vibe-validate config (run `vibe-validate config --validate` to see why)',
         filesAffected: [],
         changes: [],
       };
@@ -166,7 +166,7 @@ export class WorkflowSetupCheck implements SetupCheck {
     // Load config
     const config = await loadConfig(cwd);
     if (!config) {
-      throw new Error('No vibe-validate configuration found. Run `vibe-validate init` first.');
+      throw new Error('No valid vibe-validate configuration. Run `vibe-validate config --validate` to see why, or `vibe-validate init` to create one.');
     }
 
     // Generate workflow with default options

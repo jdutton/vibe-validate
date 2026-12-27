@@ -192,6 +192,9 @@ async function runKilledStep(testDir: string, command: string, parallel: boolean
   const step = findStepResult(result, 'Killed');
   expect(step.stoppedByFailFast).toBeUndefined();
   expect(step.passed).toBe(false);
+  // The log file names the step with the label the run printed for it
+  const logContent = readFileSync(join(testDir, 'log.txt'), 'utf8');
+  expect(logContent).toContain(`\nKilled - ${step.outcome === 'killed' ? 'KILLED' : 'FAILED'}\n`);
   return step;
 }
 

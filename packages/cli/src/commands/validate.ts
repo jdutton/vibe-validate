@@ -6,11 +6,12 @@
 
 import type { Command } from 'commander';
 
+import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
 import { withValidationLock } from '../utils/validation-lock-wrapper.js';
 
 export function validateCommand(program: Command): void {
-  program
+  const cmd = program
     .command('validate')
     .description('Run validation with git tree hash caching. Spawned steps run with GIT_* env vars stripped to prevent parent-repo corruption when invoked as a git hook (see docs/skills/vibe-validate/git-hook-safety.md).')
     .option('-f, --force', 'Force validation even if already passed')
@@ -22,8 +23,14 @@ export function validateCommand(program: Command): void {
     .option('--no-lock', 'Allow concurrent validation runs (disables single-instance mode)')
     .option('--no-wait', 'Exit immediately if validation is already running (for background hooks)')
     .option('--wait-timeout <seconds>', 'Maximum time to wait for running validation (default: 300)', '300')
+    // Accepted here so the action can refuse them with a message about --suite
+    .allowExcessArguments(true);
+
+  addSuiteOption(cmd)
     .action(async (options) => {
       try {
+        rejectPositionalArgs(cmd.args);
+
         // Normalize conflicting options
         // When using --check (just checking state, not running validation):
         // - lock is meaningless (no validation process to lock)
@@ -45,7 +52,10 @@ export function validateCommand(program: Command): void {
             lockEnabled: options.lock,
             waitEnabled: options.wait !== false,
             waitTimeout: Number.parseInt(options.waitTimeout, 10) || 300,
-            yaml: options.yaml
+            yaml: options.yaml,
+            checkRequest: (config) => {
+              resolveSuiteOrExit(config, options.suite, options.check ? 'check' : 'validate');
+            },
           },
           async ({ config, configDir, context, treeHashResult }) => {
             // CRITICAL (Issue #129): Change to project root directory
@@ -127,12 +137,13 @@ The \`validate\` command is the core of vibe-validate. It executes your validati
 - \`-v, --verbose\` - Show detailed progress and output
 - \`-y, --yaml\` - Output validation result as YAML to stdout (LLM-friendly)
 - \`-c, --check\` - Check if validation has already passed without running
+- \`--suite <name>\` - Suite to use, from \`validation.suites\` in the config. Without it, \`default\`: \`vibe-validate validate\` is \`vibe-validate validate --suite default\`. An undeclared suite exits 1 and lists the declared ones
 
 ## Exit Codes
 
 - \`0\` - Validation passed (or cached pass)
-- \`1\` - Validation failed
-- \`2\` - Configuration error
+- \`1\` - Validation failed, or a configuration or usage error
+- \`2\` - With \`--check\` only: no recorded result for this tree
 
 ## Examples
 

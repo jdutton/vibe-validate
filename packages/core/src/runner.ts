@@ -1584,6 +1584,15 @@ function appendToRunLog(logPath: string | undefined, text: string): void {
   }
 }
 
+/** The log heading's suffix for how a step ended; empty for one that did not fail */
+function logLabel(step: StepResult | undefined): string {
+  if (step?.stoppedByFailFast) return ' - STOPPED (fail-fast)';
+  if (step?.outcome === 'killed') return ' - KILLED';
+  if (step?.outcome === 'timed-out') return ' - TIMED OUT';
+  if (step?.outcome === 'failed-advisory') return ' - ADVISORY';
+  return step && isOwnStepFailure(step) ? ' - FAILED' : '';
+}
+
 /**
  * Append step outputs to log file
  */
@@ -1592,17 +1601,10 @@ function appendStepOutputsToLog(
   outputs: Map<string, string>,
   stepResults: StepResult[]
 ): void {
-  const failedStepNames = new Set(stepResults.filter(isOwnStepFailure).map(r => r.name));
-  const stoppedStepNames = new Set(stepResults.filter(r => r.stoppedByFailFast).map(r => r.name));
+  const resultsByName = new Map(stepResults.map(result => [result.name, result]));
   for (const [stepName, output] of outputs) {
-    let label = '';
-    if (failedStepNames.has(stepName)) {
-      label = ' - FAILED';
-    } else if (stoppedStepNames.has(stepName)) {
-      label = ' - STOPPED (fail-fast)';
-    }
     const rule = '='.repeat(60);
-    appendToRunLog(logPath, `\n${rule}\n${stepName}${label}\n${rule}\n${output}`);
+    appendToRunLog(logPath, `\n${rule}\n${stepName}${logLabel(resultsByName.get(stepName))}\n${rule}\n${output}`);
   }
 }
 

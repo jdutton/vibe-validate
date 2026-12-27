@@ -6,14 +6,12 @@
  * lock management across commands (validate, pre-commit, etc.).
  */
 
-import { basename } from 'node:path';
-
 import type { VibeValidateConfig } from '@vibe-validate/config';
 import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
 import chalk from 'chalk';
 
-import { displayConfigErrors } from './config-error-reporter.js';
-import { loadConfigWithErrors, loadConfigWithDir } from './config-loader.js';
+import { reportUnusableConfig } from './config-error-reporter.js';
+import { loadConfigWithDir } from './config-loader.js';
 import type { AgentContext } from './context-detector.js';
 import { detectContext } from './context-detector.js';
 import { createPerfTimer } from './logger.js';
@@ -37,6 +35,8 @@ export interface ValidationLockOptions {
   waitTimeout?: number;
   /** Whether in YAML output mode (suppresses display output) */
   yaml?: boolean;
+  /** Checks the request against the config before any wait for the lock; exits on a bad one */
+  checkRequest?: (_config: VibeValidateConfig) => void;
 }
 
 /**
@@ -144,25 +144,12 @@ export async function withValidationLock<T>(
     const configResult = await loadConfigWithDir();
     timer.mark('config loaded');
     if (!configResult) {
-      // Get detailed error information to distinguish between missing file and validation errors
-      const configWithErrors = await loadConfigWithErrors();
-
-      if (configWithErrors.errors && configWithErrors.filePath) {
-        // Config file exists but has validation errors
-        const fileName = basename(configWithErrors.filePath);
-        displayConfigErrors({
-          fileName,
-          errors: configWithErrors.errors
-        });
-      } else {
-        // Config file doesn't exist
-        console.error(chalk.red('❌ No configuration found'));
-      }
-
+      await reportUnusableConfig();
       process.exit(1);
     }
 
     const { config, configDir } = configResult;
+    options.checkRequest?.(config);
 
     // Detect context (Claude Code, CI, etc.)
     const context = detectContext();

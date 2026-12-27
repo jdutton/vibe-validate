@@ -7,10 +7,13 @@
  */
 
 import type { PhaseResult } from '@vibe-validate/core';
-import type { ValidationRun } from '@vibe-validate/history';
+import type { Decision, ValidationRun } from '@vibe-validate/history';
 import chalk from 'chalk';
 
 import { getCommandName } from './command-name.js';
+import type { BuiltRequest } from './request.js';
+import { cachedFrom } from './retry-plan.js';
+import { uncoveredByReason } from './verdict.js';
 
 /**
  * Display cached validation result in human-readable format
@@ -47,6 +50,31 @@ export function displayCachedResult(cachedRun: ValidationRun, treeHash: string):
     console.log(chalk.gray(`   Phases: ${cachedRun.result.phases.length}, Steps: ${totalSteps} (${durationSecs}s)`));
   } else {
     console.log(chalk.gray(`   Duration: ${durationSecs}s`));
+  }
+}
+
+/**
+ * Show how the ledger answers a request: one line per cached step with the run
+ * behind it, then one line per reason steps are not covered. A recorded failure
+ * reads as such, never as a failure of this command.
+ *
+ * @param options.write - Where to emit; defaults to stdout
+ * @param options.nothingExecuted - Set by the read-only commands (`--check`, `state`); see describeUncovered
+ */
+export function displayCoverage(
+  request: BuiltRequest,
+  decision: Decision,
+  options: { write?: (line: string) => void; now?: number; nothingExecuted?: boolean } = {},
+): void {
+  const write = options.write ?? console.log;
+  for (const { name, fingerprint } of request.decision.required) {
+    const coverage = decision.covered.get(fingerprint);
+    if (coverage === undefined) continue;
+    const { runId, age } = cachedFrom(coverage, options.now);
+    write(chalk.gray(`   ⚡ ${name} - CACHED (run ${runId}, ${age})`));
+  }
+  for (const [why, names] of uncoveredByReason(request.decision.required, decision, options)) {
+    write(chalk.yellow(`   ❔ ${why}: ${names.join(', ')}`));
   }
 }
 
