@@ -11,8 +11,9 @@
  * otherwise, as it does for a submodule.
  */
 
-import { appendFileSync, chmodSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { executeGitCommand, type GitExecutionResult } from '@vibe-validate/git';
 import { mkdirSyncReal, toForwardSlash } from '@vibe-validate/utils';
@@ -37,10 +38,10 @@ interface HookCase {
 }
 
 /** Hook settings and one step that checks shared.txt, for a config `up` from the top level. */
-function sharedConfig(up: string, preCommit: Record<string, unknown> = {}): string {
+function sharedConfig(up: string, preCommit: Record<string, unknown> = {}, dependencyLockCheck: Record<string, unknown> = { runOn: 'disabled' }): string {
   const settings = preCommitSettings(() => '').hooks as { preCommit: Record<string, unknown> };
   const hooks = { preCommit: { ...settings.preCommit, ...preCommit } };
-  return yaml.stringify(onePhase([step('shared', `node check.cjs ${up}`)], { hooks, ci: { dependencyLockCheck: { runOn: 'disabled' } } }));
+  return yaml.stringify(onePhase([step('shared', `node check.cjs ${up}`)], { hooks, ci: { dependencyLockCheck } }));
 }
 
 /** Make vv the pre-commit hook of `repo`, from a script in `scratch`. */
@@ -250,6 +251,82 @@ if (staged.includes('${PLANTED}')) { console.error('found it'); process.exit(1);
   });
 });
 
+describe('the dependency lock check in a hook', { timeout: SCENARIO_TIMEOUT_MS }, () => {
+  it('works on other repositories, as a package manager does for a git dependency', () => {
+    const repo = makeTempDir('vv-hook-');
+    initRepo(repo, {
+      'check.cjs': CHECK_SHARED,
+      'shared.txt': 'good\n',
+      'package-lock.json': '{}\n',
+      // Names only: the values are nobody's business in a log
+      'deps.cjs': `const set = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'].filter((name) => process.env[name] !== undefined);
+if (set.length > 0) { console.error('the install sees ' + set.join(', ')); process.exit(1); }
+console.error('the install ran');
+require('node:fs').writeFileSync(require('node:path').join(__dirname, '.git', 'installed'), '');
+`,
+      [CONFIG_FILE]: sharedConfig('.', {}, { packageManager: 'npm', command: 'node deps.cjs' }),
+    });
+    installHook(repo, makeTempDir('vv-hook-scratch-'), '.', 'pre-commit');
+    writeFileSync(join(repo, 'new.txt'), 'new\n');
+    const good = commit(repo, 'good');
+    expect(good.exitCode, outputOf(good)).toBe(0);
+    expect(existsSync(join(repo, '.git', 'installed'))).toBe(true);
+    // The variables are back for what follows it
+    expect(readLedgerRecords(repo).map(({ tree }) => tree)).toEqual([gitIn(repo, 'rev-parse', 'HEAD^{tree}')]);
+  });
+});
+
+// Not a token: assembled here so that no scanner finds one in this file
+const FAKE_TOKEN = `token = ghp_${'wWPw5k4aXcaT4fNP0UcnZwJUVFk6'}${'LO0pINUx'}\n`;
+
+/** A repository with its config in `folder`, and this repository's own secretlint. */
+function createScannedRepo(folder: string): string {
+  const repo = makeTempDir('vv-hook-');
+  initRepo(repo, {
+    'shared.txt': 'good\n',
+    '.gitignore': 'node_modules\n',
+    [join(folder, 'check.cjs')]: CHECK_SHARED,
+    [join(folder, CONFIG_FILE)]: sharedConfig(folder === '.' ? '.' : '..', { secretScanning: { enabled: true } }),
+    [join(folder, '.secretlintrc.json')]: '{"rules":[{"id":"@secretlint/secretlint-rule-preset-recommend"}]}',
+  });
+  symlinkSync(fileURLToPath(new URL('../../../../node_modules', import.meta.url)), join(repo, folder, 'node_modules'), 'junction');
+  return repo;
+}
+
+describe('secretlint on staged files', { timeout: SCENARIO_TIMEOUT_MS }, () => {
+  it.each(['plain.txt', '!x', 'a{b,c}', '-x', 'a\u00A0b.txt'])('finds a token in a file named %j', async (name) => {
+    const repo = createScannedRepo('.');
+    writeFileSync(join(repo, 'clean.txt'), 'clean\n');
+    writeFileSync(join(repo, name), FAKE_TOKEN);
+    gitIn(repo, 'add', '-A');
+    const run = await spawnVv(repo, ['pre-commit']);
+    expect(run.exitCode, run.output).toBe(1);
+    expect(run.output).toContain('Secret scanning detected potential secrets');
+    expect(run.output).toContain('GitHub');
+  });
+
+  it.skipIf(process.platform === 'win32')('never passes a token in a file named with a backslash', async () => {
+    const repo = createScannedRepo('.');
+    writeFileSync(join(repo, 'clean.txt'), 'clean\n');
+    writeFileSync(join(repo, String.raw`x\y.txt`), FAKE_TOKEN);
+    gitIn(repo, 'add', '-A');
+    const run = await spawnVv(repo, ['pre-commit']);
+    expect(run.exitCode, run.output).toBe(1);
+    expect(run.output).toContain('Tool: secretlint');
+  });
+
+  it('refuses a commit with a file outside the project, and says why', async () => {
+    const repo = createScannedRepo('app');
+    writeFileSync(join(repo, 'outside.txt'), FAKE_TOKEN);
+    gitIn(repo, 'add', '-A');
+    const run = await spawnVv(repo, ['pre-commit'], { cwd: 'app' });
+    expect(run.exitCode, run.output).toBe(1);
+    expect(run.output).toContain('../outside.txt');
+    expect(run.output).toContain('scanCommand');
+    expect(run.output).not.toContain('Running validation');
+  });
+});
+
 describe('variables that name a repository, set by hand', { timeout: SCENARIO_TIMEOUT_MS }, () => {
   it('relative ones, without a change of directory: validate covers the repository they name, inside another one', async () => {
     const outer = makeTempDir('vv-hook-');
@@ -300,12 +377,21 @@ describe('variables that name a repository, set by hand', { timeout: SCENARIO_TI
   });
 });
 
-/** `git -c safe.directory=*` on someone else's repository: the lookup without git's variables is refused. */
-const SAFE_BY_FLAG = [['-c', 'safe.directory=*'], { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }] as const;
+/**
+ * Commit with `git -c safe.directory=*` in someone else's repository: the lookup without git's variables is
+ * refused. Without this machine's git config, which may trust every directory, as GitHub's runners do.
+ */
+function commitUnfound(worktree: string, message: string): GitExecutionResult {
+  const noConfig = join(makeTempDir('vv-hook-config-'), 'gitconfig');
+  writeFileSync(noConfig, '');
+  return commit(worktree, message, ['-c', 'safe.directory=*'], {
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: '1',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: noConfig,
+  });
+}
 
 describe('vv in a hook whose working tree cannot be looked up', { timeout: SCENARIO_TIMEOUT_MS }, () => {
-  const commitUnfound = (worktree: string, message: string): GitExecutionResult => commit(worktree, message, [...SAFE_BY_FLAG[0]], SAFE_BY_FLAG[1]);
-
   it('validate runs the steps every time, records nothing and says why', () => {
     const worktree = createHookedRepo({ command: 'validate', where: 'linked worktree', folder: 'app' });
     const why = /suite=default .*\(not recorded: the tree could not be hashed: .*dubious ownership.*\)$/m;

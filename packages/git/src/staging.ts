@@ -61,7 +61,8 @@ export function readCommit(): Commit {
 }
 
 function listChangedFiles(env: NodeJS.ProcessEnv, ...options: string[]): string[] {
-  const { stdout } = executeGitCommand(['diff', '--name-only', '-z', ...options], {
+  // The user's diff.relative would drop files outside this folder, and a rename the name it had
+  const { stdout } = executeGitCommand(['diff', '--name-only', '--no-relative', '--no-renames', '-z', ...options], {
     env,
     timeout: GIT_TIMEOUT,
     trimOutput: false,

@@ -5,7 +5,7 @@
  * This is the recommended workflow before committing code.
  */
 
-import { relative } from 'node:path';
+import { relative, sep } from 'node:path';
 
 import {
   getRemoteBranch,
@@ -28,7 +28,7 @@ import {
   type Commit,
   type RemoteRef
 } from '@vibe-validate/git';
-import { isToolAvailable, toForwardSlash } from '@vibe-validate/utils';
+import { isToolAvailable, normalizePath } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
@@ -284,6 +284,17 @@ function readCommitOrExit(): Commit {
   }
 }
 
+/** The scanners to run; refuse the commit when they cannot cover everything staged. */
+function selectToolsOrExit(...args: Parameters<typeof selectToolsToRun>): ReturnType<typeof selectToolsToRun> {
+  try {
+    return selectToolsToRun(...args);
+  } catch (error) {
+    console.error(chalk.red('❌ Could not scan every staged file for secrets'));
+    console.error(chalk.yellow(`   ${messageOf(error)}`));
+    process.exit(1);
+  }
+}
+
 export function preCommitCommand(program: Command): void {
   const cmd = program
     .command(COMMAND_NAME)
@@ -426,8 +437,10 @@ export function preCommitCommand(program: Command): void {
           console.log(chalk.blue('\n🔒 Running secret scanning...'));
 
           // Determine which tools to run (autodetect or explicit command)
-          const stagedFiles = commit.stagedFiles.map((file) => toForwardSlash(relative(process.cwd(), file)));
-          const toolsToRun = selectToolsToRun(secretScanning.scanCommand, process.cwd(), stagedFiles);
+          // Git names files by their long paths; on Windows the current directory can be a short one
+          const projectDir = normalizePath(process.cwd());
+          const stagedFiles = commit.stagedFiles.map((file) => relative(projectDir, file).replaceAll(sep, '/'));
+          const toolsToRun = selectToolsOrExit(secretScanning.scanCommand, process.cwd(), stagedFiles);
 
           if (toolsToRun.length === 0) {
             console.warn(chalk.yellow('⚠️  No secret scanning tools configured or available'));

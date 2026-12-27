@@ -7,9 +7,9 @@
  */
 
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 
-import { isToolAvailable, safeExecFromString } from '@vibe-validate/utils';
+import { isToolAvailable, safeExecFromString, toForwardSlash } from '@vibe-validate/utils';
 import chalk from 'chalk';
 
 /**
@@ -55,87 +55,48 @@ const MAX_COMMAND_LENGTH = 4000;
 // Above this, scanning all files may be faster than individual file checks
 const MAX_FILE_COUNT = 100;
 
+const BINARY_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'svg', 'pdf', 'zip', 'tar',
+  'gz', 'bz2', '7z', 'rar', 'exe', 'dll', 'so', 'dylib', 'bin', 'woff',
+  'woff2', 'ttf', 'eot', 'otf', 'mp3', 'mp4', 'avi', 'mov', 'wmv',
+]);
+
+/**
+ * A path that reaches secretlint as itself: safeExecFromString splits the command
+ * on whitespace, and secretlint reads its arguments as options and glob patterns.
+ */
+const LITERAL_ARGUMENT = /^(?!-)(?:[\p{L}\p{M}\p{N}_./@+~#-]|(?<![@+])\(|\))+$/u;
+
+function isTextFile(file: string): boolean {
+  return !BINARY_EXTENSIONS.has(file.toLowerCase().split('.').pop() ?? '');
+}
+
 /**
  * Get optimal secretlint command that scans only staged files (pre-commit context).
  * Falls back to scanning all files if:
  * - No staged files
  * - Too many files (>100)
  * - Command would be too long (>4000 chars for Windows compatibility)
- * - Files contain spaces (safeExecFromString limitation)
+ * - A file name cannot be passed literally
  */
 function getSecretlintCommandForStaged(stagedFiles: string[]): string {
-  if (stagedFiles.length === 0) {
-    // No staged files - fall back to scanning all
+  const textFiles = stagedFiles.filter((file) => isTextFile(file));
+  if (textFiles.length === 0 || textFiles.length > MAX_FILE_COUNT || !textFiles.every((file) => LITERAL_ARGUMENT.test(file))) {
     return DEFAULT_SECRETLINT_COMMAND;
   }
+  const command = `npx secretlint ${textFiles.join(' ')}`;
+  return command.length > MAX_COMMAND_LENGTH ? DEFAULT_SECRETLINT_COMMAND : command;
+}
 
-  // Filter to text files (skip binaries, images, etc.)
-  const textFiles = stagedFiles.filter((file: string) => {
-    const ext = file.toLowerCase().split('.').pop() ?? '';
-    const binaryExtensions = [
-      'png',
-      'jpg',
-      'jpeg',
-      'gif',
-      'bmp',
-      'ico',
-      'svg',
-      'pdf',
-      'zip',
-      'tar',
-      'gz',
-      'bz2',
-      '7z',
-      'rar',
-      'exe',
-      'dll',
-      'so',
-      'dylib',
-      'bin',
-      'woff',
-      'woff2',
-      'ttf',
-      'eot',
-      'otf',
-      'mp3',
-      'mp4',
-      'avi',
-      'mov',
-      'wmv',
-    ];
-    return !binaryExtensions.includes(ext);
-  });
-
-  if (textFiles.length === 0) {
-    // Only binary files staged - scan all (secretlint will skip binaries anyway)
-    return DEFAULT_SECRETLINT_COMMAND;
-  }
-
-  // Check file count threshold (>100 files = fall back to scan all)
-  if (textFiles.length > MAX_FILE_COUNT) {
-    return DEFAULT_SECRETLINT_COMMAND;
-  }
-
-  // Check if any files have spaces (safeExecFromString limitation)
-  // If so, fall back to scanning all files
-  const hasSpaces = textFiles.some((f: string) => f.includes(' '));
-  if (hasSpaces) {
-    // Fall back to scanning all - rare case (spaces in source file names)
-    return DEFAULT_SECRETLINT_COMMAND;
-  }
-
-  // Build command with file paths as arguments (safe - no shell execution)
-  // No quotes needed since we verified no spaces above
-  const files = textFiles.join(' ');
-  const command = `npx secretlint ${files}`;
-
-  // Check command length (Windows has ~8191 char limit, use 4000 for safety)
-  if (command.length > MAX_COMMAND_LENGTH) {
-    // Command too long - fall back to scanning all
-    return DEFAULT_SECRETLINT_COMMAND;
-  }
-
-  return command;
+/** secretlint scans nothing outside its working directory, however it is asked. */
+function refuseFilesOutside(cwd: string, stagedFiles: string[]): void {
+  const outside = stagedFiles.filter((file) => isTextFile(file) && (toForwardSlash(file).startsWith('../') || isAbsolute(file)));
+  if (outside.length === 0) return;
+  throw new Error(
+    `secretlint cannot scan staged files outside ${cwd}: ${outside.join(', ')}\n` +
+    '   Move the vibe-validate config to the top of the repository, scan with gitleaks,\n' +
+    '   or set hooks.preCommit.secretScanning.scanCommand to a command that scans them.'
+  );
 }
 
 /**
@@ -167,6 +128,9 @@ export function detectSecretScanningTools(cwd: string = process.cwd(), stagedFil
 
 /**
  * Determine which tools to run based on configuration and availability
+ *
+ * @param stagedFiles - Relative to `cwd`, with forward slashes
+ * @throws Error if secretlint was detected, not configured, and cannot reach every staged file
  */
 export function selectToolsToRun(
   scanCommand: string | undefined,
@@ -207,6 +171,7 @@ export function selectToolsToRun(
     }
   }
 
+  if (toRun.some(({ tool }) => tool === 'secretlint')) refuseFilesOutside(cwd, stagedFiles);
   return toRun;
 }
 

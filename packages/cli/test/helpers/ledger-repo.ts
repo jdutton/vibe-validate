@@ -10,15 +10,18 @@ import { join } from 'node:path';
 import { validateConfig, type VibeValidateConfig } from '@vibe-validate/config';
 import { getGitTreeHash } from '@vibe-validate/git';
 import { writeLedgerRecord } from '@vibe-validate/history';
-import { vi } from 'vitest';
+import { afterAll, vi } from 'vitest';
 
 import { buildRequest } from '../../src/utils/request.js';
 
 import { setupTempDirTest } from './commander-test-setup.js';
-import { initRepo } from './marker-fixture.js';
+import { removeFixtures, repoTemplate } from './marker-fixture.js';
 import { recordFor } from './suite-fixtures.js';
 
 const CHECK_SCRIPT = `if (require('node:fs').existsSync('broken')) { console.error('Error: broken'); process.exit(1); }\n`;
+const copyLedgerRepo = repoTemplate({ 'check.cjs': CHECK_SCRIPT, '.gitignore': 'broken\n' });
+
+afterAll(removeFixtures);
 
 /** Steps `lint` (tagged `commit`) and `unit`; `ci` is the dependency lock check's config. */
 export function createLedgerConfig(overrides: Record<string, unknown> = {}): VibeValidateConfig {
@@ -51,7 +54,7 @@ export interface LedgerRepo {
 /** Create the repository and change into it. */
 export function setupLedgerRepo(): LedgerRepo {
   const { testDir: dir, cleanup } = setupTempDirTest('vv-ledger-repo');
-  initRepo(dir, { 'check.cjs': CHECK_SCRIPT, '.gitignore': 'broken\n' });
+  copyLedgerRepo(dir);
   return {
     dir,
     breakUnit: () => writeFileSync(join(dir, 'broken'), ''),

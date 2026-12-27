@@ -36,7 +36,15 @@ export interface Coverage {
 export type UncoveredReason =
   | { code: 'unreadable-note'; hint: string }
   | { code: 'blocked-by-line'; line: number }
-  | { code: 'failed'; runId: string; outcome: string; extraction?: unknown; finishedAt?: string }
+  | {
+      code: 'failed';
+      runId: string;
+      outcome: string;
+      extraction?: unknown;
+      finishedAt?: string;
+      /** The failure was recorded without a submodule map, so it may have been on other submodules */
+      submodulesUnknown?: true;
+    }
   | { code: 'runtime-mismatch'; components: string }
   | { code: 'never-ran' }
   | { code: 'submodule-state-unknown' };
@@ -181,6 +189,7 @@ function failedEffect(record: LedgerRecord, step: StepEntry): EntryEffect {
       outcome: step.outcome,
       finishedAt: record.finishedAt,
       ...(extraction === undefined ? {} : { extraction }),
+      ...(record.submodules === 'unknown' ? { submodulesUnknown: true } : {}),
     },
   };
 }

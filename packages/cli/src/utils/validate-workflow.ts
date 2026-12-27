@@ -9,7 +9,7 @@
 import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
 import { findFailedStepResult, isOwnStepFailure, runValidation, shouldSkipByRunScope } from '@vibe-validate/core';
-import { getRepositoryRoot } from '@vibe-validate/git';
+import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { checkLedgerHealth, cleanupOldRefs, type Decision } from '@vibe-validate/history';
 import { runDependencyCheck } from '@vibe-validate/utils';
 import chalk from 'chalk';
@@ -17,6 +17,7 @@ import { stringify as yamlStringify } from 'yaml';
 
 import type { AgentContext } from './context-detector.js';
 import { displayCoverage, displayUncovered } from './display-cached-result.js';
+import { detectFlakiness } from './flakiness-detector.js';
 import { formatWorktreeDisplay } from './format-worktree.js';
 import { askLedger, hashWorkingTree, isHashed, type WorkingTree } from './ledger-answer.js';
 import { createPerfTimer } from './logger.js';
@@ -133,7 +134,8 @@ async function runDependencyLockCheck(
       packageManager: depCheckConfig?.packageManager ?? config.ci?.packageManager,
       command: depCheckConfig?.command,
     },
-    verbose
+    verbose,
+    stripGitEnv(process.env)
   );
 
   if (!depCheckResult.passed && !depCheckResult.skipped) {
@@ -311,6 +313,8 @@ async function answerSuite(
 
   if (outcome.kind === 'executed') {
     if (!yaml && !passed) await reportFailure(result, config);
+    const flaky = yaml ? undefined : detectFlakiness(answer.request, answer.decision, result, notRecorded);
+    if (flaky !== undefined) console.warn(chalk.yellow(`\n${flaky}`));
     maintainHistory();
   }
   if (yaml) await outputYamlResult(result);

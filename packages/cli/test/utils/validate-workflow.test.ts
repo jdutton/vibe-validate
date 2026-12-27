@@ -15,7 +15,7 @@ import yaml from 'yaml';
 
 import { runValidateWorkflow, type ValidateWorkflowOptions } from '../../src/utils/validate-workflow.js';
 import { setupCommanderTest, setupTempDirTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
-import { createLedgerConfig, flushStdout, printed, setupLedgerRepo, written, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { createLedgerConfig, flushStdout, printed, recordOutcomes, setupLedgerRepo, written, type LedgerRepo } from '../helpers/ledger-repo.js';
 import { readLedgerRecords } from '../helpers/marker-fixture.js';
 
 vi.mock('@vibe-validate/core', async () => {
@@ -77,6 +77,8 @@ async function renderFailure(failedStep: string, phases: ReturnType<typeof phase
   return printed('error');
 }
 
+const EVERY_STEP_PASSED = { lint: 'passed', unit: 'passed' };
+
 /** Forget what the runs so far printed and called. */
 function clearCalls(): void {
   vi.clearAllMocks();
@@ -132,8 +134,7 @@ describe('runValidateWorkflow', () => {
     });
 
     it('says so when --retry-failed has nothing to retry', async () => {
-      await run(config);
-      clearCalls();
+      await recordOutcomes(config, EVERY_STEP_PASSED);
       expect((await run(config, { retryFailed: true })).exitCode).toBe(0);
       expect(core.runValidation).not.toHaveBeenCalled();
       expect(printed('log')).toContain('(nothing to retry)');
@@ -144,8 +145,7 @@ describe('runValidateWorkflow', () => {
       ['--force --retry-failed', { force: true, retryFailed: true }, undefined],
       ['a forced run above it', {}, '1'],
     ])('runs every step again under %s', async (_name, options, inherited) => {
-      await run(config);
-      clearCalls();
+      await recordOutcomes(config, EVERY_STEP_PASSED);
       vi.stubEnv('VV_FORCE_EXECUTION', inherited);
 
       const forced = await run(config, options);
@@ -183,9 +183,39 @@ describe('runValidateWorkflow', () => {
     });
   });
 
+  describe('a step that passes after it failed on the same tree', () => {
+    const WARNING = 'failed on previous run without code changes';
+
+    beforeEach(() => recordOutcomes(config, { lint: 'passed', unit: 'failed' }));
+
+    it.each([['a plain run', false], ['--retry-failed', true]])('is reported once, after %s', async (_name, retryFailed) => {
+      const { exitCode } = await run(config, { retryFailed });
+      expect(exitCode).toBe(0);
+      expect(printed('warn')).toContain(WARNING);
+      expect(printed('warn')).toContain('- unit (failed ');
+      expect(printed('warn')).not.toContain('- lint');
+
+      clearCalls();
+      await run(config, { retryFailed });
+      expect(printed('warn')).not.toContain(WARNING);
+    });
+
+    it.each([['--yaml', { yaml: true }], ['--force, which reads no recorded result', { force: true }]])('is not reported with %s', async (_name, options) => {
+      flushStdout();
+      expect((await run(config, options)).exitCode).toBe(0);
+      expect(printed('warn')).not.toContain(WARNING);
+    });
+
+    it('is not reported while validation fails', async () => {
+      repo.breakUnit();
+      expect((await run(config, { retryFailed: true })).exitCode).toBe(1);
+      expect(printed('warn')).not.toContain(WARNING);
+    });
+  });
+
   describe('when the tree cannot be hashed', () => {
     it.each([['passes', 0], ['fails', 1]])('runs every step, records nothing and says why: a run that %s', async (verdict, expected) => {
-      await run(config);
+      await recordOutcomes(config, EVERY_STEP_PASSED);
       const recorded = readLedgerRecords(repo.dir).length;
       if (verdict === 'fails') repo.breakUnit();
       vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(new Error('index is corrupt'));
@@ -232,11 +262,20 @@ describe('runValidateWorkflow', () => {
       const checked = createLedgerConfig(
         runOn === 'no config' ? {} : { ci: { dependencyLockCheck: { packageManager: 'npm', ...(runOn && { runOn }) } } },
       );
-      await run(checked, { force: true });
+      await run(checked, { suite: 'commit', force: true });
       expect(utils.runDependencyCheck).toHaveBeenCalledTimes(validate);
-      await run(checked, { command: 'pre-commit', force: true });
+      await run(checked, { suite: 'commit', command: 'pre-commit', force: true });
       expect(utils.runDependencyCheck).toHaveBeenCalledTimes(validate + preCommit);
       expect(printed('error')).not.toContain('Dependency lock check');
+    });
+
+    it('gives the package manager the environment of a step, not the one that names this repository', async () => {
+      vi.mocked(utils.runDependencyCheck).mockResolvedValue(passing);
+      vi.stubEnv('GIT_WORK_TREE', repo.dir);
+      vi.stubEnv('VV_TEST_ONLY', '1');
+      await run(config, { command: 'pre-commit' });
+      const passed = vi.mocked(utils.runDependencyCheck).mock.lastCall?.[3] ?? {};
+      expect(['GIT_WORK_TREE', 'VV_TEST_ONLY'].filter((name) => name in passed)).toEqual(['VV_TEST_ONLY']);
     });
 
     it('runs no step when it fails, and says how to fix it', async () => {
@@ -269,8 +308,7 @@ describe('runValidateWorkflow', () => {
     });
 
     it('keeps stdout to the document with --yaml on a full hit', async () => {
-      await run(config);
-      clearCalls();
+      await recordOutcomes(config, EVERY_STEP_PASSED);
       flushStdout();
       await run(config, { yaml: true });
       expect(yaml.parse(written(process.stdout).replaceAll('---\n', ''))).toMatchObject({ passed: true, isCachedResult: true });

@@ -3,7 +3,7 @@
  
  
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, unlinkSync, existsSync, readdirSync, rmdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -206,20 +206,21 @@ function expectReportedKilled(step: { outcome?: string; exitCode?: number }): vo
   expect(loggedLines().some(line => line.includes('Killed - FAILED'))).toBe(false);
 }
 
-/** Run one failing step whose output is exactly `output` */
-function runStepPrinting(name: string, output: string) {
-  return runValidation({
-    ...RUN_DEFAULTS,
-    phases: [
-      {
-        name: 'Test Phase',
-        // JSON.stringify quotes and escapes the script for shell:true
-        steps: [{ name, command: 'node -e ' + JSON.stringify(`console.log(${JSON.stringify(output)}); process.exit(1)`) }],
-      },
-    ],
-    env: {},
-    failFast: false,
-  });
+/** Run one failing step whose output is exactly `output`, from a file: in a command, cmd.exe takes `>` as a redirect */
+async function runStepPrinting(name: string, output: string) {
+  const dir = mkdtempSync(join(normalizedTmpdir(), 'vv-printing-step-'));
+  const script = join(dir, 'print.cjs');
+  writeFileSync(script, `console.log(${JSON.stringify(output)}); process.exitCode = 1;`);
+  try {
+    return await runValidation({
+      ...RUN_DEFAULTS,
+      phases: [{ name: 'Test Phase', steps: [{ name, command: `node "${script}"` }] }],
+      env: {},
+      failFast: false,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** Run one parallel step that prints and exits `exitCode` */
@@ -1096,8 +1097,7 @@ describe('runner', () => {
     });
 
     describe('YAML frontmatter parsing (nested run commands)', () => {
-      it.skipIf(process.platform === 'win32')('should parse YAML frontmatter and extract clean file paths', async () => {
-        // Skipped on Windows: command execution with nested JSON.stringify quoting needs fix
+      it('should parse YAML frontmatter and extract clean file paths', async () => {
         // This test reproduces the bug where preamble lines were shown as file paths
         // Scenario: Step outputs preamble + YAML (like `pnpm lint` which wraps `run "eslint"`)
         const yamlOutput = String.raw`
@@ -1170,8 +1170,7 @@ invalid indentation
         // No crash, validation completes
       });
 
-      it.skipIf(process.platform === 'win32')('should handle YAML with Windows line endings', async () => {
-        // Skipped on Windows: command execution with nested JSON.stringify quoting needs fix
+      it('should handle YAML with Windows line endings', async () => {
         // Scenario: YAML separator with \r\n instead of \n
         const windowsYamlOutput = [
           '> preamble line',
@@ -1220,8 +1219,7 @@ Not YAML frontmatter
         // Validation completes without crashing
       });
 
-      it.skipIf(process.platform === 'win32')('should use first --- separator when multiple exist', async () => {
-        // Skipped on Windows: command execution with nested JSON.stringify quoting needs fix
+      it('should use first --- separator when multiple exist', async () => {
         // Scenario: Multiple --- separators (first one is the YAML separator)
         const multipleYamlOutput = `
 > preamble

@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
+import { normalizePath } from '@vibe-validate/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { projectGitEnv } from '../src/top-level.js';
@@ -56,7 +57,9 @@ describe('projectGitEnv', () => {
     process.chdir(join(main, 'app'));
     inherit(inherited);
     const gitDir = join(main, '.git');
-    expect(projectGitEnv(main)).toMatchObject({ GIT_DIR: gitDir, GIT_WORK_TREE: main, GIT_INDEX_FILE: join(gitDir, 'index') });
+    const env = projectGitEnv(main);
+    const paths = [env['GIT_DIR'], env['GIT_WORK_TREE'], env['GIT_INDEX_FILE']].map((path) => normalizePath(path ?? ''));
+    expect(paths).toEqual([gitDir, main, join(gitDir, 'index')]);
   });
 
   it('another repository: none of its variables are left', () => {

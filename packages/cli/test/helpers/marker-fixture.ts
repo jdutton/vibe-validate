@@ -4,7 +4,7 @@
  * read from side effects rather than from display text.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { executeGitCommand } from '@vibe-validate/git';
@@ -120,6 +120,18 @@ export function initRepo(dir: string, files: Record<string, string>): void {
   writeFiles(dir, files);
   gitIn(dir, 'add', '-A');
   gitIn(dir, 'commit', '-q', '-m', 'init');
+}
+
+/** Fills directories with copies of one repository, built on first use: starting git is slow on Windows. */
+export function repoTemplate(files: Record<string, string>): (dir: string) => void {
+  let template: string | undefined;
+  return (dir) => {
+    if (template === undefined) {
+      template = makeTempDir('vv-repo-template-');
+      initRepo(template, files);
+    }
+    cpSync(template, dir, { recursive: true });
+  };
 }
 
 function vvEnv(options: VvOptions): Record<string, string | undefined> {

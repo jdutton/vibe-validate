@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import yaml from 'yaml';
 
+import { getCliPath } from '../helpers/cli-execution-helpers.js';
 import {
   addSubmodule,
   createFixture,
@@ -234,6 +235,36 @@ describe('vv validate on the ledger', { timeout: SCENARIO_TIMEOUT_MS }, () => {
     const check = await fx.vv(['validate', '--check', '--yaml']);
     expect(check.exitCode, check.output).toBe(2);
     expect(parseDocument(check.stdout)).toMatchObject({ passed: false, verdict: 'not-verified', checkExitCode: 2 });
+  });
+
+  it('a step that changes the tree costs its siblings their passes, not their failures', async () => {
+    const steps = [{ name: 'ok' }, { name: 'bad', mode: 'toggle' }, { name: 'rewrite', mode: 'touch' }];
+    const fx = createFixture((cmd) => ({
+      validation: { failFast: false, phases: [phase('Checks', steps.map(({ name, mode }) => step(name, cmd(name, mode))))] },
+    }), { files: { 'README.md': 'before\n' } });
+    fx.flag('bad.fail', true);
+
+    const run = await fx.vv(['validate']);
+    expect(run.exitCode, run.output).toBe(1);
+    expect(run.steps).toEqual(['ok', 'bad', 'rewrite']);
+    expect(run.output).toContain('(not recorded: the tree changed during the run: README.md)');
+    const records = readLedgerRecords(fx.dir);
+    expect(records.map(stepNamesOf)).toEqual([['bad']]);
+    expect(records[0].steps[0].outcome).toBe('failed');
+  });
+
+  it('a vv run in another repository, started by a step, records there as usual', async () => {
+    const inner = createFixture(markerSteps([{ name: 'inner' }]));
+    const script = `const { status } = require('node:child_process').spawnSync(process.execPath, ${JSON.stringify([getCliPath('vibe-validate'), 'validate'])}, { cwd: ${JSON.stringify(inner.dir)}, stdio: 'inherit' });
+process.exit(status ?? 1);
+`;
+    const outer = createFixture(() => onePhase([step('outer', 'node inner.cjs')]), { files: { 'inner.cjs': script } });
+
+    const run = await outer.vv(['validate']);
+    expect(run.exitCode, run.output).toBe(0);
+    expect(readLedgerRecords(outer.dir).map(stepNamesOf)).toEqual([['outer']]);
+    expect(readLedgerRecords(inner.dir).map(stepNamesOf)).toEqual([['inner']]);
+    expectVerdict(await inner.vv(['validate']), 'PASSED', 'default', { executed: 0, cached: 1 });
   });
 
   it('--force runs every step of the suite on a covered tree and records the run', async () => {

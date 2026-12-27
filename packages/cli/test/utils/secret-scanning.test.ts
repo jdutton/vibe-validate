@@ -19,7 +19,8 @@ import {
 
 // Mock Node.js modules
 vi.mock('node:fs');
-vi.mock('@vibe-validate/utils', () => ({
+vi.mock('@vibe-validate/utils', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   isToolAvailable: vi.fn(() => true),
   safeExecSync: vi.fn(() => ''),
   safeExecFromString: vi.fn(() => ''),
@@ -64,6 +65,8 @@ function getSecretlintCommand(stagedFiles: string[]): string {
   const secretlint = tools.find(t => t.tool === 'secretlint');
   return secretlint?.defaultCommand ?? '';
 }
+
+const selecting = (stagedFiles: string[]) => () => selectToolsToRun(undefined, '/test', stagedFiles);
 
 describe('secret-scanning', () => {
   beforeEach(() => {
@@ -449,6 +452,34 @@ describe('secret-scanning', () => {
     it('should fall back to scan all when files contain spaces', () => {
       // Should fall back because safeExecFromString doesn't support quotes
       expect(getSecretlintCommand(['src/file with spaces.ts', 'src/another file.ts'])).toBe('npx secretlint .');
+    });
+
+    it.each([
+      'a\tb.ts', 'a\nb.ts', 'a\u00A0b.ts', '!x', 'a{b,c}', '-x', '--help',
+      '+(a).ts', '@(a).ts', 'a(b|c).ts', '[id].ts', 'a*.ts', String.raw`x\y.ts`, '$x.ts',
+    ])('scans everything when a staged name cannot be an argument: %j', (name) => {
+      expect(getSecretlintCommand(['src/code.ts', name])).toBe('npx secretlint .');
+    });
+
+    it('passes names secretlint reads literally', () => {
+      const names = ['(group)/page.tsx', '.hidden', 'a@b+c~d#e.ts', 'na\u00EFve.ts', 'src/-x.ts'];
+      expect(getSecretlintCommand(names)).toBe(`npx secretlint ${names.join(' ')}`);
+    });
+
+    describe('a staged file outside the project', () => {
+      const staged = ['src/code.ts', '../outside.ts'];
+
+      it('is refused for secretlint, which cannot scan it', () => {
+        expect(selecting(staged)).toThrow(/outside \/test: \.\.\/outside\.ts/);
+        expect(selecting(['/another/drive.ts'])).toThrow(/another\/drive\.ts/);
+      });
+
+      it('does not matter to gitleaks, a scan command, or when the file is binary', () => {
+        expect(selectToolsToRun('npm run scan', '/test', staged)).toHaveLength(1);
+        expect(selectToolsToRun(undefined, '/test', ['src/code.ts', '../logo.png'])).toHaveLength(2);
+        mockGitleaksConfigExists();
+        expect(selectToolsToRun(undefined, '/test', staged)).toEqual([{ tool: 'gitleaks', command: 'gitleaks protect --staged --verbose' }]);
+      });
     });
 
     it('should fall back to scan all when no staged files', () => {

@@ -3,9 +3,10 @@
  * itself reads the variables it gives a hook.
  */
 
-import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { normalizePath } from '@vibe-validate/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readCommit } from '../src/staging.js';
@@ -39,6 +40,27 @@ describe('readCommit', () => {
     expect(readCommit().partiallyStagedFiles).toEqual(['na\u00efve name.txt', 'shared.txt']);
   });
 
+  it('finds a half-staged file outside the subfolder it starts in, whatever diff.relative says', () => {
+    const { main } = repos;
+    const shared = join(main, 'shared.txt');
+    git(main, 'config', 'diff.relative', 'true');
+    appendFileSync(shared, 'staged\n');
+    git(main, 'add', '--all');
+    appendFileSync(shared, 'not staged\n');
+    process.chdir(join(main, 'app'));
+    expect(readCommit()).toMatchObject({ stagedFiles: [shared], partiallyStagedFiles: ['shared.txt'] });
+  });
+
+  it('finds a half-staged file that was moved', () => {
+    const { main } = repos;
+    process.chdir(main);
+    appendFileSync('shared.txt', 'staged\n');
+    git(main, 'add', '--all');
+    renameSync('shared.txt', 'moved.txt');
+    git(main, 'add', '--intent-to-add', 'moved.txt');
+    expect(readCommit().partiallyStagedFiles).toEqual(['shared.txt']);
+  });
+
   it.each([
     ['a linked worktree, from a subfolder', () => repos.linked, () => join(repos.linked, 'app')],
     ['a submodule, from the superproject', () => join(repos.main, 'lib'), () => repos.main],
@@ -53,7 +75,7 @@ describe('readCommit', () => {
     const { stagedFiles, partiallyStagedFiles, env } = readCommit();
     expect(stagedFiles).toEqual([join(committed, 'app', 'source.txt')]);
     expect(partiallyStagedFiles).toEqual(['app/source.txt']);
-    expect(env['GIT_WORK_TREE']).toBe(committed);
+    expect(normalizePath(env['GIT_WORK_TREE'] ?? '')).toBe(committed);
   });
 
   it('refuses to guess the working tree: a linked worktree of a submodule, from outside it', () => {
@@ -61,7 +83,7 @@ describe('readCommit', () => {
     git(join(repos.main, 'lib'), 'worktree', 'add', '-q', '-b', 'other', linked);
     vi.stubEnv('GIT_DIR', git(linked, 'rev-parse', '--absolute-git-dir'));
     process.chdir(linked);
-    expect(readCommit().env['GIT_WORK_TREE']).toBe(linked);
+    expect(normalizePath(readCommit().env['GIT_WORK_TREE'] ?? '')).toBe(linked);
     process.chdir(repos.scratch);
     expect(() => readCommit()).toThrow(/GIT_DIR is set without GIT_WORK_TREE/);
   });

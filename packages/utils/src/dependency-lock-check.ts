@@ -171,6 +171,7 @@ export function buildInstallCommand(
  * @param config.packageManager - Optional package manager override
  * @param config.command - Optional custom verification command
  * @param verbose - Enable verbose output
+ * @param env - The package manager's environment; it may work on other repositories
  * @returns Dependency check result
  *
  * @example
@@ -192,7 +193,8 @@ export async function runDependencyCheck(
     packageManager?: PackageManager;
     command?: string;
   },
-  verbose: boolean
+  verbose: boolean,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<DependencyCheckResult> {
   const startTime = Date.now();
 
@@ -240,6 +242,7 @@ export async function runDependencyCheck(
   const result = safeExecResult(commandArray[0], commandArray.slice(1), {
     cwd: gitRoot,
     encoding: 'utf8',
+    env,
   });
 
   const duration = Date.now() - startTime;
