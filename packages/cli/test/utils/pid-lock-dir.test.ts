@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   acquireLock,
-  checkLock,
   getLockDirectory,
   lockNameFor,
   type LockOptions,
@@ -30,6 +29,7 @@ vi.mock('node:fs', async () => {
 const realFs = await vi.importActual<typeof fs>('node:fs');
 
 const PROJECT_DIR = '/Users/test/my-project';
+const onCompromised = vi.fn();
 const isWindows = process.platform === 'win32';
 const realPlatform = process.platform;
 
@@ -42,10 +42,15 @@ function stubPlatform(platform: NodeJS.Platform): void {
 
 /** Acquire a lock that must succeed; it is released after the test */
 async function acquireHeld(treeHash: string, options?: LockOptions): Promise<string> {
-  const result = await acquireLock(PROJECT_DIR, treeHash, options);
-  expect(result.acquired).toBe(true);
-  if (result.release) releases.push(result.release);
-  return `${result.lockFile}.meta.json`;
+  return `${await acquireFor(PROJECT_DIR, treeHash, options)}.meta.json`;
+}
+
+/** @returns The lock file */
+async function acquireFor(directory: string, treeHash: string, options?: LockOptions): Promise<string> {
+  const result = await acquireLock(directory, treeHash, { ...options, onCompromised });
+  if (!result.acquired) throw new Error('the lock is held');
+  releases.push(result.release);
+  return result.lockFile;
 }
 
 function readTreeHash(metaFile: string): string {
@@ -90,16 +95,8 @@ describe('getLockDirectory', () => {
   it('should refuse a link and write no lock through it', async () => {
     const target = plantDirectoryLink(join(ensurePrivateTempDir(), 'locks'), join(tempRoot, 'link-target'));
 
-    await expect(acquireLock(PROJECT_DIR, 'hash')).rejects.toBeInstanceOf(PrivateDirectoryError);
+    await expect(acquireLock(PROJECT_DIR, 'hash', { onCompromised })).rejects.toBeInstanceOf(PrivateDirectoryError);
     expect(fs.readdirSync(target)).toEqual([]);
-  });
-});
-
-describe('checkLock with a refused lock folder', () => {
-  it('should report no lock, so a run that takes no lock is not blocked', async () => {
-    plantDirectoryLink(privateTempRootPath(), join(tempRoot, 'link-target'));
-
-    await expect(checkLock(PROJECT_DIR)).resolves.toBeNull();
   });
 });
 
@@ -167,10 +164,9 @@ describe('lock metadata writes', () => {
     // dir-<path>.lock.meta.json comes to 249 of the usual 255 characters
     const directory = `/${'d'.repeat(229)}`;
 
-    const result = await acquireLock(directory, 'hash');
-    if (result.release) releases.push(result.release);
+    const lockFile = await acquireFor(directory, 'hash');
 
-    expect(readTreeHash(`${result.lockFile}.meta.json`)).toBe('hash');
+    expect(readTreeHash(`${lockFile}.meta.json`)).toBe('hash');
     expect(warn).not.toHaveBeenCalled();
   });
 

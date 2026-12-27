@@ -13,7 +13,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { ensurePrivateTempDir, PrivateDirectoryError } from '@vibe-validate/utils';
+import { ensurePrivateTempDir } from '@vibe-validate/utils';
 import lockfile from 'proper-lockfile';
 
 
@@ -34,16 +34,14 @@ export interface LockInfo {
 /**
  * Result of lock acquisition attempt
  */
-export interface LockResult {
-  /** Whether lock was successfully acquired */
-  acquired: boolean;
-  /** Path to lock file */
-  lockFile: string;
-  /** Information about existing lock (if acquisition failed) */
-  existingLock?: LockInfo;
-  /** Release function (only present when acquired=true) */
-  release?: () => Promise<void>;
-}
+export type LockResult =
+  | { acquired: true; lockFile: string; release: () => Promise<void> }
+  | {
+      acquired: false;
+      lockFile: string;
+      /** Who holds it */
+      existingLock: LockInfo;
+    };
 
 /**
  * Lock scope options
@@ -60,12 +58,11 @@ export interface LockOptions {
    * Used when scope='project' to generate lock filename
    */
   projectId?: string;
-  /**
-   * Called if the lock is lost while held (removed, or taken over after going stale).
-   * Defaults to a warning: proper-lockfile's own default throws from a timer,
-   * which would crash the process.
-   */
-  onCompromised?: (_err: Error) => void;
+}
+
+export interface AcquireOptions extends LockOptions {
+  /** Called if the lock is lost while held: removed, or taken over after going stale */
+  onCompromised: (_err: Error) => void;
 }
 
 /**
@@ -211,13 +208,6 @@ function removeIfPresent(path: string): void {
 }
 
 /**
- * Default handler for a lock lost while held
- */
-function warnLockLost(error: Error): void {
-  console.warn(`Warning: The validation lock was lost while held: ${error.message}`);
-}
-
-/**
  * Acquire validation lock using proper-lockfile
  *
  * Uses advisory locking with automatic stale lock detection.
@@ -226,17 +216,16 @@ function warnLockLost(error: Error): void {
  *
  * @param directory - Project directory to lock
  * @param treeHash - Current git tree hash
- * @param options - Lock scope options
+ * @param options - Lock scope, and what to do when the lock is lost
  * @returns Lock acquisition result with release function
  * @throws PrivateDirectoryError if the lock directory is not private to this user
  */
 export async function acquireLock(
   directory: string,
   treeHash: string,
-  options: LockOptions = {},
+  options: AcquireOptions,
 ): Promise<LockResult> {
   const lockFile = getLockFilePath(directory, options);
-  const onCompromised = options.onCompromised ?? warnLockLost;
   let lost = false;
 
   try {
@@ -253,7 +242,7 @@ export async function acquireLock(
       realpath: false,
       onCompromised: (error) => {
         lost = true;
-        onCompromised(error);
+        options.onCompromised(error);
       },
     });
 
@@ -306,119 +295,5 @@ export async function acquireLock(
 
     // Unexpected error
     throw new Error(`Failed to acquire lock: ${err.message}`);
-  }
-}
-
-/**
- * Release validation lock
- *
- * Calls the release function returned by acquireLock.
- * Safe to call even if lock was already released.
- *
- * @param _lockFile - Path to lock file (for backwards compatibility, not used)
- * @param releaseFunc - Release function from acquireLock (preferred)
- */
-export async function releaseLock(
-  _lockFile: string,
-  releaseFunc?: () => Promise<void>
-): Promise<void> {
-  if (releaseFunc) {
-    await releaseFunc();
-  }
-  // If no release function provided, lockfile is likely already released
-  // (backwards compatibility with old code that just passed lockFile path)
-}
-
-/**
- * Check if a lock exists and is held by a running process
- *
- * A refused lock directory reads as "no lock": nothing in it can be trusted,
- * and a run that takes no lock must not fail on it. acquireLock reports it.
- *
- * @param directory - Project directory
- * @param options - Lock scope options
- * @returns Lock info if lock exists and is valid, null otherwise
- */
-export async function checkLock(
-  directory: string,
-  options: LockOptions = {},
-): Promise<LockInfo | null> {
-  let lockFile: string;
-  try {
-    lockFile = getLockFilePath(directory, options);
-  } catch (error) {
-    if (error instanceof PrivateDirectoryError) return null;
-    throw error;
-  }
-
-  try {
-    // Try to check if lock is held
-    const isLocked = await lockfile.check(lockFile, {
-      stale: 60000,
-      realpath: false,
-    });
-
-    if (isLocked) {
-      // Lock exists and is valid - read metadata
-      return readMetadata(lockFile) ?? {
-        pid: 0,
-        directory,
-        treeHash: 'unknown',
-        startTime: new Date().toISOString(),
-      };
-    }
-
-    return null;
-  } catch {
-    // Lock doesn't exist or error checking
-    return null;
-  }
-}
-
-/**
- * Wait for an existing lock to be released
- *
- * Polls the lock file until it's released or timeout is reached.
- *
- * @param directory - Project directory
- * @param timeoutSeconds - Maximum time to wait in seconds
- * @param pollInterval - How often to check in milliseconds
- * @param options - Lock scope options
- * @returns Object indicating if wait timed out
- */
-export async function waitForLock(
-  directory: string,
-  timeoutSeconds: number,
-  pollInterval: number = 1000,
-  options: LockOptions = {},
-): Promise<{ timedOut: boolean }> {
-  const lockFile = getLockFilePath(directory, options);
-  const startTime = Date.now();
-  const timeoutMs = timeoutSeconds * 1000;
-
-  while (true) {
-    try {
-      const isLocked = await lockfile.check(lockFile, {
-        stale: 60000,
-        realpath: false,
-      });
-
-      if (!isLocked) {
-        // Lock released!
-        return { timedOut: false };
-      }
-    } catch {
-      // Lock doesn't exist (released)
-      return { timedOut: false };
-    }
-
-    // Check timeout
-    const elapsed = Date.now() - startTime;
-    if (elapsed >= timeoutMs) {
-      return { timedOut: true };
-    }
-
-    // Wait before next check
-    await new Promise(resolve => setTimeout(resolve, pollInterval));
   }
 }

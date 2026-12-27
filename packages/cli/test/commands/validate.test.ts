@@ -47,9 +47,6 @@ vi.mock('../../src/utils/config-loader.js', async () => {
 // Mock the pid-lock module
 vi.mock('../../src/utils/pid-lock.js', () => ({
   acquireLock: vi.fn(),
-  releaseLock: vi.fn(),
-  checkLock: vi.fn(),
-  waitForLock: vi.fn(),
 }));
 
 // Mock the project-id module
@@ -229,20 +226,13 @@ describe('validate command', () => {
     vi.mocked(core.runValidation).mockReset();
     vi.mocked(configLoader.loadConfigWithDir).mockReset();
     vi.mocked(pidLock.acquireLock).mockReset();
-    vi.mocked(pidLock.releaseLock).mockReset();
-    vi.mocked(pidLock.checkLock).mockReset();
-    vi.mocked(pidLock.waitForLock).mockReset();
     vi.mocked(projectId.detectProjectId).mockReset();
 
     // Default lock mocks - lock acquired successfully
     vi.mocked(pidLock.acquireLock).mockResolvedValue({
       acquired: true,
       lockFile: join(normalizedTmpdir(), 'test.lock'),
-    });
-    vi.mocked(pidLock.releaseLock).mockResolvedValue();
-    vi.mocked(pidLock.checkLock).mockResolvedValue(null);
-    vi.mocked(pidLock.waitForLock).mockResolvedValue({
-      timedOut: false,
+      release: async () => {},
     });
 
     // Default project ID detection

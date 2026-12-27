@@ -36,6 +36,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `0` - Validation passed (or cached pass)
 - `1` - Validation failed, or a configuration or usage error
 - `2` - With --check only: no recorded result for this tree
+- `3` - With --no-wait only: nothing ran, because another run holds the lock and this tree is not covered
 
 **Creates/modifies:**
 
@@ -49,9 +50,9 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `-c, --check` - Check if validation has already passed (do not run)
 - `-d, --debug` - Create output files for all steps (for debugging)
 - `--retry-failed` - Run only the steps without a recorded pass, and say when there is nothing to retry
-- `--no-lock` - Allow concurrent validation runs (disables single-instance mode)
-- `--no-wait` - Exit immediately if validation is already running (for background hooks)
-- `--wait-timeout <seconds>` - Maximum time to wait for running validation (default: 300)
+- `--no-lock` - Run without the lock, even while another run holds it; no pass is recorded
+- `--no-wait` - Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)
+- `--wait-timeout <seconds>` - Maximum time to wait for another run; after it, run without the lock and record no pass (default: 300)
 - `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Examples:**

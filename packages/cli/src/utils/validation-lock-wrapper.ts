@@ -1,257 +1,113 @@
 /**
- * Validation Lock Wrapper
- *
- * Provides a reusable locking mechanism for validation workflows.
- * Extracts the locking logic from validate.ts to enable consistent
- * lock management across commands (validate, pre-commit, etc.).
+ * One run at a time per config directory or per project (spec 2.8). A run comes
+ * here only when the ledger does not answer it, just before it executes.
  */
+
+import { setTimeout as delay } from 'node:timers/promises';
 
 import type { VibeValidateConfig } from '@vibe-validate/config';
 import chalk from 'chalk';
 
-import { reportUnusableConfig } from './config-error-reporter.js';
-import { loadConfigWithDir } from './config-loader.js';
-import type { AgentContext } from './context-detector.js';
-import { detectContext } from './context-detector.js';
-import { hashWorkingTree, type WorkingTree } from './ledger-answer.js';
-import { createPerfTimer } from './logger.js';
-import {
-  acquireLock,
-  checkLock,
-  waitForLock,
-  type LockOptions,
-} from './pid-lock.js';
+import { messageOf } from './ledger-answer.js';
+import { acquireLock, type LockInfo, type LockOptions } from './pid-lock.js';
 import { detectProjectId } from './project-id.js';
+import type { NotRecorded, Outcome } from './verdict.js';
 
-/**
- * Options for validation lock wrapper
- */
-export interface ValidationLockOptions {
-  /** Whether locking is enabled (CLI flag override) */
-  lockEnabled?: boolean;
-  /** Whether to wait for existing locks */
-  waitEnabled?: boolean;
-  /** Maximum time to wait for lock (seconds) */
-  waitTimeout?: number;
-  /** Whether in YAML output mode (suppresses display output) */
-  yaml?: boolean;
-  /** Checks the request against the config before any wait for the lock; exits on a bad one */
-  checkRequest?: (_config: VibeValidateConfig) => void;
+const POLL_MS = 1000;
+
+export interface RunLockOptions {
+  /** Take no lock */
+  noLock?: boolean;
+  /** Give up at once when another run holds the lock */
+  noWait?: boolean;
+  /** How long to wait for another run before running without the lock */
+  waitSecs: number;
 }
 
-/**
- * Context passed to callback
- */
-export interface ValidationLockContext {
-  /** Loaded configuration */
-  config: VibeValidateConfig;
-  /** Directory where config was found */
-  configDir: string;
-  /** Agent context (Claude Code, CI, etc.) */
-  context: AgentContext;
-  /** Pre-computed tree hash (avoids redundant computation in workflow) */
-  treeHashResult?: WorkingTree;
+type LockReason = Extract<NotRecorded, { reason: 'unlocked' | 'no-lock' | 'lock-lost' }>;
+
+/** Leave to execute, with or without the lock. */
+export interface RunLock {
+  kind: 'ready';
+  /** Whether it waited, so that the tree and the ledger may have changed */
+  waited: boolean;
+  /** Why the passes of this run may not be recorded. Ask when recording: a lock can be lost at any time. */
+  whyNoPasses(): LockReason | undefined;
+  release(): Promise<void>;
 }
 
-/**
- * Display the result of waiting for validation lock
- *
- * @param timedOut - Whether the wait timed out
- * @param yamlMode - Whether in YAML output mode
- */
-function displayWaitResult(timedOut: boolean, yamlMode: boolean): void {
-  if (yamlMode) return; // No output in YAML mode
+function withoutLock(waited: boolean, reason?: LockReason): RunLock {
+  return { kind: 'ready', waited, whyNoPasses: () => reason, release: async () => {} };
+}
 
-  if (timedOut) {
-    console.log(chalk.yellow('⏱️  Wait timed out, proceeding with validation'));
-  } else {
-    console.log(chalk.green('✓ Background validation completed'));
+function ranUnlocked(waited: boolean, why: string): RunLock {
+  console.error(chalk.yellow(`⚠️  Running without the validation lock: ${why}`));
+  return withoutLock(waited, { reason: 'unlocked', why });
+}
+
+/** What the lock covers. Exits when the config asks for a project lock and nothing names the project. */
+function lockScope(locking: VibeValidateConfig['locking']): LockOptions {
+  if (locking?.concurrencyScope !== 'project') return { scope: 'directory' };
+  const projectId = locking.projectId ?? detectProjectId();
+  if (!projectId) {
+    console.error(chalk.red('❌ ERROR: concurrencyScope=project but projectId cannot be detected'));
+    console.error(chalk.yellow('Solutions:'));
+    console.error('  1. Add locking.projectId to vibe-validate.config.yaml');
+    console.error('  2. Ensure git remote is configured');
+    console.error('  3. Ensure package.json has name field');
+    process.exit(1);
   }
+  return { scope: 'project', projectId };
+}
+
+function announceWait({ pid, startTime }: LockInfo, waitSecs: number): void {
+  // On stderr, so with --yaml stdout holds only the document
+  console.error(chalk.yellow('⏳ Waiting for running validation to complete...'));
+  console.error(`  PID: ${pid}`);
+  console.error(`  Started: ${new Date(startTime).toLocaleTimeString()}`);
+  console.error(`  Timeout: ${waitSecs}s`);
 }
 
 /**
- * Display information about existing validation lock
+ * Take the lock, waiting for the run that holds it.
  *
- * @param existingLock - The existing lock information
- * @param currentTreeHash - Current git tree hash
- * @param yamlMode - Whether in YAML output mode
+ * @param configDir - Not the current directory, so every run of a project meets the same lock
+ * @param treeHash - Shown to the runs that find the lock held
+ * @returns Leave to execute, or with `noWait` the outcome that another run holds the lock
  */
-function displayExistingLockInfo(
-  existingLock: { directory: string; treeHash: string; pid: number; startTime: string },
-  currentTreeHash: string,
-  yamlMode: boolean
-): void {
-  if (yamlMode) return; // No output in YAML mode
+export async function acquireForRun(
+  configDir: string,
+  treeHash: string,
+  locking: VibeValidateConfig['locking'],
+  { noLock = false, noWait = false, waitSecs }: RunLockOptions,
+): Promise<RunLock | Extract<Outcome, { kind: 'lock-held' }>> {
+  // The config's word that runs do not overlap, so it also outranks --no-lock
+  if (locking?.enabled === false) return withoutLock(false);
+  if (noLock) return withoutLock(false, { reason: 'no-lock' });
 
-  const isCurrentHash = existingLock.treeHash === currentTreeHash;
-  const hashStatus = isCurrentHash
-    ? 'same as current'
-    : `stale - current is ${currentTreeHash.substring(0, 7)}`;
-
-  const elapsed = Math.floor(
-    (Date.now() - new Date(existingLock.startTime).getTime()) / 1000,
-  );
-  const elapsedStr =
-    elapsed < 60
-      ? `${elapsed} seconds ago`
-      : `${Math.floor(elapsed / 60)} minutes ago`;
-
-  console.log(chalk.yellow('⚠️  Validation already running'));
-  console.log(`  Directory: ${existingLock.directory}`);
-  console.log(`  Tree Hash: ${existingLock.treeHash.substring(0, 7)} (${hashStatus})`);
-  console.log(`  PID: ${existingLock.pid}`);
-  console.log(`  Started: ${elapsedStr}`);
-}
-
-/**
- * Execute a callback with validation lock management
- *
- * This function handles the complete locking workflow:
- * 1. Load configuration with directory detection
- * 2. Detect agent context
- * 3. Determine lock options from config
- * 4. Wait for existing locks (if enabled)
- * 5. Acquire lock (if enabled)
- * 6. Execute callback with context
- * 7. Release lock in finally block
- *
- * @param options - Lock options
- * @param callback - Function to execute with lock held
- * @returns Result from callback
- *
- * @example
- * ```typescript
- * await withValidationLock(
- *   { lockEnabled: true, waitEnabled: true },
- *   async ({ config, configDir, context }) => {
- *     // Run validation workflow
- *     return runValidateWorkflow(config, options);
- *   }
- * );
- * ```
- */
-// eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 26 acceptable for validation lock wrapper (orchestrates config, context, locking, wait, and acquire logic)
-export async function withValidationLock<T>(
-  options: ValidationLockOptions,
-  callback: (_ctx: ValidationLockContext) => Promise<T>
-): Promise<T> {
-  let lockRelease: (() => Promise<void>) | null = null;
-  const timer = createPerfTimer('withValidationLock');
-
-  try {
-    // Load configuration first (needed for lock config)
-    // Use loadConfigWithDir to get config directory for locking
-    const configResult = await loadConfigWithDir();
-    timer.mark('config loaded');
-    if (!configResult) {
-      await reportUnusableConfig();
-      process.exit(1);
+  let lost = false;
+  const options = {
+    ...lockScope(locking),
+    onCompromised: (error: Error) => {
+      lost = true;
+      console.error(chalk.yellow(`⚠️  The validation lock was lost: ${error.message}`));
+    },
+  };
+  const deadline = Date.now() + waitSecs * 1000;
+  for (let waited = false; ; waited = true) {
+    let attempt;
+    try {
+      attempt = await acquireLock(configDir, treeHash, options);
+    } catch (error) {
+      return ranUnlocked(waited, messageOf(error));
     }
-
-    const { config, configDir } = configResult;
-    options.checkRequest?.(config);
-
-    // Detect context (Claude Code, CI, etc.)
-    const context = detectContext();
-    timer.mark('context detected');
-
-    // Determine lock options from config
-    const lockConfig = config.locking ?? { enabled: true, concurrencyScope: 'directory' };
-
-    // Determine if locking should be enabled
-    let shouldLock = options.lockEnabled ?? true;
-
-    // If config disables locking, override CLI flag
-    if (!lockConfig.enabled) {
-      shouldLock = false;
+    if (attempt.acquired) {
+      return { kind: 'ready', waited, whyNoPasses: () => (lost ? { reason: 'lock-lost' } : undefined), release: attempt.release };
     }
-
-    let lockOptions: LockOptions = {};
-    if (lockConfig.concurrencyScope === 'project') {
-      // Project-scoped locking - need projectId
-      const projectId = lockConfig.projectId ?? detectProjectId();
-      if (!projectId) {
-        console.error(chalk.red('❌ ERROR: concurrencyScope=project but projectId cannot be detected'));
-        console.error(chalk.yellow('Solutions:'));
-        console.error('  1. Add locking.projectId to vibe-validate.config.yaml');
-        console.error('  2. Ensure git remote is configured');
-        console.error('  3. Ensure package.json has name field');
-        process.exit(1);
-      }
-      lockOptions = { scope: 'project', projectId };
-    } else {
-      // Directory-scoped locking (default)
-      lockOptions = { scope: 'directory' };
-    }
-
-    // Default behavior: wait is enabled (wait for running validation)
-    // Users can opt out with waitEnabled: false (--no-wait) for background hooks
-    // Waiting is independent of locking:
-    // - You can wait for a running validation without acquiring a lock yourself (e.g., --check)
-    // - You can skip waiting even if you would acquire a lock (e.g., --no-wait for hooks)
-    const shouldWait = options.waitEnabled !== false;
-    const yamlMode = options.yaml ?? false;
-
-    // Handle wait mode (default: wait for running validation to complete)
-    if (shouldWait) {
-      // Use config directory for lock (not process.cwd()) - ensures same lock regardless of invocation directory
-      const existingLock = await checkLock(configDir, lockOptions);
-
-      if (existingLock) {
-        const waitTimeout = options.waitTimeout ?? 300;
-
-        if (!yamlMode) {
-          console.log(chalk.yellow('⏳ Waiting for running validation to complete...'));
-          console.log(`  PID: ${existingLock.pid}`);
-          console.log(`  Started: ${new Date(existingLock.startTime).toLocaleTimeString()}`);
-          console.log(`  Timeout: ${waitTimeout}s`);
-        }
-
-        const waitResult = await waitForLock(configDir, waitTimeout, 1000, lockOptions);
-        timer.markWithThreshold('waitForLock', 5000);
-
-        displayWaitResult(waitResult.timedOut, yamlMode);
-      }
-      // If no lock exists, proceed normally
-    }
-
-    // Handle lock mode (single-instance execution)
-    let treeHashResult: WorkingTree | undefined;
-    if (shouldLock) {
-      // Use config directory for lock (not process.cwd()) - ensures same lock regardless of invocation directory
-      treeHashResult = await hashWorkingTree();
-      timer.markWithThreshold('getGitTreeHash (lock)', 2000);
-      const treeHash = treeHashResult.hash;
-
-      const lockResult = await acquireLock(configDir, treeHash, lockOptions);
-      timer.mark('acquireLock');
-
-      if (!lockResult.acquired && lockResult.existingLock) {
-        // Another validation is already running
-
-        // If --no-wait specified, exit immediately (for background hooks)
-        if (!shouldWait) {
-          displayExistingLockInfo(lockResult.existingLock, treeHash, yamlMode);
-          process.exit(0); // Exit 0 to not trigger errors in hooks
-        }
-
-        // If wait is enabled (default), the wait logic above already handled it
-        // Just don't try to acquire lock again
-      } else if (lockResult.release) {
-        // Lock acquired successfully - store release function
-        lockRelease = lockResult.release;
-      }
-    }
-
-    // Execute callback with context (pass pre-computed tree hash to avoid redundant computation)
-    const result = await callback({ config, configDir, context, treeHashResult });
-    timer.mark('callback done');
-    return result;
-  } finally {
-    // Always release lock when done
-    if (lockRelease) {
-      await lockRelease();
-    }
-    timer.done();
+    const holder = attempt.existingLock;
+    if (noWait) return { kind: 'lock-held', holder };
+    if (Date.now() >= deadline) return ranUnlocked(waited, `another run (pid ${holder.pid}) still held it after ${waitSecs}s`);
+    if (!waited) announceWait(holder, waitSecs);
+    await delay(POLL_MS);
   }
 }

@@ -4,7 +4,7 @@
  * Ensures cross-platform single-instance validation execution
  */
 
-import {  rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { rmSync, existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 
@@ -12,11 +12,8 @@ import { mkdirSyncReal } from '@vibe-validate/utils';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import {
-  acquireLock,
-  releaseLock,
-  checkLock,
-  type LockInfo,
-  type LockOptions,
+  acquireLock as acquire,
+  type AcquireOptions,
   type LockResult,
 } from '../../src/utils/pid-lock.js';
 
@@ -32,14 +29,31 @@ vi.mock('os', async () => {
   };
 });
 
+function failOnLoss(error: Error): void {
+  throw error;
+}
+
+/** Acquire a lock that no test expects to lose, unless it says what to do then. */
+function acquireLock(directory: string, treeHash: string, options: Partial<AcquireOptions> = {}): Promise<LockResult> {
+  return acquire(directory, treeHash, { onCompromised: failOnLoss, ...options });
+}
+
+/** Whoever holds the lock on `directory`, found by trying to take it. */
+async function holderOf(directory: string): Promise<{ treeHash: string } | undefined> {
+  const attempt = await acquireLock(directory, 'probe');
+  if (!attempt.acquired) return attempt.existingLock;
+  await attempt.release();
+  return undefined;
+}
+
 /**
  * Take the lock, remove it as a takeover would, then run the refresh in
  * which proper-lockfile notices (its default handler throws from that timer).
  */
-async function loseLock(directory: string, options: LockOptions = {}): Promise<LockResult> {
+async function loseLock(directory: string, onCompromised: AcquireOptions['onCompromised']): Promise<Extract<LockResult, { acquired: true }>> {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const lock = await acquireLock(directory, 'lost-hash', options);
-  expect(lock.acquired).toBe(true);
+  const lock = await acquireLock(directory, 'lost-hash', { onCompromised });
+  if (!lock.acquired) throw new Error('the lock is held');
   rmSync(`${lock.lockFile}.lock`, { recursive: true });
   vi.advanceTimersByTime(10_000);
   vi.useRealTimers();
@@ -102,9 +116,7 @@ describe('PID Lock Utilities', () => {
       // Second acquisition should fail
       const second = await acquireLock(projectDir, 'different-hash');
       expect(second.acquired).toBe(false);
-      expect(second.existingLock).toBeDefined();
-      expect(second.existingLock?.pid).toBe(process.pid);
-      expect(second.existingLock?.treeHash).toBe(treeHash);
+      expect(second).toMatchObject({ existingLock: { pid: process.pid, directory: projectDir, treeHash } });
     });
 
     it('should acquire lock when PID file is stale', async () => {
@@ -120,52 +132,15 @@ describe('PID Lock Utilities', () => {
     });
   });
 
-  describe('releaseLock', () => {
-    it('should remove lock file', async () => {
-      const { lockFile, release } = await acquireLock(projectDir, treeHash);
-      expect(existsSync(`${lockFile}.meta.json`)).toBe(true);
+  describe('release', () => {
+    it('should free the lock and remove its metadata', async () => {
+      const lock = await acquireLock(projectDir, treeHash);
+      expect(existsSync(`${lock.lockFile}.meta.json`)).toBe(true);
 
-      await releaseLock(lockFile, release);
-      expect(existsSync(`${lockFile}.meta.json`)).toBe(false);
-    });
+      if (lock.acquired) await lock.release();
 
-    it('should not error if lock file does not exist', async () => {
-      const nonExistentLock = join(testDir, 'does-not-exist.lock');
-      await expect(releaseLock(nonExistentLock)).resolves.not.toThrow();
-    });
-  });
-
-  describe('checkLock', () => {
-    it('should return null when no lock exists', async () => {
-      const result = await checkLock(projectDir);
-      expect(result).toBeNull();
-    });
-
-    it('should return lock info when lock exists', async () => {
-      await acquireLock(projectDir, treeHash);
-
-      const result = await checkLock(projectDir);
-      expect(result).toMatchObject({
-        pid: process.pid,
-        directory: projectDir,
-        treeHash,
-      });
-      expect(result?.startTime).toBeDefined();
-    });
-
-    it('should return null when lock is stale', async () => {
-      // Create stale lock
-      const lockFile = join(testDir, 'vibe-validate-_Users_test_my-project.lock');
-      const staleLock: LockInfo = {
-        pid: 999999,
-        directory: projectDir,
-        treeHash,
-        startTime: new Date().toISOString(),
-      };
-      writeFileSync(lockFile, JSON.stringify(staleLock));
-
-      const result = await checkLock(projectDir);
-      expect(result).toBeNull(); // Stale lock should be treated as no lock
+      expect(existsSync(`${lock.lockFile}.meta.json`)).toBe(false);
+      expect(await holderOf(projectDir)).toBeUndefined();
     });
   });
 
@@ -178,33 +153,24 @@ describe('PID Lock Utilities', () => {
     it('should tell the caller through onCompromised', async () => {
       const onCompromised = vi.fn();
 
-      await loseLock(projectDir, { onCompromised });
+      await loseLock(projectDir, onCompromised);
 
       await vi.waitFor(() => expect(onCompromised).toHaveBeenCalledTimes(1));
       expect(onCompromised.mock.calls[0]?.[0]).toMatchObject({ code: 'ECOMPROMISED' });
     });
 
-    it('should warn instead of crashing when the caller gives no onCompromised', async () => {
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      await loseLock(projectDir);
-
-      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
-      expect(warn.mock.calls[0]?.[0]).toContain('lock was lost');
-    });
-
     it("should leave the new holder's metadata alone on release", async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const onCompromised = vi.fn();
-      const lost = await loseLock(projectDir, { onCompromised });
+      const lost = await loseLock(projectDir, onCompromised);
       await vi.waitFor(() => expect(onCompromised).toHaveBeenCalled());
       const successor = await acquireLock(projectDir, 'successor-hash');
 
-      await lost.release?.();
+      await lost.release();
 
-      expect(await checkLock(projectDir)).toMatchObject({ treeHash: 'successor-hash' });
+      expect(await holderOf(projectDir)).toMatchObject({ treeHash: 'successor-hash' });
       expect(warn).not.toHaveBeenCalled();
-      await successor.release?.();
+      if (successor.acquired) await successor.release();
     });
   });
 
@@ -244,7 +210,7 @@ describe('PID Lock Utilities', () => {
       // Second directory should fail (same project lock)
       const result2 = await acquireLock(dir2, 'different-hash', options);
       expect(result2.acquired).toBe(false);
-      expect(result2.existingLock?.directory).toBe(dir1);
+      expect(result2).toMatchObject({ existingLock: { directory: dir1 } });
     });
 
     it('should not share lock across different projectIds', async () => {

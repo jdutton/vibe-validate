@@ -190,7 +190,8 @@ function showComprehensiveHelp(program: Command): void {
       exitCodes: {
         0: 'Validation passed (or cached pass)',
         1: 'Validation failed, or a configuration or usage error',
-        2: 'With --check only: no recorded result for this tree'
+        2: 'With --check only: no recorded result for this tree',
+        3: 'With --no-wait only: nothing ran, because another run holds the lock and this tree is not covered'
       },
       creates: ['The ledger, under refs/vibe-validate/ledger'],
       examples: [

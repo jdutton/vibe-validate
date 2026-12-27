@@ -4,20 +4,28 @@
  */
 
 import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { inspect } from 'node:util';
 
 import type { VibeValidateConfig } from '@vibe-validate/config';
 import * as core from '@vibe-validate/core';
 import * as git from '@vibe-validate/git';
+import * as history from '@vibe-validate/history';
 import * as utils from '@vibe-validate/utils';
+import { plantDirectoryLink, useTempDirectory } from '@vibe-validate/utils/test-helpers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yaml from 'yaml';
 
+import { acquireLock } from '../../src/utils/pid-lock.js';
 import { runValidateWorkflow, type ValidateWorkflowOptions } from '../../src/utils/validate-workflow.js';
 import { setupCommanderTest, setupTempDirTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
 import { createLedgerConfig, flushStdout, printed, recordOutcomes, setupLedgerRepo, written, type LedgerRepo } from '../helpers/ledger-repo.js';
-import { readLedgerRecords } from '../helpers/marker-fixture.js';
+import { readLedgerRecords, stepNamesOf, waitUntil } from '../helpers/marker-fixture.js';
 
+vi.mock('@vibe-validate/history', async () => {
+  const actual = await vi.importActual<typeof history>('@vibe-validate/history');
+  return { ...actual, writeLedgerRecord: vi.fn(actual.writeLedgerRecord) };
+});
 vi.mock('@vibe-validate/core', async () => {
   const actual = await vi.importActual<typeof core>('@vibe-validate/core');
   return {
@@ -50,6 +58,7 @@ function run(config: VibeValidateConfig, options: Partial<ValidateWorkflowOption
     suite: 'default',
     configDir: process.cwd(),
     context: { isAgent: false, isCI: false, isInteractive: true },
+    lock: { waitSecs: 0 },
     ...options,
   });
 }
@@ -78,6 +87,25 @@ async function renderFailure(failedStep: string, phases: ReturnType<typeof phase
 }
 
 const EVERY_STEP_PASSED = { lint: 'passed', unit: 'passed' };
+
+/** Try to take this project's lock, as another run would. */
+function tryLock() {
+  return acquireLock(process.cwd(), 'other-tree', { onCompromised: vi.fn() });
+}
+
+/** Take this project's lock, as another run would. @returns How to release it */
+async function holdLock(): Promise<() => Promise<void>> {
+  const lock = await tryLock();
+  if (!lock.acquired) throw new Error('the lock is held');
+  return lock.release;
+}
+
+/** Whether a run has let go of the lock. */
+async function lockIsFree(): Promise<boolean> {
+  const lock = await tryLock();
+  if (lock.acquired) await lock.release();
+  return lock.acquired;
+}
 
 /** Forget what the runs so far printed and called. */
 function clearCalls(): void {
@@ -179,6 +207,114 @@ describe('runValidateWorkflow', () => {
         expect(utils.runDependencyCheck).not.toHaveBeenCalled();
       } finally {
         outside.cleanup();
+      }
+    });
+  });
+
+  describe('while another run holds the lock', () => {
+    let release: () => Promise<void>;
+
+    beforeEach(async () => {
+      release = await holdLock();
+    });
+
+    afterEach(() => release());
+
+    it('answers a covered suite at once', async () => {
+      await recordOutcomes(config, EVERY_STEP_PASSED);
+      expect((await run(config, { lock: { waitSecs: 60 } })).exitCode).toBe(0);
+      expect(core.runValidation).not.toHaveBeenCalled();
+      expect(printed('error')).not.toContain('Waiting');
+    });
+
+    it('hashes and asks again after waiting, and releases the lock on a hit', async () => {
+      const pending = run(config, { lock: { waitSecs: 60 } });
+      await waitUntil(() => printed('error').includes('Waiting'), 'the run to wait');
+      writeFileSync('edited-meanwhile.txt', 'x\n');
+      await recordOutcomes(config, EVERY_STEP_PASSED);
+      const { hash } = await git.getGitTreeHash();
+      await release();
+
+      const { exitCode, result } = await pending;
+      expect(exitCode).toBe(0);
+      expect(result).toMatchObject({ isCachedResult: true, treeHash: hash });
+      expect(core.runValidation).not.toHaveBeenCalled();
+      expect(await lockIsFree()).toBe(true);
+    });
+
+    it('with noWait runs nothing, and with force too', async () => {
+      await recordOutcomes(config, EVERY_STEP_PASSED);
+      const { exitCode, result } = await run(config, { force: true, lock: { noWait: true, waitSecs: 60 } });
+      expect(exitCode).toBe(3);
+      expect(result.notVerified?.reason).toBe('lock-held');
+      expect(core.runValidation).not.toHaveBeenCalled();
+      expect(printed('log')).toContain(`(another run holds the lock: pid ${process.pid}, started `);
+      expect(written(process.stderr)).toContain('verdict: not-verified');
+    });
+
+    it.each([
+      ['when the wait runs out', { waitSecs: 0 }, 'unlocked', `ran without the lock: another run (pid ${process.pid}) still held it after 0s`],
+      ['with noLock', { noLock: true, waitSecs: 60 }, 'no-lock', '--no-lock'],
+    ])('runs and records only failures %s', async (_name, lock, reason, wording) => {
+      repo.breakUnit();
+      expect((await run(config, { lock })).exitCode).toBe(1);
+      expect(printed('log')).toContain(`(passes not recorded: ${wording})`);
+      expect(readLedgerRecords(repo.dir)).toMatchObject([{ passesWithheld: reason, steps: [{ name: 'unit', outcome: 'failed' }] }]);
+
+      repo.repairUnit();
+      const passing = await run(config, { lock });
+      expect(passing.exitCode).toBe(0);
+      expect(passing.result.recording).toEqual({ recorded: 'failures-only', reason });
+      expect(readLedgerRecords(repo.dir)).toHaveLength(1);
+    });
+
+    it.each([false, true])('locking.enabled: false neither waits nor withholds passes (noLock: %s)', async (noLock) => {
+      const { result } = await run(createLedgerConfig({ locking: { enabled: false } }), { lock: { noLock, waitSecs: 60 } });
+      expect(result.recording).toEqual({ recorded: 'all' });
+      expect(printed('error')).not.toContain('Waiting');
+    });
+  });
+
+  describe('the lock of a run', () => {
+    it('is held until the record is written, then released', async () => {
+      let freeWhileWriting: boolean | undefined;
+      vi.mocked(history.writeLedgerRecord).mockImplementationOnce(async (...args) => {
+        freeWhileWriting = await lockIsFree();
+        const { writeLedgerRecord } = await vi.importActual<typeof history>('@vibe-validate/history');
+        return writeLedgerRecord(...args);
+      });
+      const { result } = await run(config);
+      expect(freeWhileWriting).toBe(false);
+      expect(result.recording).toEqual({ recorded: 'all' });
+      expect(await lockIsFree()).toBe(true);
+    });
+
+    it('is released when the runner throws', async () => {
+      vi.mocked(core.runValidation).mockRejectedValueOnce(new Error('crashed'));
+      await expect(run(config)).rejects.toThrow('crashed');
+      expect(await lockIsFree()).toBe(true);
+    });
+
+    it.each<[string, (temp: string) => void]>([
+      ['is refused', (temp) => { useTempDirectory(vi, temp); plantDirectoryLink(utils.privateTempRootPath(), join(temp, 'elsewhere')); }],
+      ['is missing', (temp) => useTempDirectory(vi, join(temp, 'no-such-folder'))],
+    ])('runs without one when its folder %s, says what to do, and records only failures', async (_name, breakFolder) => {
+      const outside = setupTempDirTest('vv-lock-temp');
+      process.chdir(repo.dir);
+      try {
+        breakFolder(outside.testDir);
+        repo.breakUnit();
+        const { exitCode, result } = await run(config);
+        expect(exitCode).toBe(1);
+        expect(result.recording).toEqual({ recorded: 'failures-only', reason: 'unlocked' });
+        const advice = `set ${process.platform === 'win32' ? 'TEMP' : 'TMPDIR'} to a directory only you can write`;
+        expect(printed('log')).toContain(advice);
+        expect(printed('error')).toContain(advice);
+        expect(readLedgerRecords(repo.dir).map((entry) => stepNamesOf(entry))).toEqual([['unit']]);
+      } finally {
+        vi.unstubAllEnvs();
+        outside.cleanup();
+        process.chdir(repo.dir);
       }
     });
   });

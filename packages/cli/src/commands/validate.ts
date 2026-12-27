@@ -4,14 +4,15 @@
  * Runs validation phases with git tree hash caching and history recording.
  */
 
-import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { Command } from 'commander';
 
 import { checkValidationStatus } from '../utils/check-validation.js';
+import { reportUnusableConfig } from '../utils/config-error-reporter.js';
+import { loadConfigWithDir } from '../utils/config-loader.js';
+import { detectContext } from '../utils/context-detector.js';
 import { inProjectDir } from '../utils/project-dir.js';
 import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
-import { withValidationLock } from '../utils/validation-lock-wrapper.js';
 
 export function validateCommand(program: Command): void {
   const cmd = program
@@ -23,9 +24,9 @@ export function validateCommand(program: Command): void {
     .option('-c, --check', 'Check if validation has already passed (do not run)')
     .option('-d, --debug', 'Create output files for all steps (for debugging)')
     .option('--retry-failed', 'Run only the steps without a recorded pass, and say when there is nothing to retry')
-    .option('--no-lock', 'Allow concurrent validation runs (disables single-instance mode)')
-    .option('--no-wait', 'Exit immediately if validation is already running (for background hooks)')
-    .option('--wait-timeout <seconds>', 'Maximum time to wait for running validation (default: 300)', '300')
+    .option('--no-lock', 'Run without the lock, even while another run holds it; no pass is recorded')
+    .option('--no-wait', 'Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)')
+    .option('--wait-timeout <seconds>', 'Maximum time to wait for another run; after it, run without the lock and record no pass (default: 300)', '300')
     // Accepted here so the action can refuse them with a message about --suite
     .allowExcessArguments(true);
 
@@ -34,56 +35,34 @@ export function validateCommand(program: Command): void {
       try {
         rejectPositionalArgs(cmd.args);
 
-        // Normalize conflicting options
-        // When using --check (just checking state, not running validation):
-        // - lock is meaningless (no validation process to lock)
-        // - force is meaningless (no validation to force)
+        const loaded = await loadConfigWithDir();
+        if (!loaded) {
+          await reportUnusableConfig();
+          process.exit(1);
+        }
+        const { config, configDir } = loaded;
+        const suite = resolveSuiteOrExit(config, options.suite, options.check ? 'check' : 'validate');
+
         if (options.check) {
-          options.lock = false;
-          options.force = false;
+          process.exit(await checkValidationStatus(config, { configDir, suite, yaml: options.yaml }));
         }
 
-        // Default behavior: lock is enabled (single-instance mode)
-        // Users can opt out with --no-lock for concurrent runs
-        if (options.lock === undefined) {
-          options.lock = true;
-        }
-
-        let suite: string = DEFAULT_SUITE;
-
-        // Use validation lock wrapper to handle config, context, and locking
-        const exitCode = await withValidationLock(
-          {
-            lockEnabled: options.lock,
-            waitEnabled: options.wait !== false,
-            waitTimeout: Number.parseInt(options.waitTimeout, 10) || 300,
-            yaml: options.yaml,
-            checkRequest: (config) => {
-              suite = resolveSuiteOrExit(config, options.suite, options.check ? 'check' : 'validate');
-            },
+        const { exitCode } = await runValidateWorkflow(config, {
+          command: 'validate',
+          suite,
+          configDir,
+          force: options.force,
+          verbose: options.verbose,
+          yaml: options.yaml,
+          debug: options.debug,
+          retryFailed: options.retryFailed,
+          context: detectContext(),
+          lock: {
+            noLock: options.lock === false,
+            noWait: options.wait === false,
+            waitSecs: Number.parseInt(options.waitTimeout, 10) || 300,
           },
-          async ({ config, configDir, context, treeHashResult }) => {
-            if (options.check) {
-              return checkValidationStatus(config, { configDir, suite, yaml: options.yaml });
-            }
-
-            // Run shared validation workflow
-            const validation = await runValidateWorkflow(config, {
-              command: 'validate',
-              suite,
-              configDir,
-              force: options.force,
-              verbose: options.verbose,
-              yaml: options.yaml,
-              debug: options.debug,
-              retryFailed: options.retryFailed,
-              context,
-              treeHashResult,
-            });
-            return validation.exitCode;
-          }
-        );
-
+        });
         process.exit(exitCode);
       } catch (error) {
         // Re-throw process.exit errors (for testing)
@@ -132,6 +111,7 @@ A recorded failure is never the answer: the step runs again.
 - \`0\` - Validation passed (or cached pass)
 - \`1\` - Validation failed, or a configuration or usage error
 - \`2\` - With \`--check\` only: no recorded result for this tree
+- \`3\` - With \`--no-wait\` only: nothing ran, because another run holds the lock and this tree is not covered
 
 ## Examples
 
@@ -181,7 +161,8 @@ vibe-validate validate --verbose --yaml
 ### Cache Miss
 - Says why steps are not covered (never ran, a recorded failure, another runtime)
 - Runs those steps, and the steps they need
-- Passes are not recorded when the tree changed during the run or a submodule's state is unknown
+- Waits for another run in the same project first, and uses what it recorded
+- Passes are not recorded when the tree changed during the run, a submodule's state is unknown, or the run had no lock or lost it (unless \`locking.enabled\` is \`false\`)
 
 ### Cache Invalidation
 - Any change to a tracked or untracked file (content or path)

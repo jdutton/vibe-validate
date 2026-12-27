@@ -12,6 +12,7 @@ import { withholdPasses, writeLedgerRecord, type LedgerRecord, type WithholdReas
 import { readCliVersion } from './cli-version.js';
 import { hashWorkingTree, isHashed, messageOf, type WorkingTree } from './ledger-answer.js';
 import type { BuiltRequest } from './request.js';
+import type { RunLock } from './validation-lock-wrapper.js';
 import type { NotRecorded } from './verdict.js';
 
 const WRITE_FAILED = 'write-failed';
@@ -26,6 +27,7 @@ export interface FinishedRun {
   /** The hash the request was built from, taken before anything ran. */
   hashBefore: WorkingTree;
   result: ValidationResult;
+  whyNoPasses: RunLock['whyNoPasses'];
 }
 
 /** A sortable run id, e.g. `2026-11-13T10-22-05Z-4f2a9c`. */
@@ -123,7 +125,9 @@ export async function recordRun(run: FinishedRun): Promise<NotRecorded[]> {
   const { hashBefore } = run;
   if (hashBefore.hashError !== undefined) return [{ reason: 'tree-not-hashed', cause: hashBefore.hashError }];
   if (!isHashed(hashBefore)) return [{ reason: 'not-a-git-repository' }];
-  const { withheld, submodules } = weighEvidence(hashBefore, await hashWorkingTree());
+  const { withheld: byTree, submodules } = weighEvidence(hashBefore, await hashWorkingTree());
+  const byLock = run.whyNoPasses();
+  const withheld = byLock === undefined ? byTree : [...byTree, byLock];
   try {
     const record = withholdPasses(buildRecord(run, submodules), withheld.map(({ reason }) => reason));
     const written = await writeLedgerRecord(hashBefore.hash, () => record);

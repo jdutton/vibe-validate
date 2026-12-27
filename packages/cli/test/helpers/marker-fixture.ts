@@ -8,9 +8,11 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { dirname, join } from 'node:path';
 
 import { executeGitCommand } from '@vibe-validate/git';
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
-import { expect } from 'vitest';
+import { mkdirSyncReal, normalizedTmpdir, normalizePath } from '@vibe-validate/utils';
+import { expect, vi } from 'vitest';
 import yaml from 'yaml';
+
+import { getLockDirectory, lockNameFor } from '../../src/utils/pid-lock.js';
 
 import { getCliPath } from './cli-execution-helpers.js';
 import { executeCommandWithSeparateStreams } from './test-command-runner.js';
@@ -44,7 +46,7 @@ if (mode === 'hold') {
   const held = path.join(__dirname, 'held');
   if (!fs.existsSync(held)) {
     fs.writeFileSync(held, '');
-    const end = Date.now() + 30000;
+    const end = Date.now() + 50000;
     while (Date.now() < end && !fs.existsSync(path.join(__dirname, 'release'))) sleep(100);
   }
 }
@@ -82,6 +84,8 @@ export interface VvOptions {
   env?: Record<string, string | undefined>;
   /** A preload script that fakes the runtime the vv process reports (via NODE_OPTIONS --require). */
   preload?: string;
+  /** Called with everything vv has printed so far, each time it prints more. */
+  onOutput?: (output: string) => void;
 }
 
 export interface Fixture {
@@ -153,11 +157,52 @@ export function takeMarkerLines(markDir: string): string[] {
 }
 
 export async function spawnVv(fixtureDir: string, args: string[], options: VvOptions = {}): ReturnType<typeof executeCommandWithSeparateStreams> {
+  let output = '';
+  const collect = (chunk: unknown): void => {
+    output += String(chunk);
+    options.onOutput?.(output);
+  };
   return executeCommandWithSeparateStreams(getCliPath('vibe-validate'), args, {
     cwd: options.cwd ? join(fixtureDir, options.cwd) : fixtureDir,
     env: vvEnv(options),
     timeout: RUN_TIMEOUT_MS,
+    onSpawn: (child) => {
+      child.stdout.on('data', collect);
+      child.stderr.on('data', collect);
+    },
   });
+}
+
+/** A vv that runs while the test does something else. */
+export interface BackgroundVv {
+  finished: ReturnType<typeof spawnVv>;
+  /** Wait until it has printed `text`. */
+  printed(text: string): Promise<void>;
+}
+
+export function startVv(fixtureDir: string, args: string[], options: VvOptions = {}): BackgroundVv {
+  let output = '';
+  const finished = spawnVv(fixtureDir, args, { ...options, onOutput: (soFar) => { output = soFar; } });
+  return { finished, printed: (text) => waitUntil(() => output.includes(text), `vv ${args.join(' ')} to print "${text}"`) };
+}
+
+/** The lock of the config in `dir`, or of a project id, and the file that says who holds it. */
+export function lockPathsOf(dir: string, projectId?: string): { lock: string; holder: string } {
+  const name = projectId === undefined ? lockNameFor('directory', normalizePath(dir)) : lockNameFor('project', projectId);
+  const file = join(getLockDirectory(), name);
+  return { lock: `${file}.lock`, holder: `${file}.meta.json` };
+}
+
+export async function waitUntil(condition: () => boolean, what: string): Promise<void> {
+  await vi.waitFor(() => expect(condition(), `waited for ${what}`).toBe(true), { timeout: 45_000, interval: 50 });
+}
+
+/** Start a vv whose step `name` is in `hold` mode, and wait until that step runs: vv then holds its lock. */
+export async function startHolding(fx: Pick<Fixture, 'dir' | 'markDir'>, name: string, args: string[], options?: VvOptions): Promise<BackgroundVv> {
+  const holder = startVv(fx.dir, args, options);
+  await waitUntil(() => existsSync(join(fx.markDir, 'held')), `step ${name} to start`);
+  takeMarkerLines(fx.markDir);
+  return holder;
 }
 
 /**

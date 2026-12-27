@@ -34,6 +34,7 @@ import type { Command } from 'commander';
 
 import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
+import { detectContext } from '../utils/context-detector.js';
 import { messageOf } from '../utils/ledger-answer.js';
 import { createPerfTimer } from '../utils/logger.js';
 import { inProjectDir } from '../utils/project-dir.js';
@@ -48,7 +49,6 @@ import {
 } from '../utils/secret-scanning.js';
 import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
-import { withValidationLock } from '../utils/validation-lock-wrapper.js';
 
 
 /**
@@ -329,7 +329,7 @@ export function preCommitCommand(program: Command): void {
         let treeHash: string | null = null;
         // Not reused as the cache key: the fetch, sync guards and secret scan
         // run before the cache lookup, and the tree can change meanwhile. The
-        // lock hashes again right before the lookup, and that hash feeds the run.
+        // workflow hashes again right before the lookup, and that hash feeds the run.
 
         try {
           const treeHashResult = await getGitTreeHash();
@@ -486,27 +486,17 @@ export function preCommitCommand(program: Command): void {
         // Step 7: Run validation with caching AND locking
         console.log(chalk.blue('\n🔄 Running validation...'));
 
-        const { result } = await withValidationLock(
-          {
-            lockEnabled: true,  // Always enable locking for pre-commit
-            waitEnabled: true,  // Always wait for running validation
-            waitTimeout: 30,    // Shorter timeout than validate command (30s vs 300s)
-            yaml: false,        // Pre-commit uses human-readable output
-          },
-          async ({ config, configDir, context, treeHashResult: lockTreeHashResult }) => {
-            return runValidateWorkflow(config, {
-              command: 'pre-commit',
-              // --suite and hooks.preCommit.suite do not choose what runs yet
-              suite: DEFAULT_SUITE,
-              configDir,
-              force: false, // Respect cache by default
-              verbose,
-              yaml: false, // Pre-commit uses human-readable output
-              context,
-              treeHashResult: lockTreeHashResult,
-            });
-          }
-        );
+        const { result } = await runValidateWorkflow(config, {
+          command: COMMAND_NAME,
+          // --suite and hooks.preCommit.suite do not choose what runs yet
+          suite: DEFAULT_SUITE,
+          // inProjectDir made it the current directory
+          configDir: process.cwd(),
+          verbose,
+          context: detectContext(),
+          // Shorter than validate's 300: a commit is waiting
+          lock: { waitSecs: 30 },
+        });
 
         // Step 8: Report results
         if (result.passed) {

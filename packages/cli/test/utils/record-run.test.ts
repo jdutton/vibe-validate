@@ -12,7 +12,7 @@ import { mkdirSyncReal } from '@vibe-validate/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkingTree } from '../../src/utils/ledger-answer.js';
-import { createRunId, recordRun } from '../../src/utils/record-run.js';
+import { createRunId, recordRun, type FinishedRun } from '../../src/utils/record-run.js';
 import { buildRequest } from '../../src/utils/request.js';
 import { createLedgerConfig, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
 import { readLedgerRecords, stepNamesOf } from '../helpers/marker-fixture.js';
@@ -33,12 +33,16 @@ interface Recorded {
   before?: Partial<WorkingTree>;
   after?: Partial<git.TreeHashResult> | Error;
   whileRunning?: () => void;
+  /** What became of the lock; by default it was held throughout. */
+  whyNoPasses?: FinishedRun['whyNoPasses'];
 }
+
+const heldThroughout: FinishedRun['whyNoPasses'] = () => {};
 
 /** The hash of the repository as committed, the same in every test. */
 let committed: git.TreeHashResult | undefined;
 
-async function record(dir: string, { result = createRun(true), before, after, whileRunning }: Recorded = {}): ReturnType<typeof recordRun> {
+async function record(dir: string, { result = createRun(true), before, after, whileRunning, whyNoPasses = heldThroughout }: Recorded = {}): ReturnType<typeof recordRun> {
   committed ??= await git.getGitTreeHash();
   const hash = whileRunning ? await git.getGitTreeHash() : { ...committed, topLevel: dir };
   const hashBefore = { ...hash, ...before };
@@ -53,6 +57,7 @@ async function record(dir: string, { result = createRun(true), before, after, wh
     request: buildRequest(createLedgerConfig(), dir, 'default', hashBefore),
     hashBefore,
     result,
+    whyNoPasses,
   });
 }
 
@@ -96,6 +101,22 @@ describe('recordRun', () => {
     expect(await record(repo.dir, { before: { submodules: LIB_AT_A } })).toEqual([
       { reason: 'tree-changed', changedPaths: ['vendor/lib'] },
     ]);
+  });
+
+  it('withholds a pass but keeps a failure when the lock was lost, even during the hash after the run', async () => {
+    const lost = { reason: 'lock-lost' } as const;
+    const whyNoPasses = () => (vi.mocked(git.getGitTreeHash).mock.calls.length > 0 ? lost : undefined);
+    for (const result of [createRun(true), createRun(false)]) {
+      vi.mocked(git.getGitTreeHash).mockClear();
+      expect(await record(repo.dir, { result, whyNoPasses })).toEqual([lost]);
+    }
+    expect(readLedgerRecords(repo.dir)).toMatchObject([{ passesWithheld: 'lock-lost', steps: [{ outcome: 'failed' }] }]);
+  });
+
+  it('gives every reason when the tree changed and the run had no lock', async () => {
+    const change = () => writeFileSync('changed.txt', 'x\n');
+    const reasons = await record(repo.dir, { whileRunning: change, whyNoPasses: () => ({ reason: 'no-lock' }) });
+    expect(reasons.map(({ reason }) => reason)).toEqual(['tree-changed', 'no-lock']);
   });
 
   it('says why the submodule state is unknown', async () => {

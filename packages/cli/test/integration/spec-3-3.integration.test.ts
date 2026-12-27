@@ -18,7 +18,7 @@
  * side effects rather than from display text.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -33,6 +33,7 @@ import {
   expectVerdict,
   gitIn,
   initRepo,
+  lockPathsOf,
   makeTempDir,
   markerSteps,
   onePhase,
@@ -41,10 +42,9 @@ import {
   readLedgerRecords,
   removeFixtures,
   SCENARIO_TIMEOUT_MS,
-  spawnVv,
+  startHolding,
   step,
   stepNamesOf,
-  takeMarkerLines,
   TWO_TIER_SUITES,
   writeFiles,
   twoTierSteps,
@@ -57,16 +57,6 @@ const SUBMODULE_UNKNOWN = 'not recorded: submodule state unknown';
 const RAN_UNLOCKED = 'passes not recorded: ran without the lock';
 const WRITE_FAILED = 'not recorded: write-failed';
 const RECORDED_FAILURE = 'recorded failure in run';
-
-async function waitForMarker(markDir: string, name: string): Promise<void> {
-  const logPath = join(markDir, 'runs.log');
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    if (existsSync(logPath) && readFileSync(logPath, 'utf-8').split('\n').includes(name)) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`step ${name} never started (fixture or holder failed)`);
-}
 
 /** Run once failing (flag on), clear the flag, run again on the same tree. */
 async function actRedThenFixed(mode: 'toggle' | 'slow' | 'kill', flagSuffix: string, stepExtra = {}) {
@@ -199,7 +189,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #2 exit equals the event table. Flips: 14b (lock rows).
+  // 3.3 #2 exit equals the event table.
   describe('3.3 #2 exit equals the event table', () => {
     describe('executed and cached rows', () => {
       let miss: VvRun;
@@ -280,47 +270,49 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       });
     });
 
-    describe('lock rows: --no-wait held, unlocked after the wait (14b)', () => {
+    describe('lock rows: held, and lost', () => {
       let noWait: VvRun;
       let afterWait: VvRun;
+      let recordedUnlocked: Array<Record<string, any>>;
+      let lost: { exitCode: number; output: string };
+      let recordedAfterLoss: Array<Record<string, any>>;
 
       beforeAll(async () => {
         const fx = createFixture(markerSteps([{ name: 'h', mode: 'hold' }]));
-        const holder = spawnVv(fx.dir, ['validate']);
-        await waitForMarker(fx.markDir, 'h');
-        takeMarkerLines(fx.markDir);
+        const holder = await startHolding(fx, 'h', ['validate']);
         noWait = await fx.vv(['validate', '--no-wait']);
         afterWait = await fx.vv(['validate', '--wait-timeout', '1']);
+        recordedUnlocked = readLedgerRecords(fx.dir);
+
+        // Gone, as after a takeover; vv notices when it next refreshes the lock
+        rmSync(lockPathsOf(fx.dir).lock, { recursive: true });
+        await holder.printed('lock was lost');
         fx.flag('release', true);
-        await holder;
+        lost = await holder.finished;
+        recordedAfterLoss = readLedgerRecords(fx.dir);
       }, SCENARIO_TIMEOUT_MS);
 
-      it('control: --no-wait with the lock held exits 0 and executes nothing', () => {
-        expect(noWait.exitCode).toBe(0);
-        expect(noWait.steps).toEqual([]);
-      });
-
-      it.fails('spec: --no-wait with the lock held exits 3, executes nothing, prints NOT VERIFIED and the stderr document', () => {
+      it('spec: --no-wait with the lock held exits 3, executes nothing, prints NOT VERIFIED and the stderr document', () => {
         expect(noWait.exitCode).toBe(3);
         expect(noWait.steps).toEqual([]);
-        expect(noWait.output).toContain('NOT VERIFIED');
-        expect(noWait.output).toContain('another run holds the lock');
+        expect(noWait.stdout).toMatch(/NOT VERIFIED suite=default .*\(another run holds the lock: pid \d+, started \S+, tree [0-9a-f]{12}\)/);
         expect(noWait.stderr).toMatch(/^---$/m);
         expect(noWait.stderr).toContain('verdict: not-verified');
       });
 
-      it('control: proceeding unlocked after the wait exits 0 without a recording notice', () => {
+      it('spec: proceeding unlocked after the wait exits 0 with "passes not recorded: ran without the lock"', () => {
         expect(afterWait.exitCode).toBe(0);
         expect(afterWait.steps).toEqual(['h']);
-        expect(afterWait.output).not.toContain(RAN_UNLOCKED);
-      });
-
-      it.fails('spec: proceeding unlocked after the wait exits 0 with "passes not recorded: ran without the lock"', () => {
-        expect(afterWait.exitCode).toBe(0);
         expect(afterWait.output).toContain(RAN_UNLOCKED);
+        expect(recordedUnlocked).toEqual([]);
       });
 
-      it.todo('lock lost mid-run: steps run to completion, their passes are withheld, and the exit follows the executed steps (14b: needs a compromise seam)');
+      it('spec: a lock lost while a step runs lets the step finish, exits on its result and records no pass', () => {
+        expect(lost.exitCode).toBe(0);
+        expectVerdict(lost, 'PASSED', 'default', { executed: 1, cached: 0 });
+        expect(lost.output).toContain('(passes not recorded: lock lost)');
+        expect(recordedAfterLoss).toEqual([]);
+      });
     });
 
     describe('tree changed rows', () => {

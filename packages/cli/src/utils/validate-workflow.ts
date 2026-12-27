@@ -2,15 +2,16 @@
  * Shared Validation Workflow
  *
  * What `validate` and `pre-commit` do with a suite (spec 2.5): hash the tree,
- * ask the ledger, and on a full hit stop there. Otherwise check the dependency
- * lock, run the steps the ledger does not cover, record what ran, and report.
+ * ask the ledger, and on a full hit stop there. Otherwise take the lock, and
+ * after waiting for it ask again. Then check the dependency lock, run the steps
+ * the ledger does not cover, record what ran, release the lock, and report.
  */
 
 import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
 import { findFailedStepResult, isOwnStepFailure, runValidation, shouldSkipByRunScope } from '@vibe-validate/core';
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
-import { checkLedgerHealth, cleanupOldRefs, type Decision } from '@vibe-validate/history';
+import { checkLedgerHealth, cleanupOldRefs } from '@vibe-validate/history';
 import { runDependencyCheck } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import { stringify as yamlStringify } from 'yaml';
@@ -19,7 +20,7 @@ import type { AgentContext } from './context-detector.js';
 import { displayCoverage, displayUncovered } from './display-cached-result.js';
 import { detectFlakiness } from './flakiness-detector.js';
 import { formatWorktreeDisplay } from './format-worktree.js';
-import { askLedger, hashWorkingTree, isHashed, type WorkingTree } from './ledger-answer.js';
+import { askLedger, hashWorkingTree, isHashed, type LedgerAnswer, type WorkingTree } from './ledger-answer.js';
 import { createPerfTimer } from './logger.js';
 import { createRunId, recordRun } from './record-run.js';
 import type { BuiltRequest } from './request.js';
@@ -27,6 +28,7 @@ import { buildResultDocument } from './result-document.js';
 import { buildRetryPlan } from './retry-plan.js';
 import { createRunnerConfig } from './runner-adapter.js';
 import { stateCommandFor } from './suite-option.js';
+import { acquireForRun, type RunLock, type RunLockOptions } from './validation-lock-wrapper.js';
 import { exitCodeFor, verdictLineOf, verdictReasons, type NotRecorded, type Outcome } from './verdict.js';
 import { outputYamlResult } from './yaml-output.js';
 
@@ -43,8 +45,7 @@ export interface ValidateWorkflowOptions {
   debug?: boolean;
   retryFailed?: boolean;
   context: AgentContext;
-  /** Pre-computed tree hash from lock wrapper (avoids redundant computation) */
-  treeHashResult?: WorkingTree;
+  lock: RunLockOptions;
 }
 
 export interface ValidateWorkflowResult {
@@ -208,12 +209,29 @@ function maintainHistory(): void {
   }
 }
 
+/** What the ledger answers for the tree as it is now. */
+interface Answer extends LedgerAnswer {
+  tree: WorkingTree;
+}
+
+async function askNow(
+  config: VibeValidateConfig,
+  { configDir, suite, force }: ValidateWorkflowOptions,
+  timer: ReturnType<typeof createPerfTimer>
+): Promise<Answer> {
+  const tree = await hashWorkingTree();
+  timer.markWithThreshold('getGitTreeHash', 2000);
+  const answer = askLedger(config, configDir, suite, tree, { ignoreRecorded: force });
+  timer.mark('ledger read');
+  return { ...answer, tree };
+}
+
 /** Run what the ledger does not cover, and record it. */
 async function runUncovered(
   config: VibeValidateConfig,
   options: ValidateWorkflowOptions,
-  hashBefore: WorkingTree,
-  { request, decision }: { request: BuiltRequest; decision: Decision },
+  { tree: hashBefore, request, decision }: Answer,
+  { whyNoPasses }: RunLock,
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<Ending> {
   const { command, force = false, retryFailed = false, yaml = false, verbose = false } = options;
@@ -253,14 +271,13 @@ async function runUncovered(
   timer.mark('validation done');
 
   const flags = [...(force ? ['--force'] : []), ...(retryFailed ? ['--retry-failed'] : [])];
-  const notRecorded = await recordRun({ runId, startedAt, command, flags, request, hashBefore, result });
+  const notRecorded = await recordRun({ runId, startedAt, command, flags, request, hashBefore, result, whyNoPasses });
   timer.mark('recorded');
   return { outcome: { kind: 'executed', run: result }, runId, notRecorded, dependencyCheckSkipped: dependencyCheck === 'skipped' };
 }
 
-/** After a failed run in human mode: what to do next, then the document on stderr, where agents read the errors. */
-async function reportFailure(result: ValidationResult, config: VibeValidateConfig): Promise<void> {
-  displayFailureInfo(result, config);
+/** The document in human mode, where agents read it. */
+async function writeDocumentToStderr(result: ValidationResult): Promise<void> {
   // Small delay to ensure the human-readable message is flushed first
   await new Promise(resolve => setTimeout(resolve, 10));
   process.stderr.write(`\n---\n${yamlStringify(result)}---\n`);
@@ -274,29 +291,41 @@ function countLeftOut({ phases }: BuiltRequest, result: ValidationResult): numbe
   return (result.phases ?? []).flatMap(({ steps }) => steps).filter(({ name, provenance }) => provenance === 'not-run' && leftOut.has(name)).length;
 }
 
-/** Hash, ask the ledger, run what it does not answer, and report. */
+/** Answer from the ledger, or wait for the lock and run what the ledger does not cover. */
+async function answerOrRun(
+  config: VibeValidateConfig,
+  options: ValidateWorkflowOptions,
+  timer: ReturnType<typeof createPerfTimer>
+): Promise<{ answer: Answer; ending: Ending }> {
+  const hit: Ending = { outcome: { kind: 'hit' } };
+  let answer = await askNow(config, options, timer);
+  if (answer.decision.kind === 'hit') return { answer, ending: hit };
+
+  const lock = await acquireForRun(options.configDir, answer.tree.hash, config.locking, options.lock);
+  timer.markWithThreshold('validation lock', 5000);
+  if (lock.kind === 'lock-held') return { answer, ending: { outcome: lock } };
+  try {
+    // The run it waited for may have answered this one
+    if (lock.waited) answer = await askNow(config, options, timer);
+    return { answer, ending: answer.decision.kind === 'hit' ? hit : await runUncovered(config, options, answer, lock, timer) };
+  } finally {
+    await lock.release();
+  }
+}
+
+/** Answer the suite, and report. */
 async function answerSuite(
   config: VibeValidateConfig,
   options: ValidateWorkflowOptions,
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<ValidateWorkflowResult> {
-  const { command, suite, configDir, yaml = false } = options;
+  const { command, yaml = false } = options;
   // A step of a forced run may be a vv command itself
   const force = (options.force ?? false) || process.env.VV_FORCE_EXECUTION === '1';
-  const hash = options.treeHashResult ?? await hashWorkingTree();
-  timer.markWithThreshold('getGitTreeHash', 2000);
-
-  const answer = askLedger(config, configDir, suite, hash, { ignoreRecorded: force });
-  timer.mark('ledger read');
+  const { answer, ending } = await answerOrRun(config, { ...options, force }, timer);
 
   const write = yaml ? console.error : console.log;
-  let ending: Ending;
-  if (answer.decision.kind === 'hit') {
-    ending = { outcome: { kind: 'hit' } };
-    displayCoverage(answer.request, answer.decision, { write });
-  } else {
-    ending = await runUncovered(config, { ...options, force }, hash, answer, timer);
-  }
+  if (answer.decision.kind === 'hit') displayCoverage(answer.request, answer.decision, { write });
   const { outcome, runId, notRecorded, dependencyCheckSkipped } = ending;
 
   const result = buildResultDocument({ command, request: answer.request, decision: answer.decision, outcome, runId, notRecorded });
@@ -311,8 +340,12 @@ async function answerSuite(
   });
   write((passed ? chalk.green : chalk.red)(`\n${verdictLineOf(result, reasons)}`));
 
+  if (outcome.kind === 'lock-held' && !yaml) await writeDocumentToStderr(result);
   if (outcome.kind === 'executed') {
-    if (!yaml && !passed) await reportFailure(result, config);
+    if (!yaml && !passed) {
+      displayFailureInfo(result, config);
+      await writeDocumentToStderr(result);
+    }
     const flaky = yaml ? undefined : detectFlakiness(answer.request, answer.decision, result, notRecorded);
     if (flaky !== undefined) console.warn(chalk.yellow(`\n${flaky}`));
     maintainHistory();
