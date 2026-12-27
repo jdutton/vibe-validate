@@ -21,6 +21,7 @@ import { stringify as stringifyYaml } from 'yaml';
 
 import { getCommandName } from '../utils/command-name.js';
 import { findConfigPath } from '../utils/config-loader.js';
+import { inRepository } from '../utils/project-dir.js';
 import { cleanRunCacheEntries } from '../utils/tree-hash-output.js';
 
 // Type for flattened validation run with tree hash
@@ -148,7 +149,7 @@ export function historyCommand(program: Command): void {
     .option('--all', 'Show all validation runs AND run cache entries')
     .option('--yaml', 'Output in YAML format (default: pretty print)')
     .action(async (treeHash, options) => {
-      await showHistory(treeHash, options);
+      await inRepository(() => showHistory(treeHash, options));
     });
 
   // history prune

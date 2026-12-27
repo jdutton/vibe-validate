@@ -68,6 +68,7 @@ export type {
   ValidationConfig,
   StepsOutcome,
 } from './runner.js';
+export { shouldSkipByRunScope } from './step-guards.js';
 export type { RunPlan, RunnerTimers } from './step-guards.js';
 
 // Export core runner functions
@@ -78,7 +79,6 @@ export {
   setupSignalHandlers,
   findPreviousStepResult,
   shouldUseCachedResult,
-  shouldSkipByRunScope,
 } from './runner.js';
 
 // Export process utilities

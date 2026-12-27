@@ -26,10 +26,10 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 **What it does:**
 
 1. Calculates git tree hash of working directory
-2. Checks if hash matches cached state
-3. If match: exits immediately (sub-second)
-4. If no match: runs validation pipeline (~60-90s)
-5. Caches result for next run
+2. Asks the ledger which steps of the suite already passed on it
+3. If all did: exits immediately (sub-second)
+4. Otherwise: runs the steps that are not covered
+5. Records what ran for the next run
 
 **Exit codes:**
 
@@ -39,7 +39,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 
 **Creates/modifies:**
 
-- Git notes under refs/notes/vibe-validate/validate
+- The ledger, under refs/vibe-validate/ledger
 
 **Options:**
 
@@ -48,7 +48,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `-y, --yaml` - Output validation result as YAML to stdout
 - `-c, --check` - Check if validation has already passed (do not run)
 - `-d, --debug` - Create output files for all steps (for debugging)
-- `--retry-failed` - Retry only failed steps from previous validation
+- `--retry-failed` - Run only the steps without a recorded pass, and say when there is nothing to retry
 - `--no-lock` - Allow concurrent validation runs (disables single-instance mode)
 - `--no-wait` - Exit immediately if validation is already running (for background hooks)
 - `--wait-timeout <seconds>` - Maximum time to wait for running validation (default: 300)
@@ -113,7 +113,7 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 
 **What it does:**
 
-1. Checks for partially staged files (fails if detected)
+1. Checks for partially staged files in the repository being committed (fails if there are any, or if git cannot tell)
 2. Fetches only the refs the enabled sync guards need (skipped when both are off)
 3. Checks if the branch is behind its remote tracking branch (warns by default)
 4. Checks if the branch is behind the base branch, e.g. origin/main (warns by default)
@@ -123,7 +123,7 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 **Exit codes:**
 
 - `0` - Validation passed (and no sync guard set to `block` was violated)
-- `1` - Validation failed, secrets detected, files partially staged, a `block` sync guard was violated, or `--suite` was given after `--`
+- `1` - Validation failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, or `--suite` was given after `--`
 
 **When to use:** Run before every commit to ensure code is validated and in sync
 
@@ -166,25 +166,26 @@ vibe-validate pre-commit --skip-sync  # Skip the base-branch sync check and its 
 
 ### `state`
 
-Show current validation state from git notes (or run cache if no config)
+Show the recorded validation state of the current tree (or run cache if no config)
 
 **What it does:**
 
 Shows validation pass/fail status
 Shows git tree hash (cache key)
-Shows timestamp of last validation
-Shows error summary (if failed)
+Shows when the newest recorded run finished
+Shows the recorded errors of a failed step
 
 **Exit codes:**
 
-- `0` - State file found and read successfully
-- `1` - State file not found or invalid
+- `0` - It reported, whatever the verdict, also when nothing is recorded
+- `1` - It could not report: a configuration, usage or git error
 
 **When to use:** Debug why validation is cached/not cached, or see errors without re-running
 
 **Options:**
 
-- `-v, --verbose` - Show full error output without truncation
+- `-v, --verbose` - Add a readable summary after the YAML
+- `-y, --yaml` - Print YAML, which this command always does
 - `--runs` - Show only run cache (not validation history)
 - `--all` - Show both validation history and run cache
 - `--suite <name>` - Suite to use, from validation.suites in the config
@@ -193,7 +194,7 @@ Shows error summary (if failed)
 
 ```bash
 vibe-validate state           # Show current state
-vibe-validate state --verbose # Show full error output
+vibe-validate state --verbose # Add a readable summary
 ```
 
 ---
@@ -533,7 +534,7 @@ Create a new extractor plugin from template
 | File | Purpose |
 |------|---------|
 | `vibe-validate.config.yaml` | Configuration (required) |
-| `refs/notes/vibe-validate/validate` | Validation state (git notes, auto-created) |
+| `refs/vibe-validate/ledger` | What each validation run recorded (local, auto-created) |
 | `.github/workflows/validate.yml` | CI workflow (optional, generated) |
 | `.husky/pre-commit` | Pre-commit hook (optional, setup via init) |
 

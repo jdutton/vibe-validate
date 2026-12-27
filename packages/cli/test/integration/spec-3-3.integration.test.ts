@@ -14,301 +14,49 @@
  * `it.fails` into a plain `it` in the same commit. A task that makes a pair change earlier
  * flips it instead. Items #4, #8 and #10 belong to Task 10 and are not here.
  *
- * Steps are a marker script outside the repository that appends the step name to a log,
- * so "what executed" is read from side effects rather than from display text.
+ * Steps are the marker script of helpers/marker-fixture.ts, so "what executed" is read from
+ * side effects rather than from display text.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { executeGitCommand } from '@vibe-validate/git';
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import yaml from 'yaml';
 
-import { cliBinPath, getCliPath } from '../helpers/cli-execution-helpers.js';
-import { executeCommandWithSeparateStreams } from '../helpers/test-command-runner.js';
-
-const LEDGER_REF = 'refs/vibe-validate/ledger';
-const CONFIG_FILE = 'vibe-validate.config.yaml';
-const RUN_TIMEOUT_MS = 60_000;
-const SCENARIO_TIMEOUT_MS = 90_000;
-const DEPS_MARKER = 'vv-deps';
+import { cliBinPath } from '../helpers/cli-execution-helpers.js';
+import {
+  addEmbeddedRepo,
+  CONFIG_FILE,
+  createFixture,
+  createPreCommitFixture,
+  expectVerdict,
+  gitIn,
+  initRepo,
+  makeTempDir,
+  markerSteps,
+  onePhase,
+  phase,
+  preCommitSettings,
+  readLedgerRecords,
+  removeFixtures,
+  SCENARIO_TIMEOUT_MS,
+  spawnVv,
+  step,
+  stepNamesOf,
+  takeMarkerLines,
+  TWO_TIER_SUITES,
+  writeFiles,
+  twoTierSteps,
+  type Fixture,
+  type VvRun,
+} from '../helpers/marker-fixture.js';
 
 const TREE_CHANGED = 'not recorded: the tree changed during the run';
 const SUBMODULE_UNKNOWN = 'not recorded: submodule state unknown';
 const RAN_UNLOCKED = 'passes not recorded: ran without the lock';
 const WRITE_FAILED = 'not recorded: write-failed';
 const RECORDED_FAILURE = 'recorded failure in run';
-
-/**
- * Marker script. Modes: pass, fail, toggle (fails while <name>.fail exists), slow (sleeps 5 s
- * while <name>.slow exists), sleep <ms>, kill (SIGKILLs itself while <name>.kill exists),
- * touch (rewrites the tracked README.md), hold (first invocation only: waits for `release`).
- */
-const MARKER_SCRIPT = String.raw`const fs = require('node:fs');
-const path = require('node:path');
-const [name, mode = 'pass', arg] = process.argv.slice(2);
-const has = (suffix) => fs.existsSync(path.join(__dirname, name + '.' + suffix));
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const fail = () => { console.error('Error: ' + name + ' failed (spec 3.3 fixture)'); process.exit(1); };
-fs.appendFileSync(path.join(__dirname, 'runs.log'), name + '\n');
-if (mode === 'fail') fail();
-if (mode === 'toggle' && has('fail')) fail();
-if (mode === 'slow' && has('slow')) sleep(5000);
-if (mode === 'sleep') sleep(Number(arg));
-if (mode === 'kill' && has('kill')) process.kill(process.pid, 'SIGKILL');
-if (mode === 'touch') fs.writeFileSync('README.md', 'changed ' + Date.now() + '\n');
-if (mode === 'hold') {
-  const held = path.join(__dirname, 'held');
-  if (!fs.existsSync(held)) {
-    fs.writeFileSync(held, '');
-    const end = Date.now() + 30000;
-    while (Date.now() < end && !fs.existsSync(path.join(__dirname, 'release'))) sleep(100);
-  }
-}
-`;
-
-/** Environment keys removed from every spawned vv so the host (CI, a git hook, npm) cannot steer it. */
-const SCRUBBED_ENV = [
-  'CI',
-  'npm_config_suite',
-  'NODE_OPTIONS',
-  'GIT_DIR',
-  'GIT_INDEX_FILE',
-  'GIT_WORK_TREE',
-  'GIT_PREFIX',
-  'GIT_COMMON_DIR',
-  'GIT_OBJECT_DIRECTORY',
-];
-
-type Cmd = (name: string, mode?: string, arg?: string) => string;
-type ConfigBuilder = (cmd: Cmd) => Record<string, unknown>;
-
-interface VvRun {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  output: string;
-  /** Step names the marker logged during this invocation, in order (dependency check excluded). */
-  steps: string[];
-  /** Whether the dependency lock check command ran during this invocation. */
-  deps: boolean;
-}
-
-interface VvOptions {
-  cwd?: string;
-  env?: Record<string, string | undefined>;
-  /** A preload script that fakes the runtime the vv process reports (via NODE_OPTIONS --require). */
-  preload?: string;
-}
-
-interface Fixture {
-  dir: string;
-  markDir: string;
-  cmd: Cmd;
-  vv(args: string[], options?: VvOptions): Promise<VvRun>;
-  flag(name: string, on: boolean): void;
-  git(...args: string[]): string;
-}
-
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(normalizedTmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function gitIn(dir: string, ...args: string[]): string {
-  return executeGitCommand(['-C', dir, ...args], { suppressStderr: true, scrubGitEnv: true }).stdout;
-}
-
-function writeFiles(dir: string, files: Record<string, string>): void {
-  for (const [relPath, content] of Object.entries(files)) {
-    const target = join(dir, relPath);
-    mkdirSyncReal(dirname(target), { recursive: true });
-    writeFileSync(target, content);
-  }
-}
-
-function initRepo(dir: string, files: Record<string, string>): void {
-  gitIn(dir, 'init', '-q', '-b', 'main');
-  gitIn(dir, 'config', 'user.email', 'spec@example.com');
-  gitIn(dir, 'config', 'user.name', 'Spec');
-  writeFiles(dir, files);
-  gitIn(dir, 'add', '-A');
-  gitIn(dir, 'commit', '-q', '-m', 'init');
-}
-
-function vvEnv(options: VvOptions): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {};
-  for (const key of Object.keys(process.env)) {
-    if (key.startsWith('VV_')) env[key] = undefined;
-  }
-  for (const key of SCRUBBED_ENV) env[key] = undefined;
-  if (options.preload) env.NODE_OPTIONS = `--require ${JSON.stringify(options.preload)}`;
-  return { ...env, ...options.env };
-}
-
-function takeMarkerLines(markDir: string): string[] {
-  const logPath = join(markDir, 'runs.log');
-  if (!existsSync(logPath)) return [];
-  const lines = readFileSync(logPath, 'utf-8').split('\n').filter(Boolean);
-  rmSync(logPath, { force: true });
-  return lines;
-}
-
-async function spawnVv(fixtureDir: string, args: string[], options: VvOptions = {}) {
-  return executeCommandWithSeparateStreams(getCliPath('vibe-validate'), args, {
-    cwd: options.cwd ? join(fixtureDir, options.cwd) : fixtureDir,
-    env: vvEnv(options),
-    timeout: RUN_TIMEOUT_MS,
-  });
-}
-
-/**
- * Create a fixture: a marker directory, and (unless `git: false`) a git repository whose
- * committed config is built by `build`. `extraFiles` are committed beside it.
- */
-function createFixture(
-  build: ConfigBuilder | null,
-  opts: { files?: Record<string, string>; git?: boolean; configPath?: string } = {},
-): Fixture {
-  const dir = makeTempDir('vv-spec33-');
-  const markDir = makeTempDir('vv-spec33-mark-');
-  writeFileSync(join(markDir, 'mark.cjs'), MARKER_SCRIPT);
-  const markScript = JSON.stringify(join(markDir, 'mark.cjs'));
-  const cmd: Cmd = (name, mode = 'pass', arg) => ['node', markScript, name, mode, arg].filter(Boolean).join(' ');
-  const files = { ...opts.files };
-  if (build) files[opts.configPath ?? CONFIG_FILE] = yaml.stringify(build(cmd));
-  if (opts.git === false) {
-    writeFiles(dir, files);
-  } else {
-    initRepo(dir, files);
-  }
-  return {
-    dir,
-    markDir,
-    cmd,
-    git: (...args) => gitIn(dir, ...args),
-    flag(name, on) {
-      const flagPath = join(markDir, name);
-      if (on) writeFileSync(flagPath, '');
-      else rmSync(flagPath, { force: true });
-    },
-    async vv(args, options = {}) {
-      const result = await spawnVv(dir, args, options);
-      const lines = takeMarkerLines(markDir);
-      return {
-        exitCode: result.exitCode,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        output: result.stdout + result.stderr,
-        steps: lines.filter((line) => line !== DEPS_MARKER),
-        deps: lines.includes(DEPS_MARKER),
-      };
-    },
-  };
-}
-
-function step(name: string, command: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return { name, command, ...extra };
-}
-
-function phase(name: string, steps: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
-  return { name, ...extra, steps };
-}
-
-/** A single-phase config, valid on main. */
-function onePhase(steps: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
-  return { validation: { phases: [phase('Checks', steps)] }, ...extra };
-}
-
-/** Pre-commit settings that keep the hook offline and make the dependency lock check observable. */
-function preCommitSettings(cmd: Cmd, suite?: string): Record<string, unknown> {
-  return {
-    hooks: {
-      preCommit: {
-        ...(suite ? { suite } : {}),
-        baseBranchSync: 'off',
-        trackingBranchSync: 'off',
-        secretScanning: { enabled: false },
-      },
-    },
-    // vv runs this command without a shell, so the script path is passed unquoted.
-    ci: { dependencyLockCheck: { packageManager: 'npm', command: cmd(DEPS_MARKER).replaceAll('"', '') } },
-  };
-}
-
-/** A fixture for `vv pre-commit`: the dependency lock check needs a lock file to reach its command. */
-function createPreCommitFixture(build: ConfigBuilder, files: Record<string, string> = {}): Fixture {
-  return createFixture(build, { files: { 'package-lock.json': '{}\n', ...files } });
-}
-
-/** Two tiers: steps tagged `commit`, the rest untagged (default includes commit). */
-const TWO_TIER_SUITES = { commit: {}, default: { includes: ['commit'] } };
-
-interface StepSpec {
-  name: string;
-  mode?: string;
-  arg?: string;
-  fields?: Record<string, unknown>;
-}
-
-/** A single-phase config of marker steps; `extra` adds top-level keys, `preCommit` adds the hook settings. */
-function markerSteps(specs: StepSpec[], opts: { extra?: Record<string, unknown>; preCommit?: boolean } = {}): ConfigBuilder {
-  return (cmd) => ({
-    ...onePhase(
-      specs.map((spec) => step(spec.name, cmd(spec.name, spec.mode, spec.arg), spec.fields)),
-      opts.extra,
-    ),
-    ...(opts.preCommit ? preCommitSettings(cmd) : {}),
-  });
-}
-
-const VERDICT_LINE = /(PASSED|FAILED) suite=(\S+) tree=\S+ node=\S+ \((\d+) executed, (\d+) cached\)/g;
-
-function findVerdict(output: string, verdict: string, suite: string): RegExpMatchArray | undefined {
-  return [...output.matchAll(VERDICT_LINE)].find((match) => match[1] === verdict && match[2] === suite);
-}
-
-function expectVerdict(
-  run: VvRun,
-  verdict: 'PASSED' | 'FAILED',
-  suite: string,
-  counts?: { executed: number; cached: number },
-): void {
-  const match = findVerdict(run.output, verdict, suite);
-  expect(match, `expected a "${verdict} suite=${suite}" verdict line in:\n${run.output}`).toBeDefined();
-  if (counts && match) {
-    expect({ executed: Number(match[3]), cached: Number(match[4]) }).toEqual(counts);
-  }
-}
-
-function expectNoVerdictLine(run: VvRun): void {
-  expect(run.output).not.toMatch(/(PASSED|FAILED) suite=/);
-}
-
-/** Every record in every ledger note, newest line last. Empty when the ledger ref does not exist. */
-function readLedgerRecords(dir: string): Array<Record<string, any>> {
-  const listing = executeGitCommand(['-C', dir, 'ls-tree', '-r', '--name-only', LEDGER_REF], {
-    ignoreErrors: true,
-    suppressStderr: true,
-    scrubGitEnv: true,
-  });
-  if (!listing.success) return [];
-  const records: Array<Record<string, any>> = [];
-  for (const notePath of listing.stdout.split('\n').filter(Boolean)) {
-    const note = gitIn(dir, 'cat-file', '-p', `${LEDGER_REF}:${notePath}`);
-    for (const line of note.split('\n').filter(Boolean)) records.push(JSON.parse(line));
-  }
-  return records;
-}
-
-function stepNamesOf(record: Record<string, any> | undefined): string[] {
-  return ((record?.steps as Array<{ name: string }> | undefined) ?? []).map((entry) => entry.name);
-}
 
 async function waitForMarker(markDir: string, name: string): Promise<void> {
   const logPath = join(markDir, 'runs.log');
@@ -335,12 +83,6 @@ function writeRuntimePreload(fx: Fixture, fileName: string, body: string): strin
   const preloadPath = join(fx.markDir, fileName);
   writeFileSync(preloadPath, body);
   return preloadPath;
-}
-
-function addEmbeddedRepo(fx: Fixture, relPath: string): void {
-  const embedded = join(fx.dir, relPath);
-  mkdirSyncReal(embedded, { recursive: true });
-  initRepo(embedded, { 'inner.txt': 'inner\n' });
 }
 
 /** Outer repo A with submodule b, which has its own submodule c (b/c), all initialized. */
@@ -399,9 +141,7 @@ function createMainValidCiFixture(): Fixture {
   return fx;
 }
 
-afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
-});
+afterAll(removeFixtures);
 
 // Scenarios are independent (own repository, own marker directory, own lock), so they run concurrently.
 describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCENARIO_TIMEOUT_MS }, () => {
@@ -414,20 +154,13 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     expect(existsSync(join(fx.markDir, 'mark.cjs'))).toBe(true);
   }, SCENARIO_TIMEOUT_MS);
 
-  // 3.3 #1 keyed on (tree, suite). Flips: 14a-1 (execution, record and CI=1), T16 (--check).
+  // 3.3 #1 keyed on (tree, suite).
   describe('3.3 #1 keyed on (tree, suite)', () => {
     let spec: { commitRun: VvRun; check: VvRun; defaultRun: VvRun; records: Array<Record<string, any>> };
     let ciSpec: VvRun;
-    let analog: { ciRun: VvRun; check: VvRun; localRun: VvRun };
 
     beforeAll(async () => {
-      const fx = createFixture((cmd) => ({
-        validation: {
-          suites: TWO_TIER_SUITES,
-          phases: [phase('Checks', [step('c1', cmd('c1'), { suites: ['commit'] }), step('d1', cmd('d1'))])],
-        },
-        hooks: { preCommit: { suite: 'commit' } },
-      }));
+      const fx = createFixture(twoTierSteps);
       const commitRun = await fx.vv(['validate', '--suite', 'commit']);
       const check = await fx.vv(['validate', '--check']);
       const defaultRun = await fx.vv(['validate']);
@@ -442,29 +175,9 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         hooks: { preCommit: { suite: 'default' } },
       }));
       ciSpec = await recipe.vv(['validate'], { env: { CI: '1' } });
-
-      // main's analog: runScope splits what runs by CI, but the pass is keyed on the tree alone.
-      const runScope = createFixture((cmd) =>
-        onePhase([
-          step('c1', cmd('c1')),
-          step('l1', cmd('l1'), { runScope: 'local' }),
-          step('x1', cmd('x1'), { runScope: 'ci' }),
-        ]),
-      );
-      const ciRun = await runScope.vv(['validate'], { env: { CI: '1' } });
-      const analogCheck = await runScope.vv(['validate', '--check']);
-      const localRun = await runScope.vv(['validate']);
-      analog = { ciRun, check: analogCheck, localRun };
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control (14a-1): a pass of a subset answers the full set on the same tree', () => {
-      expect(analog.ciRun.steps).not.toContain('l1');
-      expect(analog.localRun.exitCode).toBe(0);
-      expect(analog.localRun.steps).toEqual([]);
-      expectNoVerdictLine(analog.localRun);
-    });
-
-    it.fails('spec (14a-1): after a commit pass, vv validate executes the non-commit steps; the commit record has none', () => {
+    it('spec: after a commit pass, vv validate executes the non-commit steps; the commit record has none', () => {
       expect(spec.commitRun.exitCode).toBe(0);
       expect(spec.commitRun.steps).toEqual(['c1']);
       expect(spec.defaultRun.exitCode).toBe(0);
@@ -475,29 +188,20 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(stepNamesOf(commitRecord)).not.toContain('d1');
     });
 
-    it('control (T16): --check after a subset pass never exits 3 (0 from legacy notes; 2 once 14a-1 stops writing them)', () => {
-      expect([0, 2]).toContain(analog.check.exitCode);
-    });
-
-    it.fails('spec (T16): --check after a commit pass exits 2: the default suite has no answer', () => {
+    it('spec: --check after a commit pass exits 2: the default suite has no answer', () => {
       expect(spec.check.exitCode).toBe(2);
     });
 
-    it('control (14a-1): CI=1 selects the runScope: ci step', () => {
-      expect(analog.ciRun.exitCode).toBe(0);
-      expect(analog.ciRun.steps).toContain('x1');
-    });
-
-    it.fails('spec (14a-1): CI=1 selects nothing extra', () => {
+    it('spec: CI=1 selects nothing extra', () => {
       expect(ciSpec.exitCode).toBe(0);
       expect([...ciSpec.steps].sort((a, b) => a.localeCompare(b))).toEqual(['lint', 'unit']);
       expectVerdict(ciSpec, 'PASSED', 'default');
     });
   });
 
-  // 3.3 #2 exit equals the event table. Flips per row: 14a-1, 14a-2, 14a-3, 14b, T15, T16.
+  // 3.3 #2 exit equals the event table. Flips: 14b (lock rows).
   describe('3.3 #2 exit equals the event table', () => {
-    describe('executed and cached rows (14a-1)', () => {
+    describe('executed and cached rows', () => {
       let miss: VvRun;
       let hit: VvRun;
 
@@ -507,55 +211,38 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         hit = await fx.vv(['validate']);
       }, SCENARIO_TIMEOUT_MS);
 
-      it('control: an executed pass exits 0 with no verdict line', () => {
-        expect(miss.exitCode).toBe(0);
-        expect(miss.steps).toEqual(['p']);
-        expectNoVerdictLine(miss);
-      });
-
-      it.fails('spec: an executed pass prints PASSED suite=default (1 executed, 0 cached)', () => {
+      it('spec: an executed pass prints PASSED suite=default (1 executed, 0 cached)', () => {
         expect(miss.exitCode).toBe(0);
         expectVerdict(miss, 'PASSED', 'default', { executed: 1, cached: 0 });
       });
 
-      it('control: a cached pass exits 0, executes nothing, prints no verdict line', () => {
-        expect(hit.exitCode).toBe(0);
-        expect(hit.steps).toEqual([]);
-        expectNoVerdictLine(hit);
-      });
-
-      it.fails('spec: a cached pass prints PASSED suite=default (0 executed, 1 cached)', () => {
+      it('spec: a cached pass prints PASSED suite=default (0 executed, 1 cached)', () => {
         expect(hit.exitCode).toBe(0);
         expect(hit.steps).toEqual([]);
         expectVerdict(hit, 'PASSED', 'default', { executed: 0, cached: 1 });
       });
     });
 
-    describe('mixed row: --retry-failed (14a-3)', () => {
+    describe('mixed row: --retry-failed', () => {
       let retry: VvRun;
 
       beforeAll(async () => {
-        const fx = createFixture(markerSteps([{ name: 'f', mode: 'toggle' }, { name: 'p' }]));
+        // p first: fail-fast leaves a step after the failure with no pass to answer from
+        const fx = createFixture(markerSteps([{ name: 'p' }, { name: 'f', mode: 'toggle' }]));
         fx.flag('f.fail', true);
         await fx.vv(['validate']);
         fx.flag('f.fail', false);
         retry = await fx.vv(['validate', '--retry-failed']);
       }, SCENARIO_TIMEOUT_MS);
 
-      it('control: --retry-failed re-executes the passing step too', () => {
-        expect(retry.exitCode).toBe(0);
-        expect(retry.steps).toContain('p');
-        expectNoVerdictLine(retry);
-      });
-
-      it.fails('spec: --retry-failed executes only the failed step and caches the rest (1 executed, 1 cached)', () => {
+      it('spec: --retry-failed executes only the failed step and caches the rest (1 executed, 1 cached)', () => {
         expect(retry.exitCode).toBe(0);
         expect(retry.steps).toEqual(['f']);
         expectVerdict(retry, 'PASSED', 'default', { executed: 1, cached: 1 });
       });
     });
 
-    describe('--check codes (T16)', () => {
+    describe('--check codes', () => {
       let neverRan: VvRun;
       let hit: VvRun;
       let red: VvRun;
@@ -573,27 +260,17 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         outside = await noRepo.vv(['validate', '--check']);
       }, SCENARIO_TIMEOUT_MS);
 
-      // --check keeps main's 2 for "no answer", so this and the last row are pins, not flips.
+      // --check keeps main's 2 for "no answer", so this and the last row are pins.
       it('pin: an uncovered tree exits 2', () => {
         expect(neverRan.exitCode).toBe(2);
       });
 
-      it('control: a hit carries no checkExitCode (exit 0 from legacy notes; 2 once 14a-1 stops writing them)', () => {
-        expect([0, 2]).toContain(hit.exitCode);
-        expect(hit.stdout).not.toContain('checkExitCode');
-      });
-
-      it.fails('spec: a hit exits 0 and --yaml carries checkExitCode: 0', () => {
+      it('spec: a hit exits 0 and --yaml carries checkExitCode: 0', () => {
         expect(hit.exitCode).toBe(0);
         expect(hit.stdout).toContain('checkExitCode: 0');
       });
 
-      it('control: a recorded failure is replayed without "recorded failure in run" (1; 2 once 14a-1 stops legacy notes)', () => {
-        expect([1, 2]).toContain(red.exitCode);
-        expect(red.output).not.toContain(RECORDED_FAILURE);
-      });
-
-      it.fails('spec: a recorded failure exits 1 and says "recorded failure in run X, nothing executed"', () => {
+      it('spec: a recorded failure exits 1 and says "recorded failure in run X, nothing executed"', () => {
         expect(red.exitCode).toBe(1);
         expect(red.output).toContain(RECORDED_FAILURE);
       });
@@ -646,7 +323,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       it.todo('lock lost mid-run: steps run to completion, their passes are withheld, and the exit follows the executed steps (14b: needs a compromise seam)');
     });
 
-    describe('tree changed rows (validate: 14a-2, pre-commit: T15)', () => {
+    describe('tree changed rows', () => {
       let afterPass: VvRun;
       let preCommit: VvRun;
       let withFailure: VvRun;
@@ -663,38 +340,23 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         withFailure = await failing.vv(['validate']);
       }, SCENARIO_TIMEOUT_MS);
 
-      it('control (14a-2): tree changed after a pass: validate exits 0 without the spec notice', () => {
-        expect(afterPass.exitCode).toBe(0);
-        expect(afterPass.output).not.toContain(TREE_CHANGED);
-      });
-
-      it.fails('spec (14a-2): tree changed after a pass: validate exits 0 with "not recorded: the tree changed during the run"', () => {
+      it('spec: tree changed after a pass: validate exits 0 with "not recorded: the tree changed during the run"', () => {
         expect(afterPass.exitCode).toBe(0);
         expect(afterPass.output).toContain(TREE_CHANGED);
       });
 
-      it('control (T15): tree changed after a pass: pre-commit exits 0 without the spec notice', () => {
-        expect(preCommit.exitCode).toBe(0);
-        expect(preCommit.output).not.toContain(TREE_CHANGED);
-      });
-
-      it.fails('spec (T15): tree changed after a pass: pre-commit exits 0 with "not recorded: the tree changed during the run"', () => {
+      it('spec: tree changed after a pass: pre-commit exits 0 with "not recorded: the tree changed during the run"', () => {
         expect(preCommit.exitCode).toBe(0);
         expect(preCommit.output).toContain(TREE_CHANGED);
       });
 
-      it('control (14a-2): tree changed with a failure exits 1 without the spec notice', () => {
-        expect(withFailure.exitCode).toBe(1);
-        expect(withFailure.output).not.toContain(TREE_CHANGED);
-      });
-
-      it.fails('spec (14a-2): tree changed with a failure exits 1 with "not recorded: the tree changed during the run"', () => {
+      it('spec: tree changed with a failure exits 1 with "not recorded: the tree changed during the run"', () => {
         expect(withFailure.exitCode).toBe(1);
         expect(withFailure.output).toContain(TREE_CHANGED);
       });
     });
 
-    describe('write failed row (14a-2)', () => {
+    describe('write failed row', () => {
       let run: VvRun;
 
       beforeAll(async () => {
@@ -703,18 +365,13 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         run = await fx.vv(['validate']);
       }, SCENARIO_TIMEOUT_MS);
 
-      it('control: a held ledger ref lock goes unnoticed (exit 0)', () => {
-        expect(run.exitCode).toBe(0);
-        expect(run.output).not.toContain('write-failed');
-      });
-
-      it.fails('spec: a held ledger ref lock gives the executed verdict with "not recorded: write-failed"', () => {
+      it('spec: a held ledger ref lock gives the executed verdict with "not recorded: write-failed"', () => {
         expect(run.exitCode).toBe(0);
         expect(run.output).toContain(WRITE_FAILED);
       });
     });
 
-    describe('config error row (14a-1)', () => {
+    describe('config error row', () => {
       let run: VvRun;
 
       beforeAll(async () => {
@@ -731,7 +388,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #3 a red is never replayed, timed-out and killed included. Flips: 14a-1.
+  // 3.3 #3 a red is never replayed, timed-out and killed included.
   describe('3.3 #3 a red is never replayed', () => {
     let failed: { first: VvRun; second: VvRun };
     let timedOut: { first: VvRun; second: VvRun };
@@ -743,33 +400,19 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       killed = await actRedThenFixed('kill', 'kill');
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control: a failure is replayed (exit 1, nothing executed)', () => {
-      expect(failed.second.exitCode).toBe(1);
-      expect(failed.second.steps).toEqual([]);
-    });
-
-    it.fails('spec: after a failure the same tree executes again', () => {
+    it('spec: after a failure the same tree executes again', () => {
       expect(failed.first.exitCode).toBe(1);
       expect(failed.second.exitCode).toBe(0);
       expect(failed.second.steps).toEqual(['s']);
     });
 
-    it('control: the second run of a timeout scenario executes nothing (main ignores the timeout or replays it)', () => {
-      expect(timedOut.second.steps).toEqual([]);
-    });
-
-    it.fails('spec: after a timeout the same tree executes again', () => {
+    it('spec: after a timeout the same tree executes again', () => {
       expect(timedOut.first.exitCode).toBe(1);
       expect(timedOut.second.exitCode).toBe(0);
       expect(timedOut.second.steps).toEqual(['s']);
     });
 
-    it('control: a killed step is replayed (exit 1, nothing executed)', () => {
-      expect(killed.second.exitCode).toBe(1);
-      expect(killed.second.steps).toEqual([]);
-    });
-
-    it.fails('spec: after a kill the same tree executes again', () => {
+    it('spec: after a kill the same tree executes again', () => {
       expect(killed.first.exitCode).toBe(1);
       expect(killed.second.exitCode).toBe(0);
       expect(killed.second.steps).toEqual(['s']);
@@ -867,8 +510,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
   });
 
   // 3.3 #7 executed vs cached per step in text and YAML, NOT RUN included; vv state per suite.
-  // Flips: the per-step half lands with the 14a-1 workflow (whichever of 14a-1/T16 makes it pass);
-  // the per-suite `vv state` half is T16.
+  // Flips: T16 (the per-suite `vv state` half).
   describe('3.3 #7 provenance per step; vv state per suite', () => {
     let missYaml: VvRun;
     let hitText: VvRun;
@@ -887,27 +529,12 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         validation: { phases: [phase('First', [step('bad', cmd('bad', 'fail'))]), phase('Second', [step('later', cmd('later'))])] },
       }));
       notRunYaml = await twoPhase.vv(['validate', '--yaml']);
-      const suites = createFixture((cmd) => ({
-        validation: {
-          suites: TWO_TIER_SUITES,
-          phases: [phase('Checks', [step('c1', cmd('c1'), { suites: ['commit'] }), step('d1', cmd('d1'))])],
-        },
-        hooks: { preCommit: { suite: 'commit' } },
-      }));
+      const suites = createFixture(twoTierSteps);
       await suites.vv(['validate', '--suite', 'commit']);
       state = await suites.vv(['state']);
     }, SCENARIO_TIMEOUT_MS);
 
-    // The runner (Task 10) already tells executed and not-run steps apart; the cached half waits for 14a-1
-    it('control (14a-1): executed and not-run steps carry a provenance, but a hit shows no CACHED line', () => {
-      expect(missYaml.stdout).toContain('provenance: executed');
-      expect(notRunYaml.stdout).toContain('provenance: not-run');
-      expect(notRunYaml.output).toContain('NOT RUN (earlier phase failed)');
-      expect(hitText.output).not.toContain('CACHED (run ');
-      expect(hitYaml.stdout).not.toContain('provenance: cached');
-    });
-
-    it.fails('spec (14a-1): executed, cached and not-run steps are told apart in text and YAML', () => {
+    it('spec: executed, cached and not-run steps are told apart in text and YAML', () => {
       expect(missYaml.stdout).toContain('provenance: executed');
       expectVerdict(hitText, 'PASSED', 'default');
       expect(hitText.output).toContain('CACHED (run ');
@@ -916,8 +543,6 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(notRunYaml.output).toContain('NOT RUN (earlier phase failed)');
     });
 
-    // `treeHash:` is in main's state output both with a legacy note and once 14a-1 stops writing
-    // them (`exists: false`); `passed: true` is not, so it is not pinned.
     it('control (T16): after a pass, vv state reports the tree with no per-suite coverage line', () => {
       expect(mainState.exitCode, mainState.output).toBe(0);
       expect(mainState.output).toMatch(/^treeHash: [0-9a-f]{40}$/m);
@@ -933,7 +558,6 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
   });
 
   // 3.3 #9 CLI half: a continueOnError failure passes as failed-advisory and the next run hits.
-  // Flips: 14a-1 (Task 10 owns the runner half).
   describe('3.3 #9 advisory failure passes and the next run hits', () => {
     let first: VvRun;
     let second: VvRun;
@@ -946,12 +570,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       second = await fx.vv(['validate']);
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control: no advisory verdict, and the second run executes nothing (main replays the red)', () => {
-      expect(first.output).not.toContain('advisory failure');
-      expect(second.steps).toEqual([]);
-    });
-
-    it.fails('spec: PASSED (1 advisory failure), then a hit (0 executed, 2 cached)', () => {
+    it('spec: PASSED (1 advisory failure), then a hit (0 executed, 2 cached)', () => {
       expect(first.exitCode).toBe(0);
       expectVerdict(first, 'PASSED', 'default');
       expect(first.output).toContain('(1 advisory failure)');
@@ -961,7 +580,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #11 a Node change and a bun version change report runtime-mismatch, never flaky. Flips: 14a-3.
+  // 3.3 #11 a Node change and a bun version change report runtime-mismatch, never flaky.
   describe('3.3 #11 runtime change is runtime-mismatch, never flaky', () => {
     let otherNode: VvRun;
     let withBun: VvRun;
@@ -977,12 +596,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       withBun = await fx.vv(['validate'], { preload: bunPreload });
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control: another runtime is not reported as runtime-mismatch', () => {
-      expect(otherNode.output).not.toContain('runtime-mismatch');
-      expect(withBun.output).not.toContain('runtime-mismatch');
-    });
-
-    it.fails('spec: a Node change and a bun change each miss with runtime-mismatch; a now-passing step is not flaky', () => {
+    it('spec: a Node change and a bun change each miss with runtime-mismatch; a now-passing step is not flaky', () => {
       expect(otherNode.exitCode).toBe(0);
       expect(otherNode.steps).toContain('f');
       expect(otherNode.output).toContain('runtime-mismatch');
@@ -993,7 +607,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #12 vv state after a red shows the extraction, failedStep and checkExitCode: 1. Flips: T16.
+  // 3.3 #12 vv state after a red shows the extraction, failedStep and checkExitCode: 1.
   describe('3.3 #12 vv state after a red', () => {
     let state: VvRun;
 
@@ -1003,12 +617,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       state = await fx.vv(['state']);
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control: vv state reports without checkExitCode', () => {
-      expect(state.exitCode).toBe(0);
-      expect(state.output).not.toContain('checkExitCode');
-    });
-
-    it.fails('spec: vv state shows the extraction, failedStep and checkExitCode: 1', () => {
+    it('spec: vv state shows the extraction, failedStep and checkExitCode: 1', () => {
       expect(state.exitCode).toBe(0);
       expect(state.output).toContain('failedStep: bad');
       expect(state.output).toContain('checkExitCode: 1');
@@ -1016,7 +625,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #13 CI migration: env { CI: "1" } on a step with the default cacheEnv. Flips: 14a-3.
+  // 3.3 #13 CI migration: env { CI: "1" } on a step with the default cacheEnv.
   describe('3.3 #13 CI migration', () => {
     let unset: { validate: VvRun; preCommit: VvRun };
     let ciSet: { validate: VvRun; preCommit: VvRun };
@@ -1026,12 +635,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       ciSet = await actValidateThenPreCommit({ CI: '1' });
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control: after CI=1 vv validate, pre-commit reports no runtime-mismatch', () => {
-      expect(ciSet.preCommit.exitCode).toBe(0);
-      expect(ciSet.preCommit.output).not.toContain('runtime-mismatch (cacheEnv');
-    });
-
-    it.fails('spec: validate with CI unset covers pre-commit; CI=1 vv validate makes pre-commit miss with runtime-mismatch (cacheEnv)', () => {
+    it('spec: validate with CI unset covers pre-commit; CI=1 vv validate makes pre-commit miss with runtime-mismatch (cacheEnv)', () => {
       expect(unset.validate.exitCode).toBe(0);
       expect(unset.preCommit.exitCode).toBe(0);
       expect(unset.preCommit.steps).toEqual([]);
@@ -1041,7 +645,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #14 fingerprint working directory across config directories on one tree. Flips: 14a-3.
+  // 3.3 #14 fingerprint working directory across config directories on one tree.
   describe('3.3 #14 fingerprint working directory', () => {
     let sameDir: { first: VvRun; second: VvRun };
     let otherDir: { first: VvRun; second: VvRun };
@@ -1059,12 +663,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       );
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control: a step in another effective directory is answered by the tree pass', () => {
-      expect(otherDir.first.steps).toEqual(['s']);
-      expect(otherDir.second.steps).toEqual([]);
-    });
-
-    it.fails('spec: the same effective directory hits; a different one misses', () => {
+    it('spec: the same effective directory hits; a different one misses', () => {
       expect(sameDir.first.steps).toEqual(['s']);
       expect(sameDir.second.exitCode).toBe(0);
       expect(sameDir.second.steps).toEqual([]);
@@ -1074,8 +673,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #15 submodule map. Flips: 14a-2 (CLI half), T18 (doctor half). T3 flipped the
-  // nested-edit control.
+  // 3.3 #15 submodule map. Flips: T18 (doctor half).
   describe('3.3 #15 submodule map', () => {
     const embeddedPath = 'embedded-repo-spec33';
     let embedded: { first: VvRun; second: VvRun; doctor: VvRun };
@@ -1095,26 +693,14 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       nested = { first, second: await outer.vv(['validate']) };
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control (14a-2): an unmapped gitlink passes with no submodule notice', () => {
-      expect(embedded.first.exitCode).toBe(0);
-      expect(embedded.first.output).not.toContain(SUBMODULE_UNKNOWN);
-    });
-
-    it.fails('spec (14a-2): an unmapped gitlink records no pass; the next request misses with submodule-state-unknown', () => {
+    it('spec: an unmapped gitlink records no pass; the next request misses with submodule-state-unknown', () => {
       expect(embedded.first.exitCode).toBe(0);
       expect(embedded.first.output).toContain(SUBMODULE_UNKNOWN);
       expect(embedded.second.steps).toEqual(['p']);
       expect(embedded.second.output).toContain('submodule-state-unknown');
     });
 
-    // T3 put nested submodules in the map, so the edit now misses and the step
-    // executes again; main hit here. The spec half still waits on 14a-2's verdict line.
-    it('control (T3): an edit inside a nested submodule after a pass executes the step again', () => {
-      expect(nested.first.steps).toEqual(['p']);
-      expect(nested.second.steps).toEqual(['p']);
-    });
-
-    it.fails('spec (14a-2): an edit inside a nested submodule after a pass misses', () => {
+    it('spec: an edit inside a nested submodule after a pass misses', () => {
       expect(nested.second.exitCode).toBe(0);
       expect(nested.second.steps).toEqual(['p']);
       expectVerdict(nested.second, 'PASSED', 'default');

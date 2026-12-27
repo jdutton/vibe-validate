@@ -1,0 +1,317 @@
+/**
+ * Real repositories driven through the spawned CLI. Each step is a marker script
+ * outside the repository that appends its name to a log, so "what executed" is
+ * read from side effects rather than from display text.
+ */
+
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { executeGitCommand } from '@vibe-validate/git';
+import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import { expect } from 'vitest';
+import yaml from 'yaml';
+
+import { getCliPath } from './cli-execution-helpers.js';
+import { executeCommandWithSeparateStreams } from './test-command-runner.js';
+
+const LEDGER_REF = 'refs/vibe-validate/ledger';
+export const CONFIG_FILE = 'vibe-validate.config.yaml';
+const RUN_TIMEOUT_MS = 60_000;
+export const SCENARIO_TIMEOUT_MS = 90_000;
+const DEPS_MARKER = 'vv-deps';
+
+
+/**
+ * Marker script. Modes: pass, fail, toggle (fails while <name>.fail exists), slow (sleeps 5 s
+ * while <name>.slow exists), sleep <ms>, kill (SIGKILLs itself while <name>.kill exists),
+ * touch (rewrites the tracked README.md), hold (first invocation only: waits for `release`).
+ */
+const MARKER_SCRIPT = String.raw`const fs = require('node:fs');
+const path = require('node:path');
+const [name, mode = 'pass', arg] = process.argv.slice(2);
+const has = (suffix) => fs.existsSync(path.join(__dirname, name + '.' + suffix));
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const fail = () => { console.error('Error: ' + name + ' failed (spec 3.3 fixture)'); process.exit(1); };
+fs.appendFileSync(path.join(__dirname, 'runs.log'), name + '\n');
+if (mode === 'fail') fail();
+if (mode === 'toggle' && has('fail')) fail();
+if (mode === 'slow' && has('slow')) sleep(5000);
+if (mode === 'sleep') sleep(Number(arg));
+if (mode === 'kill' && has('kill')) process.kill(process.pid, 'SIGKILL');
+if (mode === 'touch') fs.writeFileSync('README.md', 'changed ' + Date.now() + '\n');
+if (mode === 'hold') {
+  const held = path.join(__dirname, 'held');
+  if (!fs.existsSync(held)) {
+    fs.writeFileSync(held, '');
+    const end = Date.now() + 30000;
+    while (Date.now() < end && !fs.existsSync(path.join(__dirname, 'release'))) sleep(100);
+  }
+}
+`;
+
+/** Environment keys removed from every spawned vv so the host (CI, a git hook, npm) cannot steer it. */
+const SCRUBBED_ENV = [
+  'CI',
+  'npm_config_suite',
+  'NODE_OPTIONS',
+  'GIT_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_WORK_TREE',
+  'GIT_PREFIX',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+];
+
+type Cmd = (name: string, mode?: string, arg?: string) => string;
+export type ConfigBuilder = (cmd: Cmd) => Record<string, unknown>;
+
+export interface VvRun {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  output: string;
+  /** Step names the marker logged during this invocation, in order (dependency check excluded). */
+  steps: string[];
+  /** Whether the dependency lock check command ran during this invocation. */
+  deps: boolean;
+}
+
+export interface VvOptions {
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  /** A preload script that fakes the runtime the vv process reports (via NODE_OPTIONS --require). */
+  preload?: string;
+}
+
+export interface Fixture {
+  dir: string;
+  markDir: string;
+  cmd: Cmd;
+  vv(args: string[], options?: VvOptions): Promise<VvRun>;
+  flag(name: string, on: boolean): void;
+  git(...args: string[]): string;
+}
+
+const tempDirs: string[] = [];
+
+export function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(normalizedTmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+export function gitIn(dir: string, ...args: string[]): string {
+  return executeGitCommand(['-C', dir, ...args], { suppressStderr: true, scrubGitEnv: true }).stdout;
+}
+
+export function writeFiles(dir: string, files: Record<string, string>): void {
+  for (const [relPath, content] of Object.entries(files)) {
+    const target = join(dir, relPath);
+    mkdirSyncReal(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+}
+
+export function initRepo(dir: string, files: Record<string, string>): void {
+  gitIn(dir, 'init', '-q', '-b', 'main');
+  gitIn(dir, 'config', 'user.email', 'spec@example.com');
+  gitIn(dir, 'config', 'user.name', 'Spec');
+  writeFiles(dir, files);
+  gitIn(dir, 'add', '-A');
+  gitIn(dir, 'commit', '-q', '-m', 'init');
+}
+
+function vvEnv(options: VvOptions): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('VV_')) env[key] = undefined;
+  }
+  for (const key of SCRUBBED_ENV) env[key] = undefined;
+  if (options.preload) env.NODE_OPTIONS = `--require ${JSON.stringify(options.preload)}`;
+  return { ...env, ...options.env };
+}
+
+export function takeMarkerLines(markDir: string): string[] {
+  const logPath = join(markDir, 'runs.log');
+  if (!existsSync(logPath)) return [];
+  const lines = readFileSync(logPath, 'utf-8').split('\n').filter(Boolean);
+  rmSync(logPath, { force: true });
+  return lines;
+}
+
+export async function spawnVv(fixtureDir: string, args: string[], options: VvOptions = {}): ReturnType<typeof executeCommandWithSeparateStreams> {
+  return executeCommandWithSeparateStreams(getCliPath('vibe-validate'), args, {
+    cwd: options.cwd ? join(fixtureDir, options.cwd) : fixtureDir,
+    env: vvEnv(options),
+    timeout: RUN_TIMEOUT_MS,
+  });
+}
+
+/**
+ * Create a fixture: a marker directory, and (unless `git: false`) a git repository whose
+ * committed config is built by `build`. `extraFiles` are committed beside it.
+ */
+export function createFixture(
+  build: ConfigBuilder | null,
+  opts: { files?: Record<string, string>; git?: boolean; configPath?: string } = {},
+): Fixture {
+  const dir = makeTempDir('vv-spec33-');
+  const markDir = makeTempDir('vv-spec33-mark-');
+  writeFileSync(join(markDir, 'mark.cjs'), MARKER_SCRIPT);
+  const markScript = JSON.stringify(join(markDir, 'mark.cjs'));
+  const cmd: Cmd = (name, mode = 'pass', arg) => ['node', markScript, name, mode, arg].filter(Boolean).join(' ');
+  const files = { ...opts.files };
+  if (build) files[opts.configPath ?? CONFIG_FILE] = yaml.stringify(build(cmd));
+  if (opts.git === false) {
+    writeFiles(dir, files);
+  } else {
+    initRepo(dir, files);
+  }
+  return {
+    dir,
+    markDir,
+    cmd,
+    git: (...args) => gitIn(dir, ...args),
+    flag(name, on) {
+      const flagPath = join(markDir, name);
+      if (on) writeFileSync(flagPath, '');
+      else rmSync(flagPath, { force: true });
+    },
+    async vv(args, options = {}) {
+      const result = await spawnVv(dir, args, options);
+      const lines = takeMarkerLines(markDir);
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        output: result.stdout + result.stderr,
+        steps: lines.filter((line) => line !== DEPS_MARKER),
+        deps: lines.includes(DEPS_MARKER),
+      };
+    },
+  };
+}
+
+export function step(name: string, command: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { name, command, ...extra };
+}
+
+export function phase(name: string, steps: Record<string, unknown>[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { name, ...extra, steps };
+}
+
+/** A single-phase config, valid on main. */
+export function onePhase(steps: Record<string, unknown>[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { validation: { phases: [phase('Checks', steps)] }, ...extra };
+}
+
+/** Pre-commit settings that keep the hook offline and make the dependency lock check observable. */
+export function preCommitSettings(cmd: Cmd, suite?: string): Record<string, unknown> {
+  return {
+    hooks: {
+      preCommit: {
+        ...(suite ? { suite } : {}),
+        baseBranchSync: 'off',
+        trackingBranchSync: 'off',
+        secretScanning: { enabled: false },
+      },
+    },
+    // vv runs this command without a shell, so the script path is passed unquoted.
+    ci: { dependencyLockCheck: { packageManager: 'npm', command: cmd(DEPS_MARKER).replaceAll('"', '') } },
+  };
+}
+
+/** A fixture for `vv pre-commit`: the dependency lock check needs a lock file to reach its command. */
+export function createPreCommitFixture(build: ConfigBuilder, files: Record<string, string> = {}): Fixture {
+  return createFixture(build, { files: { 'package-lock.json': '{}\n', ...files } });
+}
+
+/** Two tiers: steps tagged `commit`, the rest untagged (default includes commit). */
+export const TWO_TIER_SUITES = { commit: {}, default: { includes: ['commit'] } };
+
+/** One step in each tier: `c1` in the commit suite, `d1` only in the default one. */
+export const twoTierSteps: ConfigBuilder = (cmd) => ({
+  validation: {
+    suites: TWO_TIER_SUITES,
+    phases: [phase('Checks', [step('c1', cmd('c1'), { suites: ['commit'] }), step('d1', cmd('d1'))])],
+  },
+  hooks: { preCommit: { suite: 'commit' } },
+});
+
+interface StepSpec {
+  name: string;
+  mode?: string;
+  arg?: string;
+  fields?: Record<string, unknown>;
+}
+
+/** A single-phase config of marker steps; `extra` adds top-level keys, `preCommit` adds the hook settings. */
+export function markerSteps(specs: StepSpec[], opts: { extra?: Record<string, unknown>; preCommit?: boolean } = {}): ConfigBuilder {
+  return (cmd) => ({
+    ...onePhase(
+      specs.map((spec) => step(spec.name, cmd(spec.name, spec.mode, spec.arg), spec.fields)),
+      opts.extra,
+    ),
+    ...(opts.preCommit ? preCommitSettings(cmd) : {}),
+  });
+}
+
+const VERDICT_LINE = /(PASSED|FAILED) suite=(\S+) tree=\S+ node=\S+ \((\d+) executed, (\d+) cached\)/g;
+
+function findVerdict(output: string, verdict: string, suite: string): RegExpMatchArray | undefined {
+  return [...output.matchAll(VERDICT_LINE)].find((match) => match[1] === verdict && match[2] === suite);
+}
+
+export function expectVerdict(
+  run: Pick<VvRun, 'output'>,
+  verdict: 'PASSED' | 'FAILED',
+  suite: string,
+  counts?: { executed: number; cached: number },
+): void {
+  const match = findVerdict(run.output, verdict, suite);
+  expect(match, `expected a "${verdict} suite=${suite}" verdict line in:\n${run.output}`).toBeDefined();
+  if (counts && match) {
+    expect({ executed: Number(match[3]), cached: Number(match[4]) }).toEqual(counts);
+  }
+}
+
+/** Every record in every ledger note, newest line last. Empty when the ledger ref does not exist. */
+export function readLedgerRecords(dir: string): Array<Record<string, any>> {
+  const listing = executeGitCommand(['-C', dir, 'ls-tree', '-r', '--name-only', LEDGER_REF], {
+    ignoreErrors: true,
+    suppressStderr: true,
+    scrubGitEnv: true,
+  });
+  if (!listing.success) return [];
+  const records: Array<Record<string, any>> = [];
+  for (const notePath of listing.stdout.split('\n').filter(Boolean)) {
+    const note = gitIn(dir, 'cat-file', '-p', `${LEDGER_REF}:${notePath}`);
+    for (const line of note.split('\n').filter(Boolean)) records.push(JSON.parse(line));
+  }
+  return records;
+}
+
+export function stepNamesOf(record: Record<string, any> | undefined): string[] {
+  return ((record?.steps as Array<{ name: string }> | undefined) ?? []).map((entry) => entry.name);
+}
+
+/** An embedded repository with no .gitmodules entry, so the submodule map is unknown. */
+export function addEmbeddedRepo(fx: Fixture, relPath: string): void {
+  const embedded = join(fx.dir, relPath);
+  mkdirSyncReal(embedded, { recursive: true });
+  initRepo(embedded, { 'inner.txt': 'inner\n' });
+}
+
+/** A registered submodule with one file, committed. */
+export function addSubmodule(fx: Pick<Fixture, 'dir'>, relPath: string): void {
+  const library = makeTempDir('vv-spec33-lib-');
+  initRepo(library, { 'lib.txt': 'lib\n' });
+  gitIn(fx.dir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', library, relPath);
+  gitIn(fx.dir, 'commit', '-q', '-m', 'add submodule');
+}
+
+/** Remove every directory the fixtures created; call it in `afterAll`. */
+export function removeFixtures(): void {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+}

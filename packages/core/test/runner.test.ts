@@ -20,9 +20,9 @@ import {
   runStepsInParallel,
   runValidation,
   setupSignalHandlers,
-  shouldSkipByRunScope,
 } from '../src/runner.js';
 import type { ValidationConfig } from '../src/runner.js';
+import { shouldSkipByRunScope } from '../src/step-guards.js';
 
 import {
   SPAWN_TEST_TIMEOUT,
@@ -2191,10 +2191,7 @@ rawOutput: |
       expect(result.stepResults).toHaveLength(2);
 
       const ciStep = result.stepResults.find(s => s.name === 'CI Only');
-      expect(ciStep).toBeDefined();
-      expect(ciStep!.passed).toBe(true);
-      expect(ciStep!.exitCode).toBe(0);
-      expect(ciStep!.durationSecs).toBe(0);
+      expect(ciStep).toEqual({ name: 'CI Only', durationSecs: 0, provenance: 'not-run', reason: 'skipped (ci-only)' });
 
       // The always step should have actually run (has a command, not synthetic skip)
       const alwaysStep = result.stepResults.find(s => s.name === 'Always');
@@ -2232,10 +2229,7 @@ rawOutput: |
 
       expect(result.success).toBe(true);
       const localStep = result.stepResults.find(s => s.name === 'Local Only');
-      expect(localStep).toBeDefined();
-      expect(localStep!.passed).toBe(true);
-      expect(localStep!.exitCode).toBe(0);
-      expect(localStep!.durationSecs).toBe(0);
+      expect(localStep).toEqual({ name: 'Local Only', durationSecs: 0, provenance: 'not-run', reason: 'skipped (local-only)' });
     });
 
     it('should run local-only step when CI env is not set', async () => {
@@ -2271,6 +2265,26 @@ rawOutput: |
       const resultCI = await runStepsInParallel(steps, 'Test Phase', {});
       expect(resultCI.success).toBe(true);
       expect(resultCI.outputs.get('Always Run')).toContain('ran');
+    });
+
+    it.each([true, false])('a skipped step holds up neither its phase nor the steps that need it (parallel: %s)', async (parallel) => {
+      delete process.env.CI;
+      const result = await runValidation({
+        phases: [
+          {
+            name: 'P',
+            parallel,
+            steps: [{ name: 'CI Only', command: 'exit 1', runScope: 'ci' }],
+          },
+          { name: 'Q', steps: [{ name: 'Dependent', command: 'node -e "0"', needs: ['CI Only'] }] },
+        ],
+        failFast: true,
+        needs: new Map([['Dependent', ['CI Only']]]),
+      });
+
+      expect(result.passed).toBe(true);
+      expect(result.phases?.[0]?.steps[0]).toMatchObject({ provenance: 'not-run' });
+      expect(result.phases?.[1]?.steps[0]).toMatchObject({ provenance: 'executed', outcome: 'passed' });
     });
 
     it('should log skip reason for skipped steps', async () => {

@@ -1,339 +1,170 @@
-import type { ValidationResult } from '@vibe-validate/core';
-import { getGitTreeHash, type TreeHash } from '@vibe-validate/git';
-import type { HistoryNote } from '@vibe-validate/history';
-import { hasHistoryForTree, readHistoryNote, getAllRunCacheForTree } from '@vibe-validate/history';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+/**
+ * `vv state` shows what the ledger answers on the current tree, in a real
+ * repository with a real ledger.
+ */
+
+import { writeFileSync } from 'node:fs';
+
+import * as git from '@vibe-validate/git';
+import * as history from '@vibe-validate/history';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import yaml from 'yaml';
 
 import { stateCommand } from '../../src/commands/state.js';
-import * as configLoader from '../../src/utils/config-loader.js';
-import { setupCommanderTest, executeCommandAndGetExitCode, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
-import { setupHistoryMocks } from '../helpers/mock-helpers.js';
+import { executeCommandAndGetExitCode, getCommandByName, hasOption, setupCommanderTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
+import { createLedgerConfig, printed, recordOutcomes, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { CONFIG_FILE } from '../helpers/marker-fixture.js';
+import { RUN_ID } from '../helpers/suite-fixtures.js';
 
-
-// Mock dependencies
-vi.mock('@vibe-validate/git', () => ({
-  getGitTreeHash: vi.fn(),
-}));
-
-vi.mock('@vibe-validate/history', async (importOriginal) => {
-  const actual = await importOriginal();
-  return {
-    hasHistoryForTree: vi.fn(),
-    readHistoryNote: vi.fn(),
-    getAllRunCacheForTree: vi.fn(),
-    getMostRecentRun: actual.getMostRecentRun, // Use actual implementation
-  };
+vi.mock('@vibe-validate/git', async () => {
+  const actual = await vi.importActual<typeof git>('@vibe-validate/git');
+  return { ...actual, getGitTreeHash: vi.fn(actual.getGitTreeHash) };
 });
 
-vi.mock('../../src/utils/config-loader.js', () => ({
-  findConfigPath: vi.fn(),
-}));
+vi.mock('@vibe-validate/history', async () => {
+  const actual = await vi.importActual<typeof history>('@vibe-validate/history');
+  return { ...actual, getAllRunCacheForTree: vi.fn(actual.getAllRunCacheForTree) };
+});
 
-/**
- * Creates a mock validation result for testing
- * @param passed - Whether validation passed
- * @param timestamp - ISO timestamp string
- * @param treeHash - Git tree hash
- * @param failedStep - Optional failed step name (for failed validations)
- * @returns Mock ValidationResult object
- */
-function createMockValidationResult(
-  passed: boolean,
-  timestamp: string,
-  treeHash: string,
-  failedStep?: string
-): ValidationResult {
-  return {
-    passed,
-    timestamp,
-    treeHash,
-    ...(failedStep && { failedStep }),
-    phases: [],
-  };
+const EXTRACTION = { summary: '1 error', totalErrors: 1, errors: [{ message: 'expected 1 to be 2', file: 'a.ts', line: 3 }] };
+
+const CACHED_RUN: history.RunCacheNote = {
+  treeHash: 'abc123def456',
+  command: 'npm test',
+  workdir: '',
+  timestamp: '2026-11-13T10:22:05Z',
+  exitCode: 0,
+  durationSecs: 1,
+};
+
+const config = createLedgerConfig();
+
+/** Without it, `state` only knows the run cache. */
+function writeConfig(): void {
+  writeFileSync(CONFIG_FILE, yaml.stringify(config));
 }
 
-/**
- * Creates a mock history note for testing
- * @param treeHash - Git tree hash
- * @param runs - Array of validation runs with branch, timestamp, and result
- * @returns Mock HistoryNote object
- */
-function createMockHistoryNote(
-  treeHash: string,
-  runs: Array<{ branch: string; timestamp: string; result: ValidationResult }>
-): HistoryNote {
-  return {
-    treeHash,
-    runs,
-  };
+async function state(env: CommanderTestEnv, ...args: string[]): Promise<number> {
+  return executeCommandAndGetExitCode(env.program, ['state', ...args]);
 }
 
-/**
- * Asserts that console.log output contains expected strings
- * @param expectedStrings - Array of strings that should appear in console.log calls
- */
-function expectConsoleLogContains(...expectedStrings: string[]): void {
-  const allLogCalls = vi.mocked(console.log).mock.calls.map(call => call.join(' '));
-  for (const expected of expectedStrings) {
-    expect(allLogCalls.some(call => call.includes(expected))).toBe(true);
-  }
-}
-
-/**
- * Asserts that console.log output does NOT contain expected strings
- * @param unexpectedStrings - Array of strings that should NOT appear in console.log calls
- */
-function expectConsoleLogNotContains(...unexpectedStrings: string[]): void {
-  const allLogCalls = vi.mocked(console.log).mock.calls.map(call => call.join(' '));
-  for (const unexpected of unexpectedStrings) {
-    expect(allLogCalls.some(call => call.includes(unexpected))).toBe(false);
-  }
-}
-
-/**
- * Setup mock validation state for testing
- * @param passed - Whether validation passed
- * @param timestamp - ISO timestamp string
- * @param treeHash - Git tree hash
- * @param failedStep - Optional failed step name (for failed validations)
- */
-function setupMockValidationState(
-  passed: boolean,
-  timestamp: string,
-  treeHash: string,
-  failedStep?: string
-): void {
-  const mockResult = createMockValidationResult(passed, timestamp, treeHash, failedStep);
-  const mockHistoryNote = createMockHistoryNote(treeHash, [
-    {
-      branch: 'main',
-      timestamp,
-      result: mockResult,
-    },
-  ]);
-
-  vi.mocked(hasHistoryForTree).mockResolvedValue(true);
-  vi.mocked(readHistoryNote).mockResolvedValue(mockHistoryNote);
+/** The document, which is the first thing printed. */
+function shown(): Record<string, unknown> {
+  return yaml.parse(String(vi.mocked(console.log).mock.calls[0]?.[0]));
 }
 
 describe('state command', () => {
+  let repo: LedgerRepo;
   let env: CommanderTestEnv;
-  const mockTreeHash = 'abc123def456' as TreeHash;
 
   beforeEach(() => {
+    vi.clearAllMocks();
+    repo = setupLedgerRepo();
     env = setupCommanderTest();
-    setupHistoryMocks(mockTreeHash);
-    vi.mocked(getAllRunCacheForTree).mockResolvedValue([]);
-    vi.mocked(configLoader.findConfigPath).mockReturnValue(null);
+    stateCommand(env.program);
   });
 
   afterEach(() => {
     env.cleanup();
-    vi.restoreAllMocks();
+    repo.cleanup();
   });
 
-  describe('command registration', () => {
-    it('should register state command with correct name', () => {
-      stateCommand(env.program);
-
-      const commands = env.program.commands;
-      const stateCmd = commands.find(cmd => cmd.name() === 'state');
-
-      expect(stateCmd).toBeDefined();
-      expect(stateCmd?.description()).toBe('Show current validation state from git notes (or run cache if no config)');
-    });
-
-    it('should register --verbose option', () => {
-      stateCommand(env.program);
-
-      const stateCmd = env.program.commands.find(cmd => cmd.name() === 'state');
-      const options = stateCmd?.options;
-
-      expect(options?.some(opt => opt.flags === '-v, --verbose')).toBe(true);
-    });
+  it('is registered with its options', () => {
+    expect(getCommandByName(env.program, 'state')?.description()).toBe(
+      'Show the recorded validation state of the current tree (or run cache if no config)',
+    );
+    for (const flags of ['-v, --verbose', '-y, --yaml', '--runs', '--all', '--suite <name>']) {
+      expect(hasOption(env.program, 'state', flags)).toBe(true);
+    }
   });
 
-  describe('not in a git repository (tree hash "unknown" fast path)', () => {
-    // Covers the early-return added in state.ts: when getGitTreeHash returns
-    // {hash: 'unknown'} (i.e., not in a git repo) the command must skip all
-    // history lookups and emit the no-data message immediately.
-    //
-    // Note: we deliberately don't assert on the exit code here. In production
-    // the fast path calls process.exit(0), but in tests setupCommanderTest()
-    // mocks process.exit to throw, which is then caught by state.ts's action
-    // wrapper try/catch and routed through handleStateError → process.exit(1).
-    // The exit code observed by the test is therefore 1 even though the
-    // real-world behavior is exit 0. The unique behavior we care about — the
-    // fast path SKIPPED history lookups — is asserted directly via mock-call
-    // checks, which is a stronger signal than the (mock-perturbed) exit code.
-    it('should short-circuit before any history lookups', async () => {
-      vi.mocked(getGitTreeHash).mockResolvedValue({ hash: 'unknown' as TreeHash });
-
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program, ['state']);
-
-      expectConsoleLogContains('exists: false', 'treeHash: unknown');
-      expect(vi.mocked(hasHistoryForTree)).not.toHaveBeenCalled();
-      expect(vi.mocked(readHistoryNote)).not.toHaveBeenCalled();
-      expect(vi.mocked(getAllRunCacheForTree)).not.toHaveBeenCalled();
-    });
+  it('says nothing is recorded, and how to validate', async () => {
+    writeConfig();
+    await state(env, '--verbose');
+    expect(shown()).toEqual({ exists: false, treeHash: (await git.getGitTreeHash()).hash });
+    expect(printed('log')).toContain('No validation or run cache found');
   });
 
-  describe('no validation state', () => {
-    it('should handle missing state with tree hash (minimal output)', async () => {
-      vi.mocked(hasHistoryForTree).mockResolvedValue(false);
-
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state']);
-
-      expectConsoleLogContains('exists: false', `treeHash: ${mockTreeHash}`);
-    });
-
-    it('should handle missing state with tree hash (verbose output)', async () => {
-      vi.mocked(hasHistoryForTree).mockResolvedValue(false);
-
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state', '--verbose']);
-
-      expectConsoleLogContains('exists: false', `treeHash: ${mockTreeHash}`, 'No validation or run cache found');
-    });
-
-    it('should handle empty history note with tree hash', async () => {
-      const mockHistoryNote = createMockHistoryNote(mockTreeHash, []);
-      vi.mocked(hasHistoryForTree).mockResolvedValue(true);
-      vi.mocked(readHistoryNote).mockResolvedValue(mockHistoryNote);
-
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state']);
-
-      expectConsoleLogContains('exists: false', `treeHash: ${mockTreeHash}`);
-    });
+  it('shows a pass', async () => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, '--verbose');
+    expect(shown()).toMatchObject({ passed: true, verdict: 'passed', checkExitCode: 0, exists: true, suite: 'default' });
+    expect(printed('log')).toContain('Status: PASSED');
+    expect(printed('log')).toContain('Safe to commit');
   });
 
-  describe('passed validation state', () => {
-    beforeEach(() => {
-      setupMockValidationState(true, '2025-10-16T12:00:00.000Z', mockTreeHash);
-    });
-
-    it('should display passed state (minimal output)', async () => {
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state']);
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('passed: true'));
-    });
-
-    it('should display passed state (verbose output)', async () => {
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state', '--verbose']);
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('PASSED'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Safe to commit'));
-    });
+  it('shows a recorded failure with its errors', async () => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'passed', unit: 'failed' }, { extraction: EXTRACTION });
+    await state(env, '--verbose');
+    expect(shown()).toMatchObject({ passed: false, verdict: 'failed', checkExitCode: 1, failedStep: 'unit' });
+    expect(printed('log')).toContain('expected 1 to be 2');
+    expect(printed('log')).toContain('Status: FAILED');
+    expect(printed('log')).toContain('Failed Step: unit');
+    expect(printed('log')).toContain('Next Steps');
   });
 
-  describe('failed validation state', () => {
-    beforeEach(() => {
-      setupMockValidationState(false, '2025-10-16T12:00:00.000Z', mockTreeHash, 'TypeScript Type Check');
-    });
-
-    it('should display failed state (minimal output)', async () => {
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state']);
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('passed: false'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('TypeScript Type Check'));
-    });
-
-    it('should display failed state (verbose output)', async () => {
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state', '--verbose']);
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('FAILED'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('TypeScript Type Check'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Next Steps'));
-    });
-
-    it('should display long error output without truncation (verbose mode)', async () => {
-      const mockResult = createMockValidationResult(false, '2025-10-16T12:00:00.000Z', mockTreeHash, 'Build');
-      const mockHistoryNote = createMockHistoryNote(mockTreeHash, [
-        {
-          branch: 'main',
-          timestamp: '2025-10-16T12:00:00.000Z',
-          result: mockResult,
-        },
-      ]);
-
-      vi.mocked(readHistoryNote).mockResolvedValue(mockHistoryNote);
-
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state', '--verbose']);
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('FAILED'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Build'));
-    });
+  it('claims neither a pass nor a failure for a suite that is partly covered', async () => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'passed' });
+    await state(env, '--verbose');
+    expect(shown()).toMatchObject({ passed: false, verdict: 'not-verified', checkExitCode: 2 });
+    expect(printed('log')).toContain('Status: NOT VERIFIED');
+    expect(printed('log')).toContain('validate --suite default');
   });
 
-  describe('error handling', () => {
-    it('should handle non-git repository with error message', async () => {
-      vi.mocked(getGitTreeHash).mockRejectedValue(new Error('not a git repository'));
-
-      stateCommand(env.program);
-      const exitCode = await executeCommandAndGetExitCode(env.program,['state']);
-
-      expect(exitCode).toBe(0);
-      expectConsoleLogContains('exists: false', 'error: Not in git repository');
-    });
-
-    it('should handle non-git repository (verbose)', async () => {
-      vi.mocked(getGitTreeHash).mockRejectedValue(new Error('not a git repository'));
-
-      stateCommand(env.program);
-      const exitCode = await executeCommandAndGetExitCode(env.program,['state', '--verbose']);
-
-      expect(exitCode).toBe(0);
-      expectConsoleLogContains('exists: false', 'error: Not in git repository', 'Not in a git repository');
-    });
-
-    it('should handle git errors', async () => {
-      vi.mocked(getGitTreeHash).mockRejectedValue(new Error('some git error'));
-
-      stateCommand(env.program);
-      const exitCode = await executeCommandAndGetExitCode(env.program,['state']);
-
-      expect(exitCode).toBe(1);
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to read validation state'),
-        expect.anything()
-      );
-    });
+  it('reports on the suite asked for', async () => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'passed' });
+    await state(env, '--suite', 'commit');
+    expect(shown()).toMatchObject({ passed: true, suite: 'commit' });
   });
 
-  describe('multiple runs', () => {
-    it('should return most recent run', async () => {
-      const olderResult = createMockValidationResult(false, '2025-10-16T10:00:00.000Z', mockTreeHash, 'Old failure');
-      const newerResult = createMockValidationResult(true, '2025-10-16T12:00:00.000Z', mockTreeHash);
+  it('lets a later run answer for an earlier one', async () => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'passed', unit: 'failed' });
+    await recordOutcomes(config, { unit: 'passed' }, { runId: `${RUN_ID}-later` });
+    await state(env);
+    expect(shown()).toMatchObject({ passed: true });
+    expect(printed('log')).not.toContain('failedStep');
+  });
 
-      const mockHistoryNote = createMockHistoryNote(mockTreeHash, [
-        {
-          branch: 'main',
-          timestamp: '2025-10-16T10:00:00.000Z',
-          result: olderResult,
-        },
-        {
-          branch: 'main',
-          timestamp: '2025-10-16T12:00:00.000Z',
-          result: newerResult,
-        },
-      ]);
+  it('shows the run cache when there is no config', async () => {
+    vi.mocked(history.getAllRunCacheForTree).mockResolvedValueOnce([CACHED_RUN]);
+    await state(env, '--yaml');
+    expect(shown()).toMatchObject({ runCache: [{ command: 'npm test' }] });
+  });
 
-      vi.mocked(hasHistoryForTree).mockResolvedValue(true);
-      vi.mocked(readHistoryNote).mockResolvedValue(mockHistoryNote);
+  it.each([
+    ['--runs', false],
+    ['--all', true],
+  ])('shows the run cache with %s, and the validation too: %s', async (flag, showsValidation) => {
+    vi.mocked(history.getAllRunCacheForTree).mockResolvedValueOnce([CACHED_RUN]);
+    writeConfig();
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, flag, '--verbose');
+    expect(printed('log')).toContain('npm test');
+    expect(printed('log').includes('passed: true')).toBe(showsValidation);
+  });
 
-      stateCommand(env.program);
-      await executeCommandAndGetExitCode(env.program,['state']);
+  it('looks nothing up when there is no tree to hash', async () => {
+    vi.mocked(git.getGitTreeHash).mockResolvedValueOnce({ hash: 'unknown' as git.TreeHash });
+    await state(env);
+    expect(shown()).toEqual({ exists: false, treeHash: 'unknown' });
+    expect(history.getAllRunCacheForTree).not.toHaveBeenCalled();
+  });
 
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('passed: true'));
-      expectConsoleLogNotContains('Old failure');
-    });
+  it('exits 0 and says so when git reports no repository', async () => {
+    vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(new Error('not a git repository'));
+    expect(await state(env, '--verbose')).toBe(0);
+    expect(shown()).toEqual({ exists: false, error: 'Not in git repository' });
+    expect(printed('log')).toContain('Not in a git repository');
+  });
+
+  it('exits 1 on another git error', async () => {
+    vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(new Error('some git error'));
+    expect(await state(env)).toBe(1);
+    expect(printed('error')).toContain('Failed to read validation state');
   });
 });

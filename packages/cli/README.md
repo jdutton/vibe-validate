@@ -113,7 +113,8 @@ npx vibe-validate state [options]
 ```
 
 **Options:**
-- `-v, --verbose` - Show full error output without truncation
+- `-v, --verbose` - Add a readable summary after the YAML
+- `-y, --yaml` - Print YAML, which this command always does
 
 **Examples:**
 

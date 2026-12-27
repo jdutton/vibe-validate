@@ -36,9 +36,11 @@ export function getGitRoot(): string | null {
  * @throws Error if cwd escapes git root (security) or not in git repo
  */
 export function resolveGitRelativePath(cwd: string): string {
-  const gitRoot = getGitRoot();
-  if (!gitRoot) {
-    throw new Error('Not in a git repository - cannot resolve cwd relative to git root');
+  let gitRoot: string;
+  try {
+    gitRoot = getRepositoryRoot();
+  } catch (error) {
+    throw new Error(`Cannot resolve cwd "${cwd}" relative to the git root: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   // Normalize git root path (git returns forward slashes on Windows, Node uses backslashes)
@@ -215,9 +217,8 @@ export function spawnCommand(
   // against a temp directory. See docs/skills/vibe-validate/git-hook-safety.md.
   //
   // The scrub is applied to the MERGED env (parent ∪ caller-provided), not
-  // just the parent — otherwise a caller passing `options.env` derived from
-  // `process.env` (the runner does this) would silently re-inject GIT_* on
-  // top of the parent scrub via the second spread.
+  // just the parent: a caller's `options.env` may be a copy of `process.env`,
+  // which would put GIT_* back on top of a scrubbed parent.
   const mergedEnv = options?.env
     ? { ...process.env, ...options.env }
     : process.env;

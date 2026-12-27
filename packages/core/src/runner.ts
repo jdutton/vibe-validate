@@ -51,7 +51,7 @@ import {
   executedOutcomeFields,
   formatStepStatus,
   guardRunningStep,
-  noteStepResult,
+  noteStepResults,
   selectSteps,
   stepLetsPhasePass,
   unreachedStepResult,
@@ -133,38 +133,6 @@ export function buildStepEnv(args: {
     },
     outputDir,
   };
-}
-
-/**
- * Determine if a step should be skipped based on its runScope and the current environment.
- *
- * - `runScope: 'ci'` — only runs in CI, skipped locally
- * - `runScope: 'local'` — only runs locally, skipped in CI
- * - No `runScope` (undefined) — runs everywhere (backwards compatible)
- *
- * @param runScope - The step's runScope setting
- * @param isCI - Whether the current environment is CI
- * @returns true if the step should be skipped
- *
- * @public
- */
-export function shouldSkipByRunScope(runScope: 'ci' | 'local' | undefined, isCI: boolean): boolean {
-  if (!runScope) return false;
-  if (runScope === 'ci' && !isCI) return true;
-  if (runScope === 'local' && isCI) return true;
-  return false;
-}
-
-/**
- * Get the human-readable skip reason for a runScope-skipped step.
- *
- * @param runScope - The step's runScope setting
- * @returns Display string for the skip reason
- *
- * @internal
- */
-function getRunScopeSkipReason(runScope: 'ci' | 'local' | undefined): string {
-  return runScope === 'ci' ? 'skipped (ci-only)' : 'skipped (local-only)';
 }
 
 /**
@@ -814,25 +782,6 @@ function formatCacheTimestamp(timestamp: string): string {
 }
 
 /**
- * Execute a single validation step (or use cached result if available)
- */
-/**
- * Build a skipped step result for runScope filtering
- */
-function buildSkippedStepResult(step: ValidationStep): { output: string; stepResult: StepResult } {
-  return {
-    output: '',
-    stepResult: {
-      name: step.name,
-      command: step.command,
-      passed: true,
-      durationSecs: 0,
-      exitCode: 0,
-    },
-  };
-}
-
-/**
  * Try to use a cached result from a previous run. Returns null if no cache hit.
  */
 function tryUseCachedResult(
@@ -865,18 +814,14 @@ function tryUseCachedResult(
   return { output: '', stepResult: { ...previousStep, isCachedResult: true } };
 }
 
+/**
+ * Execute a single validation step (or use cached result if available)
+ */
 async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ output: string; stepResult: StepResult }> {
   const { step, env, verbose, yaml, debug, maxNameLength, log, previousRun, phaseName, treeHash, runId, phaseTimeout, run } = options;
   const paddedName = step.name.padEnd(maxNameLength);
 
-  // Check if step should be skipped based on runScope
-  const isCI = Boolean(process.env.CI);
-  if (shouldSkipByRunScope(step.runScope, isCI)) {
-    log(`   ⏭️  ${paddedName}  →  ${getRunScopeSkipReason(step.runScope)}`);
-    return buildSkippedStepResult(step);
-  }
-
-  // The plan's cache or a failed need answers it without running it
+  // The plan's cache, its runScope or a failed need answers it without running it
   const answered = answerWithoutExecuting(step, run, paddedName, log);
   if (answered) {
     return { output: '', stepResult: answered };
@@ -1100,7 +1045,7 @@ export async function runStepsSequentially(
       outputs.set(step.name, output);
     }
     stepResults.push(stepResult);
-    noteStepResult(run, stepResult);
+    noteStepResults(run, [step], [stepResult]);
 
     // A failure of its own stops the phase under fail-fast; an advisory one never does
     if (enableFailFast && failsOnItsOwn(step, stepResult)) {
@@ -1238,27 +1183,7 @@ export async function runStepsInParallel(
       new Promise<{ step: ValidationStep; output: string; durationSecs: number }>((resolve, reject) => {
         const paddedName = step.name.padEnd(maxNameLength);
 
-        // Check if step should be skipped based on runScope
-        const isCI = Boolean(process.env.CI);
-        if (shouldSkipByRunScope(step.runScope, isCI)) {
-          const skipReason = getRunScopeSkipReason(step.runScope);
-          log(`   ⏭️  ${paddedName}  →  ${skipReason}`);
-
-          const skippedStepResult: StepResult = {
-            name: step.name,
-            command: step.command,
-            passed: true,
-            durationSecs: 0,
-            exitCode: 0,
-          };
-
-          stepResults.push(skippedStepResult);
-          outputs.set(step.name, '');
-          resolve({ step, output: '', durationSecs: 0 });
-          return;
-        }
-
-        // The plan's cache or a failed need answers it without running it
+        // The plan's cache, its runScope or a failed need answers it without running it
         const answered = answerWithoutExecuting(step, run, paddedName, log);
         if (answered) {
           stepResults.push(answered);
@@ -1674,9 +1599,7 @@ async function loadLocalPlugins(extractors: NonNullable<ValidationConfig['extrac
 function createUnreachedPhaseResult(phase: ValidationPhase, steps: ValidationStep[], run: RunContext, log: (msg: string) => void): PhaseResult {
   const maxNameLength = Math.max(...steps.map(step => step.name.length));
   const stepResults = steps.map(step => unreachedStepResult(step, run, 'earlier phase failed', step.name.padEnd(maxNameLength), log));
-  for (const result of stepResults) {
-    noteStepResult(run, result);
-  }
+  noteStepResults(run, steps, stepResults);
   return {
     name: phase.name,
     passed: steps.every((step, index) => stepLetsPhasePass(step, stepResults[index])),
@@ -1716,9 +1639,7 @@ async function runReachedPhase(
     run,
   });
   const durationSecs = Number.parseFloat(((Date.now() - phaseStartTime) / 1000).toFixed(1));
-  for (const stepResult of result.stepResults) {
-    noteStepResult(run, stepResult);
-  }
+  noteStepResults(run, steps, result.stepResults);
 
   // Append all outputs to log file
   appendStepOutputsToLog(logPath, result.outputs, result.stepResults);

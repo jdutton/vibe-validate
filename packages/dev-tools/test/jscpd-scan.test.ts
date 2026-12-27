@@ -1,7 +1,7 @@
 /**
  * The duplication check when jscpd crashes: it must fail and show why, never
  * answer from a report an earlier scan left behind. Runs the real script in a
- * temp directory, with a fake `npx` first on PATH.
+ * temp directory, with a fake `pnpm` first on PATH.
  */
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -32,12 +32,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Put an `npx` on PATH that runs `script` with node, then run the check. */
-function runCheckWithNpx(script: string): { status: number; output: string } {
-  const fake = join(dir, 'bin', 'fake-npx.cjs');
+/** Put a `pnpm` on PATH that runs `script` with node, then run the check. */
+function runCheckWithPnpm(script: string): { status: number; output: string } {
+  const fake = join(dir, 'bin', 'fake-pnpm.cjs');
   writeFileSync(fake, script);
-  writeFileSync(join(dir, 'bin', 'npx'), `#!/bin/sh\nexec "${process.execPath}" "${fake}"\n`, { mode: 0o755 });
-  writeFileSync(join(dir, 'bin', 'npx.cmd'), `@"${process.execPath}" "${fake}"\r\n`);
+  writeFileSync(join(dir, 'bin', 'pnpm'), `#!/bin/sh\nexec "${process.execPath}" "${fake}"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'bin', 'pnpm.cmd'), `@"${process.execPath}" "${fake}"\r\n`);
   const result = safeExecResult(process.execPath, [TSX, CHECK_SCRIPT], {
     cwd: dir,
     encoding: 'utf8',
@@ -54,7 +54,7 @@ function writesReport(report: string, code: number): string {
 describe('the duplication check', { timeout: 30_000 }, () => {
   it('fails with the crash output when jscpd crashes, despite a stale clean report', () => {
     writeFileSync(join(dir, BASELINE), JSON.stringify({ duplicates: [] }));
-    const { status, output } = runCheckWithNpx("console.error('out of memory in tokenizer'); process.exit(7);");
+    const { status, output } = runCheckWithPnpm("console.error('out of memory in tokenizer'); process.exit(7);");
     expect(status, output).toBe(1);
     expect(output).toContain('out of memory in tokenizer');
     expect(output).toContain('exit code 7');
@@ -65,14 +65,14 @@ describe('the duplication check', { timeout: 30_000 }, () => {
     ['a scan that exits non-zero after writing a report', writesReport(CLEAN_REPORT, 1), 'exit code 1'],
     ['a report with no clone list', writesReport('{}', 0), 'no clone list'],
   ])('never makes a baseline from %s', (_what, script, message) => {
-    const { status, output } = runCheckWithNpx(script);
+    const { status, output } = runCheckWithPnpm(script);
     expect(status, output).toBe(1);
     expect(output).toContain(message);
     expect(existsSync(join(dir, BASELINE))).toBe(false);
   });
 
   it('passes on a scan that completed', () => {
-    const { status, output } = runCheckWithNpx(writesReport(CLEAN_REPORT, 0));
+    const { status, output } = runCheckWithPnpm(writesReport(CLEAN_REPORT, 0));
     expect(status, output).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, BASELINE), 'utf8'))).toEqual({ duplicates: [] });
   });

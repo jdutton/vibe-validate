@@ -7,13 +7,13 @@
  */
 
 import type { VibeValidateConfig } from '@vibe-validate/config';
-import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
 import chalk from 'chalk';
 
 import { reportUnusableConfig } from './config-error-reporter.js';
 import { loadConfigWithDir } from './config-loader.js';
 import type { AgentContext } from './context-detector.js';
 import { detectContext } from './context-detector.js';
+import { hashWorkingTree, type WorkingTree } from './ledger-answer.js';
 import { createPerfTimer } from './logger.js';
 import {
   acquireLock,
@@ -50,7 +50,7 @@ export interface ValidationLockContext {
   /** Agent context (Claude Code, CI, etc.) */
   context: AgentContext;
   /** Pre-computed tree hash (avoids redundant computation in workflow) */
-  treeHashResult?: TreeHashResult;
+  treeHashResult?: WorkingTree;
 }
 
 /**
@@ -216,10 +216,10 @@ export async function withValidationLock<T>(
     }
 
     // Handle lock mode (single-instance execution)
-    let treeHashResult: TreeHashResult | undefined;
+    let treeHashResult: WorkingTree | undefined;
     if (shouldLock) {
       // Use config directory for lock (not process.cwd()) - ensures same lock regardless of invocation directory
-      treeHashResult = await getGitTreeHash();
+      treeHashResult = await hashWorkingTree();
       timer.markWithThreshold('getGitTreeHash (lock)', 2000);
       const treeHash = treeHashResult.hash;
 

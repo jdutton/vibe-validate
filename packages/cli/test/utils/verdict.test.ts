@@ -3,7 +3,7 @@
  * decides either.
  */
 
-import { StepOutcomeSchema } from '@vibe-validate/core';
+import { StepOutcomeSchema, type ValidationResult } from '@vibe-validate/core';
 import { KNOWN_OUTCOMES } from '@vibe-validate/history';
 import { describe, expect, it } from 'vitest';
 
@@ -86,6 +86,32 @@ describe('executedVerdict', () => {
   });
 });
 
+describe('a run that left steps out', () => {
+  const leftOut = { name: 'lint', provenance: 'not-run', durationSecs: 0, reason: 'skipped (ci-only)' } as const;
+  const runOf = (...steps: NonNullable<ValidationResult['phases']>[number]['steps']) =>
+    createRun(true, { phases: [{ name: 'Checks', passed: true, durationSecs: 0, steps }] });
+
+  it('is not a pass when that was every step', () => {
+    expect(executedVerdict(runOf(leftOut))).toBe(1);
+  });
+
+  it.each(['executed', 'cached'] as const)('is a pass when another step was %s', (provenance) => {
+    expect(executedVerdict(runOf(leftOut, { name: 'build', provenance, durationSecs: 0 }))).toBe(0);
+  });
+
+  it.each([[1, '1 step left out by runScope'], [2, '2 steps left out by runScope']])('says how many: %d', (leftOutByRunScope, wording) => {
+    expect(verdictReasons({ outcome: EXECUTED_PASS, leftOutByRunScope })).toEqual([wording]);
+  });
+});
+
+describe('a tree that cannot be hashed', () => {
+  it('has no answer, and says why', () => {
+    const outcome = { kind: 'tree-not-hashed', cause: 'index is corrupt' } as const;
+    expect(checkExitCodeFor(outcome)).toBe(2);
+    expect(verdictReasons({ outcome })).toEqual(['the tree could not be hashed: index is corrupt']);
+  });
+});
+
 describe('step outcomes', () => {
   it('are the same set in the runner and in the ledger', () => {
     expect(StepOutcomeSchema.options).toEqual(KNOWN_OUTCOMES);
@@ -95,6 +121,8 @@ describe('step outcomes', () => {
 /** Each reason passes were withheld: its verdict wording and what reached the ledger. */
 const NOT_RECORDED: Array<[NotRecorded, string, 'failures-only' | 'none']> = [
   [{ reason: 'tree-changed', changedPaths: ['coverage/lcov.info', 'a.txt'] }, 'not recorded: the tree changed during the run: coverage/lcov.info, a.txt', 'failures-only'],
+  [{ reason: 'tree-changed', changedPaths: [] }, 'not recorded: the tree changed during the run', 'failures-only'],
+  [{ reason: 'tree-not-hashed', cause: 'index is corrupt' }, 'not recorded: the tree could not be hashed: index is corrupt', 'none'],
   [{ reason: 'submodule-state-unknown', cause: "unmapped gitlink at 'vendor/emb'" }, "not recorded: submodule state unknown: unmapped gitlink at 'vendor/emb'", 'failures-only'],
   [{ reason: 'unlocked', why: 'waited 30 s' }, 'passes not recorded: ran without the lock: waited 30 s', 'failures-only'],
   [{ reason: 'no-lock' }, 'passes not recorded: --no-lock', 'failures-only'],
@@ -173,6 +201,11 @@ describe('formatVerdictLine', () => {
     expect(formatVerdictLine({ ...base, verdict: 'NOT VERIFIED', executed: 0, cached: 0, reasons: ['one', 'two'] })).toBe(
       'NOT VERIFIED suite=commit tree=3f9a2c1d4e5f node=v24.21.0 (0 executed, 0 cached) (one) (two)',
     );
+  });
+
+  it('stays on one line when a reason has several', () => {
+    const line = formatVerdictLine({ ...base, verdict: 'PASSED', reasons: ['git failed\nfatal: bad index\r\n\n  hint: remove it\n'] });
+    expect(line.endsWith(' (git failed fatal: bad index hint: remove it)')).toBe(true);
   });
 });
 

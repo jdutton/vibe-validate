@@ -153,13 +153,10 @@ expectNoConsoleError('Not this message');
 expectAllConsoleCalls({ logs: [...], errors: [...] });
 ```
 
-**Mock Factories:**
+**Recorded results:** use a real repository and ledger, not mocks:
 ```typescript
-// ✅ Good - complex reusable mocks
-const mockNote = createFlakyHistoryNote(); // 48 lines → 1 line
-
-// ❌ Bad - simple inline is clearer
-const mockNote = createMockHistoryNote(); // Only saves 5 lines, hides what's being tested
+// setupLedgerRepo() in helpers/ledger-repo.ts creates the repository and changes into it
+await recordOutcomes(config, { lint: 'passed', unit: 'failed' });
 ```
 
 **Command Registration:**
@@ -180,9 +177,7 @@ expect(cmd.description()).toBe('...');
 await runValidateScenario({ cached: true, passed: false, yaml: true });
 
 // ✅ Good - clear test intent
-vi.mocked(history.readHistoryNote).mockResolvedValue(
-  createMockHistoryNote({ passed: false })
-);
+await recordOutcomes(config, { unit: 'failed' });
 await env.program.parseAsync(['validate', '--yaml']);
 expect(process.stdout.write).toHaveBeenCalledWith('---\n');
 ```
@@ -306,7 +301,7 @@ describe('command name', () => {
 
 **Best Examples to Reference:**
 1. `validate.test.ts` - Lines 367-405 (command registration tests - simple, clear)
-2. `validate.test.ts` - Lines 848-880 (flaky validation - uses helper effectively)
+2. `utils/check-validation.test.ts` (real ledger, one behaviour per test)
 3. `validate.test.ts` - Lines 416-425 (error handling - inline setup is clear)
 
 **Anti-Examples to Avoid:**

@@ -1,15 +1,14 @@
 /**
  * State Command
  *
- * Display current validation state from git notes cache.
+ * Display what the ledger already answers of a suite, on the current tree.
  */
 
+import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { ValidationResult } from '@vibe-validate/core';
-import { getGitTreeHash } from '@vibe-validate/git';
+import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
 import {
-  readHistoryNote,
   getAllRunCacheForTree,
-  getMostRecentRun,
   type RunCacheNote,
 } from '@vibe-validate/history';
 import chalk from 'chalk';
@@ -19,49 +18,62 @@ import { stringify as stringifyYaml } from 'yaml';
 import { getCommandName } from '../utils/command-name.js';
 import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { findConfigPath, loadConfigWithDir } from '../utils/config-loader.js';
+import { askLedger } from '../utils/ledger-answer.js';
+import { inProjectDir } from '../utils/project-dir.js';
+import { buildResultDocument } from '../utils/result-document.js';
 import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { formatTreeHashOutput, cleanRunCacheEntries } from '../utils/tree-hash-output.js';
+import { outcomeOf } from '../utils/verdict.js';
 
 export function stateCommand(program: Command): void {
   const cmd = program
     .command('state')
-    .description('Show current validation state from git notes (or run cache if no config)')
-    .option('-v, --verbose', 'Show full error output without truncation')
+    .description('Show the recorded validation state of the current tree (or run cache if no config)')
+    .option('-v, --verbose', 'Add a readable summary after the YAML')
+    .option('-y, --yaml', 'Print YAML, which this command always does')
     .option('--runs', 'Show only run cache (not validation history)')
     .option('--all', 'Show both validation history and run cache')
     // Accepted here so the action can refuse them with a message about --suite
     .allowExcessArguments(true);
 
   addSuiteOption(cmd)
-    .action(async (options) => {
+    .action((options) => inProjectDir(async () => {
       try {
         rejectPositionalArgs(cmd.args);
-        await checkRequestedSuite(options.suite);
-        await executeStateCommand(options);
+        await executeStateCommand(options, await loadRequestedSuite(options.suite));
       } catch (error) {
         handleStateError(error, options.verbose);
       }
-    });
+    }));
 }
 
+/** The loaded config and the suite to report on; null when no config can be used. */
+type RequestedSuite = (NonNullable<Awaited<ReturnType<typeof loadConfigWithDir>>> & { suite: string }) | null;
+
 /**
- * Check a requested suite against the config. `vv state` works without a config
- * file, so the config is read only when a suite is asked for.
+ * `vv state` works without a config file, where only `default` exists and there
+ * is no suite to report on. A config it cannot use stops it only when a suite is
+ * asked for by name.
  */
-async function checkRequestedSuite(requested: string | undefined): Promise<void> {
-  if (requested === undefined) return;
-  const loaded = findConfigPath() === null ? null : await loadConfigWithDir();
-  if (loaded === null && findConfigPath() !== null) {
+async function loadRequestedSuite(requested: string | undefined): Promise<RequestedSuite> {
+  const hasConfig = findConfigPath() !== null;
+  const loaded = hasConfig ? await loadConfigWithDir() : null;
+  if (hasConfig && !loaded) {
+    if (requested === undefined) return null;
     await reportUnusableConfig();
     process.exit(1);
   }
-  resolveSuiteOrExit(loaded?.config ?? null, requested, 'state');
+  const suite = resolveSuiteOrExit(loaded?.config ?? null, requested, 'state');
+  return loaded && { ...loaded, suite };
 }
 
 /**
  * Execute the state command logic
  */
-async function executeStateCommand(options: { verbose?: boolean; runs?: boolean; all?: boolean }): Promise<void> {
+async function executeStateCommand(
+  options: { verbose?: boolean; runs?: boolean; all?: boolean },
+  requested: RequestedSuite
+): Promise<void> {
   const treeHashResult = await getGitTreeHash();
   const treeHash = treeHashResult.hash;
 
@@ -76,7 +88,7 @@ async function executeStateCommand(options: { verbose?: boolean; runs?: boolean;
   const showAll = options.all === true;
 
   // Load data
-  const validationHistory = showRunsOnly ? null : await loadValidationHistory(treeHash);
+  const validationHistory = showRunsOnly ? null : loadLedgerState(requested, treeHashResult);
   const runCacheEntries = (showRunsOnly || showAll || (!hasConfig && !validationHistory))
     ? await getAllRunCacheForTree(treeHash)
     : [];
@@ -101,25 +113,14 @@ async function executeStateCommand(options: { verbose?: boolean; runs?: boolean;
 }
 
 /**
- * Load validation history for current tree
+ * What the ledger answers of the suite, or null when it holds nothing for this tree
  */
-async function loadValidationHistory(treeHash: string): Promise<ValidationResult | null> {
-  // Call readHistoryNote directly (hasHistoryForTree just calls readHistoryNote internally,
-  // so going through it would double the git subprocess cost)
-  const historyNote = await readHistoryNote(treeHash);
-  if (!historyNote || historyNote.runs.length === 0) return null;
-
-  const mostRecentRun = getMostRecentRun(historyNote.runs);
-  if (!mostRecentRun) return null; // Should never happen due to length check above
-
-  return {
-    passed: mostRecentRun.result.passed,
-    timestamp: mostRecentRun.result.timestamp,
-    treeHash: mostRecentRun.result.treeHash,
-    summary: mostRecentRun.result.summary,
-    failedStep: mostRecentRun.result.failedStep,
-    phases: mostRecentRun.result.phases,
-  };
+function loadLedgerState(requested: RequestedSuite, hash: TreeHashResult): ValidationResult | null {
+  if (!requested) return null;
+  const { request, decision, exists } = askLedger(requested.config, requested.configDir, requested.suite, hash);
+  if (!exists) return null;
+  const outcome = outcomeOf(request.decision.required, decision);
+  return buildResultDocument({ command: 'state', request, decision, outcome, exists });
 }
 
 /**
@@ -222,6 +223,8 @@ function displayVerboseSummary(state: ValidationResult): void {
   // Status
   if (state.passed) {
     console.log(chalk.green('✅ Status: PASSED'));
+  } else if (state.verdict === 'not-verified') {
+    console.log(chalk.yellow(`❔ Status: NOT VERIFIED (${state.notVerified?.detail ?? 'no recorded result'})`));
   } else {
     console.log(chalk.red('❌ Status: FAILED'));
   }
@@ -246,6 +249,8 @@ function displayVerboseSummary(state: ValidationResult): void {
   // Next steps
   if (state.passed) {
     console.log(chalk.green('\n✅ Validation passed! Safe to commit.'));
+  } else if (state.verdict === 'not-verified') {
+    console.log(chalk.yellow(`\nTo verify: ${getCommandName()} validate --suite ${state.suite ?? DEFAULT_SUITE}`));
   } else {
     const cmd = getCommandName();
     console.log(chalk.yellow('\nNext Steps:'));
@@ -307,26 +312,28 @@ export function showStateVerboseHelp(): void {
 
 ## Overview
 
-The \`state\` command shows the current validation status without re-running validation. It reads the cached validation result from git notes.
+The \`state\` command shows what earlier runs recorded for a suite on the current tree, without running anything. It reads the ledger (\`refs/vibe-validate/ledger\`) and always prints YAML.
 
 ## How It Works
 
-1. **Reads validation state** from git notes (if exists)
-2. **Shows pass/fail status**
-3. **Shows git tree hash** (cache key)
-4. **Shows timestamp** of last validation
-5. **Shows error summary** (if failed)
+1. **Hashes the working tree**
+2. **Asks the ledger** which of the suite's steps already passed on that tree, and which failed
+3. **Prints one YAML document**: the verdict, the tree, and each step with its recorded errors
 
 ## Options
 
-- \`-v, --verbose\` - Show full error output and details
-- \`-y, --yaml\` - Output as YAML (machine-readable)
+- \`-v, --verbose\` - Add a readable summary after the YAML
+- \`-y, --yaml\` - Print YAML, which this command always does
 - \`--suite <name>\` - Suite to report on, from \`validation.suites\` in the config
+- \`--runs\` - Show only what \`vibe-validate run\` cached
+- \`--all\` - Show both
 
 ## Exit Codes
 
-- \`0\` - State file found and read successfully
-- \`1\` - State file not found or invalid
+- \`0\` - It reported, whatever the verdict, also when nothing is recorded (\`exists: false\`)
+- \`1\` - It could not report: a configuration, usage or git error
+
+To branch on the verdict, use \`vibe-validate validate --check\`: 0 passed, 1 a recorded failure, 2 no answer.
 
 ## Examples
 
@@ -334,38 +341,27 @@ The \`state\` command shows the current validation status without re-running val
 # Check current state
 vibe-validate state
 
-# See full error details
+# Add a readable summary
 vibe-validate state --verbose
 
-# Machine-readable output
-vibe-validate state --yaml
+# Another suite
+vibe-validate state --suite commit
 \`\`\`
 
-## Output Formats
+## Output
 
-### Standard Output
-\`\`\`
-✅ Validation Status: PASSED
-📅 Last validated: 2025-10-23T14:30:00Z
-🔑 Tree hash: 2b62c71a3f
-⏱️  Duration: 62.4s
-\`\`\`
-
-### Verbose Output
-Includes:
-- Full error messages
-- Stack traces (if available)
-- Failed step details
-- Recommendations for fixing
-
-### YAML Output
 \`\`\`yaml
-exists: true
-passed: true
-timestamp: 2025-10-23T14:30:00Z
+passed: false
+verdict: failed          # passed, failed or not-verified
+checkExitCode: 1         # what validate --check would exit with
+exists: true             # whether anything is recorded for this tree
+suite: default
 treeHash: 2b62c71a3f...
-duration: 62.4
+failedStep: unit
+phases:                  # every step, with the recorded errors of a failed one
 \`\`\`
+
+With nothing recorded for the tree it prints only \`exists: false\` and \`treeHash\`.
 
 ## When to Use
 
@@ -382,8 +378,8 @@ duration: 62.4
 
 ## Integration with Other Commands
 
-- \`vibe-validate validate\` - Run validation (creates state)
-- \`vibe-validate validate --check\` - Same as \`state\` but with different exit codes
+- \`vibe-validate validate\` - Run validation and record the result
+- \`vibe-validate validate --check\` - The same answer, given by the exit code
 - \`vibe-validate history list\` - View validation history timeline
 - \`vibe-validate history show <hash>\` - View state for specific tree hash
 
@@ -394,8 +390,8 @@ duration: 62.4
 # 1. Run validation
 vibe-validate validate
 
-# 2. If fails, see details
-vibe-validate state --verbose
+# 2. If it fails, see the errors
+vibe-validate state
 
 # 3. Fix errors
 
@@ -415,7 +411,7 @@ vibe-validate state --yaml
 ### Pre-commit check
 \`\`\`bash
 # Check if validation already passed
-if vibe-validate state --yaml | grep -q "passed: true"; then
+if vibe-validate validate --check; then
   echo "Validation already passed, skipping"
 else
   vibe-validate validate

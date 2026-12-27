@@ -31,6 +31,9 @@ export {
 export {
   stripGitEnv
 } from './git-env.js';
+export {
+  projectGitEnv
+} from './top-level.js';
 
 // Branch sync checking (safe, no auto-merge)
 export {
@@ -136,8 +139,8 @@ export {
 
 // Git staging detection (prevent partially staged files in pre-commit)
 export {
-  getStagedFiles,
-  getPartiallyStagedFiles
+  readCommit,
+  type Commit
 } from './staging.js';
 
 // Git tracking branch detection (check if current branch diverges from remote)

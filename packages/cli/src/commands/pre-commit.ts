@@ -5,32 +5,38 @@
  * This is the recommended workflow before committing code.
  */
 
+import { relative } from 'node:path';
+
 import {
   getRemoteBranch,
   getRemoteOrigin,
   getMainBranch,
   DEFAULT_SYNC_GUARD_MODE,
+  DEFAULT_SUITE,
   type SyncGuardMode
 } from '@vibe-validate/config';
 import {
   checkBranchSync,
   fetchRemoteRefs,
-  getPartiallyStagedFiles,
   getTrackingDivergence,
   getUpstreamRef,
   getGitTreeHash,
   isMergeInProgress,
   isRebaseInProgress,
+  readCommit,
   refKey,
+  type Commit,
   type RemoteRef
 } from '@vibe-validate/git';
-import { isToolAvailable } from '@vibe-validate/utils';
+import { isToolAvailable, toForwardSlash } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
 import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
+import { messageOf } from '../utils/ledger-answer.js';
 import { createPerfTimer } from '../utils/logger.js';
+import { inProjectDir } from '../utils/project-dir.js';
 import {
   selectToolsToRun,
   runSecretScan,
@@ -267,6 +273,17 @@ function handleScanResult(
 
 const COMMAND_NAME = 'pre-commit';
 
+/** What is being committed; without an answer from git, refuse the commit rather than assume it is nothing. */
+function readCommitOrExit(): Commit {
+  try {
+    return readCommit();
+  } catch (error) {
+    console.error(chalk.red('❌ Could not check for partially staged files'));
+    console.error(chalk.yellow(`   ${messageOf(error)}`));
+    process.exit(1);
+  }
+}
+
 export function preCommitCommand(program: Command): void {
   const cmd = program
     .command(COMMAND_NAME)
@@ -277,12 +294,15 @@ export function preCommitCommand(program: Command): void {
     .allowExcessArguments(true);
   addSuiteOption(cmd);
 
-  // eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 47 acceptable for pre-commit workflow orchestration (coordinates git sync, config loading, validation, and error handling)
   cmd.action(async (options) => {
     rejectTrailingSuite(cmd.args);
-    const programName = program.name();
-    // Where the hook's own time goes before validation starts (VV_DEBUG=1 prints it)
-    const timer = createPerfTimer(COMMAND_NAME);
+    // Before entering the project, whose repository can be another one
+    const commit = readCommitOrExit();
+    // eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 47 acceptable for pre-commit workflow orchestration (coordinates git sync, config loading, validation, and error handling)
+    await inProjectDir(async () => {
+      const programName = program.name();
+      // Where the hook's own time goes before validation starts (VV_DEBUG=1 prints it)
+      const timer = createPerfTimer(COMMAND_NAME);
       try {
         // Step 1: Load configuration (needed for git settings)
         const config = await loadConfig();
@@ -316,7 +336,7 @@ export function preCommitCommand(program: Command): void {
 
         // Step 3: Check for partially staged files
         console.log(chalk.blue('🔍 Checking for partially staged files...'));
-        const partiallyStagedFiles = getPartiallyStagedFiles();
+        const { partiallyStagedFiles } = commit;
 
         if (partiallyStagedFiles.length > 0) {
           console.error(chalk.red('❌ Partially staged files detected'));
@@ -406,7 +426,8 @@ export function preCommitCommand(program: Command): void {
           console.log(chalk.blue('\n🔒 Running secret scanning...'));
 
           // Determine which tools to run (autodetect or explicit command)
-          const toolsToRun = selectToolsToRun(secretScanning.scanCommand);
+          const stagedFiles = commit.stagedFiles.map((file) => toForwardSlash(relative(process.cwd(), file)));
+          const toolsToRun = selectToolsToRun(secretScanning.scanCommand, process.cwd(), stagedFiles);
 
           if (toolsToRun.length === 0) {
             console.warn(chalk.yellow('⚠️  No secret scanning tools configured or available'));
@@ -416,7 +437,7 @@ export function preCommitCommand(program: Command): void {
 
             // Run each tool
             for (const { tool, command } of toolsToRun) {
-              const result = runSecretScan(tool, command, verbose);
+              const result = runSecretScan(tool, command, verbose, commit.env);
               results.push(result);
 
               handleScanResult(result, tool, verbose, secretScanning.scanCommand);
@@ -446,7 +467,7 @@ export function preCommitCommand(program: Command): void {
         // Step 7: Run validation with caching AND locking
         console.log(chalk.blue('\n🔄 Running validation...'));
 
-        const result = await withValidationLock(
+        const { result } = await withValidationLock(
           {
             lockEnabled: true,  // Always enable locking for pre-commit
             waitEnabled: true,  // Always wait for running validation
@@ -454,33 +475,17 @@ export function preCommitCommand(program: Command): void {
             yaml: false,        // Pre-commit uses human-readable output
           },
           async ({ config, configDir, context, treeHashResult: lockTreeHashResult }) => {
-            // CRITICAL (Issue #129): Change to project root directory
-            // This ensures validation steps run in the project root (where config lives),
-            // not in process.cwd() where the user happens to be
-            const originalCwd = process.cwd();
-            try {
-              // Only chdir if configDir is different from current directory
-              if (configDir !== originalCwd) {
-                process.chdir(configDir);
-              }
-
-              return await runValidateWorkflow(config, {
-                force: false, // Respect cache by default
-                verbose,
-                yaml: false, // Pre-commit uses human-readable output
-                check: false,
-                context: {
-                  ...context,
-                  isPreCommit: true, // Signal this is pre-commit workflow
-                },
-                treeHashResult: lockTreeHashResult,
-              });
-            } finally {
-              // Always restore original directory, even on error
-              if (configDir !== originalCwd) {
-                process.chdir(originalCwd);
-              }
-            }
+            return runValidateWorkflow(config, {
+              command: 'pre-commit',
+              // --suite and hooks.preCommit.suite do not choose what runs yet
+              suite: DEFAULT_SUITE,
+              configDir,
+              force: false, // Respect cache by default
+              verbose,
+              yaml: false, // Pre-commit uses human-readable output
+              context,
+              treeHashResult: lockTreeHashResult,
+            });
           }
         );
 
@@ -503,6 +508,7 @@ export function preCommitCommand(program: Command): void {
         process.exit(1);
       }
     });
+  });
 }
 
 /**
@@ -519,7 +525,7 @@ The \`pre-commit\` command runs a comprehensive pre-commit workflow to ensure yo
 
 ## How It Works
 
-1. Checks for partially staged files (**fails** if detected)
+1. Checks for partially staged files in the repository being committed (**fails** if there are any, or if git cannot tell)
 2. Fetches only the refs the enabled sync guards need (one round-trip; skipped entirely when both are \`off\`)
 3. Checks if the current branch is behind its remote tracking branch (**warns** by default)
 4. Checks if the current branch is behind the base branch, e.g. origin/main (**warns** by default; skipped during a merge or rebase)
@@ -562,7 +568,7 @@ For hard enforcement, use \`vibe-validate sync-check\` in CI — it still exits 
 ## Exit Codes
 
 - \`0\` - Validation passed (and no sync guard set to \`block\` was violated)
-- \`1\` - Validation failed, secrets detected, files partially staged, a \`block\` sync guard was violated, or \`--suite\` was given after \`--\`
+- \`1\` - Validation failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, or \`--suite\` was given after \`--\`
 
 ## Examples
 

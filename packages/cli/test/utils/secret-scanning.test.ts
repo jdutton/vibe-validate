@@ -24,9 +24,6 @@ vi.mock('@vibe-validate/utils', () => ({
   safeExecSync: vi.fn(() => ''),
   safeExecFromString: vi.fn(() => ''),
 }));
-vi.mock('@vibe-validate/git', () => ({
-  getStagedFiles: vi.fn(() => []),
-}));
 
 // Test helpers - module scope (SonarQube requirement)
 async function mockToolAvailable(available: boolean): Promise<void> {
@@ -62,13 +59,8 @@ function expectWarningsNotToContain(spy: ReturnType<typeof vi.spyOn>, ...texts: 
   }
 }
 
-async function mockStagedFiles(files: string[]): Promise<void> {
-  const { getStagedFiles } = await import('@vibe-validate/git');
-  vi.mocked(getStagedFiles).mockReturnValue(files);
-}
-
-function getSecretlintCommand(): string {
-  const tools = detectSecretScanningTools('/test');
+function getSecretlintCommand(stagedFiles: string[]): string {
+  const tools = detectSecretScanningTools('/test', stagedFiles);
   const secretlint = tools.find(t => t.tool === 'secretlint');
   return secretlint?.defaultCommand ?? '';
 }
@@ -429,78 +421,59 @@ describe('secret-scanning', () => {
   });
 
   describe('detectSecretScanningTools - staged file optimization', () => {
-    beforeEach(async () => {
-      // Reset mocks
-      const { getStagedFiles } = await import('@vibe-validate/git');
-      vi.mocked(getStagedFiles).mockReset();
+    beforeEach(() => {
       vi.mocked(existsSync).mockReturnValue(true); // Assume secretlint config exists
     });
 
-    it('should use optimized command for < 20 files', async () => {
-      await mockStagedFiles(['src/file1.ts', 'src/file2.ts', 'src/file3.ts']);
-      expect(getSecretlintCommand()).toBe('npx secretlint src/file1.ts src/file2.ts src/file3.ts');
+    it('should use optimized command for < 20 files', () => {
+      expect(getSecretlintCommand(['src/file1.ts', 'src/file2.ts', 'src/file3.ts'])).toBe('npx secretlint src/file1.ts src/file2.ts src/file3.ts');
     });
 
-    it('should fall back to scan all for > 100 files', async () => {
+    it('should fall back to scan all for > 100 files', () => {
       const manyFiles = Array.from({ length: 101 }, (_, i) => `src/file${i}.ts`);
-      await mockStagedFiles(manyFiles);
-      expect(getSecretlintCommand()).toBe('npx secretlint .');
+      expect(getSecretlintCommand(manyFiles)).toBe('npx secretlint .');
     });
 
-    it('should fall back to scan all when command exceeds 4000 chars', async () => {
+    it('should fall back to scan all when command exceeds 4000 chars', () => {
       // Create 15 files with very long names (each ~300 chars)
       // Total command will be > 4000 chars
       const longNameBase = 'a'.repeat(250);
       const hugeFiles = Array.from({ length: 15 }, (_, i) =>
         `src/very/deep/nested/path/structure/${longNameBase}_file${i}.ts`
       );
-      await mockStagedFiles(hugeFiles);
 
       // Should fall back because command would be > 4000 chars
-      expect(getSecretlintCommand()).toBe('npx secretlint .');
+      expect(getSecretlintCommand(hugeFiles)).toBe('npx secretlint .');
     });
 
-    it('should fall back to scan all when files contain spaces', async () => {
-      await mockStagedFiles(['src/file with spaces.ts', 'src/another file.ts']);
+    it('should fall back to scan all when files contain spaces', () => {
       // Should fall back because safeExecFromString doesn't support quotes
-      expect(getSecretlintCommand()).toBe('npx secretlint .');
+      expect(getSecretlintCommand(['src/file with spaces.ts', 'src/another file.ts'])).toBe('npx secretlint .');
     });
 
-    it('should fall back to scan all when no staged files', async () => {
-      await mockStagedFiles([]);
-      expect(getSecretlintCommand()).toBe('npx secretlint .');
+    it('should fall back to scan all when no staged files', () => {
+      expect(getSecretlintCommand([])).toBe('npx secretlint .');
     });
 
-    it('should fall back to scan all when only binary files staged', async () => {
-      await mockStagedFiles(['image.png', 'video.mp4', 'archive.zip']);
-      expect(getSecretlintCommand()).toBe('npx secretlint .');
+    it('should fall back to scan all when only binary files staged', () => {
+      expect(getSecretlintCommand(['image.png', 'video.mp4', 'archive.zip'])).toBe('npx secretlint .');
     });
 
-    it('should filter out binary files but scan text files', async () => {
-      await mockStagedFiles(['src/code.ts', 'image.png', 'readme.md', 'video.mp4']);
+    it('should filter out binary files but scan text files', () => {
       // Should only scan text files
-      expect(getSecretlintCommand()).toBe('npx secretlint src/code.ts readme.md');
+      expect(getSecretlintCommand(['src/code.ts', 'image.png', 'readme.md', 'video.mp4'])).toBe('npx secretlint src/code.ts readme.md');
     });
 
-    it('should fall back to scan all when getStagedFiles throws error', async () => {
-      const { getStagedFiles } = await import('@vibe-validate/git');
-      vi.mocked(getStagedFiles).mockImplementation(() => {
-        throw new Error('Git not available');
-      });
-      expect(getSecretlintCommand()).toBe('npx secretlint .');
-    });
-
-    it('should handle exactly 100 files (boundary case)', async () => {
+    it('should handle exactly 100 files (boundary case)', () => {
       const exactlyHundred = Array.from({ length: 100 }, (_, i) => `file${i}.ts`);
-      await mockStagedFiles(exactlyHundred);
 
       // Should still use optimized command (threshold is >100, not >=100)
-      const command = getSecretlintCommand();
+      const command = getSecretlintCommand(exactlyHundred);
       expect(command).toContain('file0.ts');
       expect(command).not.toBe('npx secretlint .');
     });
 
-    it('should handle exactly 4000 char command (boundary case)', async () => {
+    it('should handle exactly 4000 char command (boundary case)', () => {
       // Calculate file name length to get command exactly at 4000 chars
       // "npx secretlint " = 16 chars
       // Each file: "src/fileXXX.ts " (space separated)
@@ -514,10 +487,9 @@ describe('secret-scanning', () => {
       const files = Array.from({ length: numFiles }, (_, i) =>
         `src/${'a'.repeat(fileNameLength - 8)}${i}.ts` // -8 for "src/" and "X.ts"
       );
-      await mockStagedFiles(files);
 
       // Command at exactly 4000 should still work
-      const command = getSecretlintCommand();
+      const command = getSecretlintCommand(files);
       expect(command.length).toBeLessThanOrEqual(4000);
     });
   });

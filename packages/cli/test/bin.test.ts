@@ -240,12 +240,12 @@ describe('bin.ts - CLI entry point', () => {
       const sections: Record<string, readonly string[]> = {
         'Markdown headers': ['# vibe-validate CLI Reference', '> Agent-friendly validation framework', '## Usage', '## Commands'],
         'exit codes for all commands': ['**Exit codes:**', '- `0` - Validation passed (or cached pass)', '- `1` - Validation failed, or a configuration or usage error', '- `2` - With --check only: no recorded result for this tree','- `0` - Configuration created successfully', '- `0` - Up to date or no remote tracking', '- `1` - Branch is behind (needs merge)'],
-        '"What it does" sections': ['What it does:', 'Calculates git tree hash of working directory', 'Checks if hash matches cached state', 'Creates vibe-validate.config.yaml in project root', 'Checks for partially staged files (fails if detected)', 'Runs validate'],
-        'file locations created/modified': ['Creates/modifies:', 'Git notes under refs/notes/vibe-validate/validate', 'vibe-validate.config.yaml (always)', '.husky/pre-commit (with --setup-hooks)', '.github/workflows/validate.yml'],
+        '"What it does" sections': ['What it does:', 'Calculates git tree hash of working directory', 'Asks the ledger which steps of the suite already passed on it', 'Creates vibe-validate.config.yaml in project root', 'Checks for partially staged files in the repository being committed', 'Runs validate'],
+        'file locations created/modified': ['Creates/modifies:', 'The ledger, under refs/vibe-validate/ledger', 'vibe-validate.config.yaml (always)', '.husky/pre-commit (with --setup-hooks)', '.github/workflows/validate.yml'],
         'examples for commands': ['Examples:', 'vibe-validate validate              # Use cache if available', 'vibe-validate validate --force      # Always run validation', 'vibe-validate init --template typescript-nodejs', 'vibe-validate doctor         # Run diagnostics'],
         'error recovery guidance': ['**Error recovery:**', 'If **branch behind**:', 'git merge origin/main', 'If **validation failed**:', 'Fix errors shown in output'],
         '"When to use" guidance': ['When to use:', 'Run before every commit to ensure code is validated and in sync', 'Debug why validation is cached/not cached', 'Diagnose setup issues or verify environment'],
-        'FILES section': ['## Files', 'vibe-validate.config.yaml', 'refs/notes/vibe-validate/validate', '.github/workflows/validate.yml', '.husky/pre-commit'],
+        'FILES section': ['## Files', 'vibe-validate.config.yaml', 'refs/vibe-validate/ledger', '.github/workflows/validate.yml', '.husky/pre-commit'],
         'COMMON WORKFLOWS section': ['## Common Workflows', '### First-time setup', 'vibe-validate init --template typescript-nodejs --setup-workflow', '### Before every commit (recommended)', 'vibe-validate pre-commit', '### After PR merge', 'vibe-validate cleanup', '### Check validation state', 'vibe-validate state --verbose', '### Force re-validation', 'vibe-validate validate --force'],
         'EXIT CODES section': ['## Exit Codes', '| `0` | Success |', '| `1` | Failure (validation failed, sync check failed, invalid config) |', '| `2` | Error (git command failed, file system error) |'],
         'CACHING section': ['## Caching', '**Cache key**: Git tree hash of your tracked + untracked files', '**Cache hit**: Validation skipped (sub-second)', '**Cache miss**: Full validation runs (~60-90s)', '**Invalidation**: Any change to a file the key covers', '**Not covered**: ignored paths'],
@@ -726,7 +726,7 @@ git:
         logCommandFailure(testDir, ['validate'], cachedRun, 0, 'Cache bypass test - cached run');
       }
       expect(cachedRun.code).toBe(0);
-      expect(cachedRun.stdout).toContain('passed for this code');
+      expect(cachedRun.stdout).toContain('(0 executed, 1 cached)');
       expect(cachedRun.stdout).not.toContain('phase_start');
 
       // 3. Third run with --force - should bypass cache
@@ -736,7 +736,7 @@ git:
       }
       expect(forcedRun.code).toBe(0);
       expect(forcedRun.stdout).toContain('phase_start: Test Phase');
-      expect(forcedRun.stdout).not.toContain('passed for this code');
+      expect(forcedRun.stdout).not.toContain('(0 executed, 1 cached)');
     }, 180000);
 
     it('should set VV_FORCE_EXECUTION=1 when validate --force is used', async () => {
@@ -782,14 +782,14 @@ git:
       // 2. Second run without force - should use cache
       const cachedRun = await executeCLI(binPath, testDir, ['validate'], 60000);
       expect(cachedRun.code).toBe(0);
-      expect(cachedRun.stdout).toContain('passed for this code');
+      expect(cachedRun.stdout).toContain('(0 executed, 1 cached)');
       expect(cachedRun.stdout).not.toContain('phase_start');
 
       // 3. Third run with VV_FORCE_EXECUTION=1 env var - should bypass cache
       const forceRun = await executeCLI(binPath, testDir, ['validate'], 60000, { VV_FORCE_EXECUTION: '1' });
       expect(forceRun.code).toBe(0);
       expect(forceRun.stdout + forceRun.stderr).toContain('phase_start: Test Phase');
-      expect(forceRun.stdout + forceRun.stderr).not.toContain('passed for this code');
+      expect(forceRun.stdout + forceRun.stderr).not.toContain('(0 executed, 1 cached)');
     }, 180000);
 
     it('should propagate VV_FORCE_EXECUTION to nested vv run commands in validation', async () => {
@@ -812,7 +812,7 @@ git:
       // Second run without force - nested command should hit cache
       const cachedRun = await executeCLI(binPath, testDir, ['validate'], 60000);
       expect(cachedRun.code).toBe(0);
-      expect(cachedRun.stdout).toContain('passed for this code');
+      expect(cachedRun.stdout).toContain('(0 executed, 1 cached)');
 
       // Third run with --force - should propagate to nested vv run
       const forcedRun = await executeCLI(binPath, testDir, ['validate', '--force'], 60000);

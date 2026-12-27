@@ -455,7 +455,7 @@ export interface StagedIndexOptions {
 }
 
 /** Where the repository lives, as git itself spells it. */
-interface RepositoryLocation {
+export interface RepositoryLocation {
   /** Absolute path to the git directory (`--absolute-git-dir`). */
   gitDir: string;
   /** Absolute path to the working tree's top level (`--show-toplevel`). */
@@ -494,7 +494,7 @@ interface RepositoryLocation {
  * @returns The git directory and working-tree root
  * @throws When git cannot answer — not a repository, or not a work tree
  */
-function discoverRepository(
+export function discoverRepository(
   discovery: { timeout: number; cwd: string | undefined; scrubGitEnv: boolean },
 ): RepositoryLocation {
   // CRITICAL: `--absolute-git-dir`, never plain `--git-dir`, which returns a

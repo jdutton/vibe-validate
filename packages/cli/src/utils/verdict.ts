@@ -10,6 +10,7 @@
  * | `state` | it reported | - | - | - |
  */
 
+import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
 import type { Decision, UncoveredReason, WithholdReason } from '@vibe-validate/history';
 
@@ -17,6 +18,7 @@ import type { LockInfo } from './pid-lock.js';
 
 const NOT_VERIFIED = 'not-verified';
 const NOT_A_REPOSITORY = 'not-a-git-repository';
+const NOT_HASHED = 'tree-not-hashed';
 
 export type Verdict = 'passed' | 'failed' | 'not-verified';
 
@@ -32,7 +34,9 @@ export type Outcome =
   | { kind: 'lock-held'; holder: Pick<LockInfo, 'pid' | 'startTime' | 'treeHash'> }
   | { kind: 'dependency-check-failed' }
   /** `--check` outside a repository: there is no ledger to read */
-  | { kind: 'not-a-git-repository' };
+  | { kind: 'not-a-git-repository' }
+  /** `--check` when git could not hash the tree: there is nothing to look up */
+  | { kind: 'tree-not-hashed'; cause: string };
 
 /** The requested steps, in config order. */
 type RequiredSteps = ReadonlyArray<{ fingerprint: string; name: string }>;
@@ -44,7 +48,8 @@ export type NotRecorded =
   | { reason: Extract<WithholdReason, 'unlocked'>; why: string }
   | { reason: Extract<WithholdReason, 'no-lock' | 'lock-lost'> }
   | { reason: 'write-failed'; cause: string }
-  | { reason: 'not-a-git-repository' };
+  | { reason: 'not-a-git-repository' }
+  | { reason: 'tree-not-hashed'; cause: string };
 
 /** What of a run reached the ledger, as the result document shows it. */
 export interface RecordingStatus {
@@ -77,9 +82,9 @@ export function outcomeOf(required: RequiredSteps, decision: Decision): Outcome 
   };
 }
 
-/** The runner decides whether its run passed; a run with no steps verified nothing, so it is never a pass. */
+/** The runner decides whether its run passed; a run that executed no step and answered none from the ledger verified nothing, so it is never a pass. */
 export function executedVerdict(run: Pick<ValidationResult, 'passed' | 'phases'>): 0 | 1 {
-  return run.passed && run.phases?.some(({ steps }) => steps.length > 0) ? 0 : 1;
+  return run.passed && run.phases?.some(({ steps }) => steps.some(({ provenance }) => provenance === 'executed' || provenance === 'cached')) ? 0 : 1;
 }
 
 export function verdictOf(outcome: Outcome): Verdict {
@@ -94,6 +99,7 @@ export function verdictOf(outcome: Outcome): Verdict {
       return outcome.recordedFailure ? 'failed' : NOT_VERIFIED;
     case 'lock-held':
     case NOT_A_REPOSITORY:
+    case NOT_HASHED:
       return NOT_VERIFIED;
   }
 }
@@ -111,10 +117,12 @@ export function checkExitCodeFor(outcome: Outcome): 0 | 1 | 2 {
   return CHECK_EXIT_CODES[verdictOf(outcome)];
 }
 
+const NOTHING_WRITTEN: ReadonlySet<NotRecorded['reason']> = new Set(['write-failed', NOT_A_REPOSITORY, NOT_HASHED] as const);
+
 /** What of a run was recorded, given every reason something was not. */
 export function recordingStatus(notRecorded: readonly NotRecorded[]): RecordingStatus {
   if (notRecorded.length === 0) return { recorded: 'all' };
-  const nothingWritten = notRecorded.some(({ reason }) => reason === 'write-failed' || reason === NOT_A_REPOSITORY);
+  const nothingWritten = notRecorded.some(({ reason }) => NOTHING_WRITTEN.has(reason));
   const changedPaths = notRecorded.flatMap((entry) => (entry.reason === 'tree-changed' ? entry.changedPaths : []));
   return {
     recorded: nothingWritten ? 'none' : 'failures-only',
@@ -135,10 +143,14 @@ function describePaths(paths: readonly string[]): string {
   return paths.slice(0, MAX_PATHS_IN_LINE).join(', ') + (more > 0 ? ` and ${more} more` : '');
 }
 
+function describeNotHashed(cause: string): string {
+  return `the tree could not be hashed: ${cause}`;
+}
+
 function describeNotRecorded(entry: NotRecorded): string {
   switch (entry.reason) {
     case 'tree-changed':
-      return `not recorded: the tree changed during the run: ${describePaths(entry.changedPaths)}`;
+      return ['not recorded: the tree changed during the run', ...(entry.changedPaths.length > 0 ? [describePaths(entry.changedPaths)] : [])].join(': ');
     case 'submodule-state-unknown':
       return `not recorded: submodule state unknown: ${entry.cause}`;
     case 'unlocked':
@@ -151,7 +163,13 @@ function describeNotRecorded(entry: NotRecorded): string {
       return `not recorded: write-failed: ${entry.cause}`;
     case NOT_A_REPOSITORY:
       return 'not recorded: not a git repository';
+    case NOT_HASHED:
+      return `not recorded: ${describeNotHashed(entry.cause)}`;
   }
+}
+
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 /** Everything the verdict line says in parentheses after the counts, in order. */
@@ -161,8 +179,10 @@ export function verdictReasons(report: {
   advisoryFailures?: readonly string[];
   dependencyCheckSkipped?: boolean;
   nothingToRetry?: boolean;
+  /** How many steps `runScope` left out of a run */
+  leftOutByRunScope?: number;
 }): string[] {
-  const { outcome, notRecorded = [], advisoryFailures = [] } = report;
+  const { outcome, notRecorded = [], advisoryFailures = [], leftOutByRunScope = 0 } = report;
   const reasons: string[] = [];
   if (outcome.kind === 'lock-held') {
     const { pid, startTime, treeHash } = outcome.holder;
@@ -170,11 +190,18 @@ export function verdictReasons(report: {
   }
   if (outcome.kind === 'uncovered') reasons.push(...outcome.reasons);
   if (outcome.kind === NOT_A_REPOSITORY) reasons.push('not a git repository');
+  if (outcome.kind === NOT_HASHED) reasons.push(describeNotHashed(outcome.cause));
   if (outcome.kind === 'dependency-check-failed') reasons.push('dependency lock check failed; nothing executed');
   if (report.nothingToRetry) reasons.push('nothing to retry');
-  if (advisoryFailures.length > 0) reasons.push(`${advisoryFailures.length} advisory failure${advisoryFailures.length === 1 ? '' : 's'}`);
+  if (leftOutByRunScope > 0) reasons.push(`${counted(leftOutByRunScope, 'step')} left out by runScope`);
+  if (advisoryFailures.length > 0) reasons.push(counted(advisoryFailures.length, 'advisory failure'));
   if (report.dependencyCheckSkipped) reasons.push('dependency lock check skipped');
-  return [...reasons, ...notRecorded.map(describeNotRecorded)];
+  return [...reasons, ...notRecorded.map((entry) => describeNotRecorded(entry))];
+}
+
+/** Git's own errors can span lines. */
+function onOneLine(text: string): string {
+  return text.split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
 }
 
 export function formatVerdictLine(input: {
@@ -188,7 +215,24 @@ export function formatVerdictLine(input: {
 }): string {
   const { verdict, suite, tree, node, executed, cached, reasons } = input;
   const line = `${verdict} suite=${suite} tree=${shortTree(tree)} node=${node} (${executed} executed, ${cached} cached)`;
-  return [line, ...reasons.map((reason) => `(${reason})`)].join(' ');
+  return [line, ...reasons.map((reason) => `(${onOneLine(reason)})`)].join(' ');
+}
+
+const VERDICT_WORDS = { passed: 'PASSED', failed: 'FAILED', [NOT_VERIFIED]: 'NOT VERIFIED' } as const;
+
+/** The verdict line of a result document, whose steps say what executed and what was cached. */
+export function verdictLineOf(document: ValidationResult, reasons: readonly string[]): string {
+  const steps = (document.phases ?? []).flatMap((phase) => phase.steps);
+  const count = (provenance: string): number => steps.filter((step) => step.provenance === provenance).length;
+  return formatVerdictLine({
+    verdict: VERDICT_WORDS[document.verdict ?? NOT_VERIFIED],
+    suite: document.suite ?? DEFAULT_SUITE,
+    tree: document.treeHash ?? 'unknown',
+    node: document.runtime?.node ?? process.version,
+    executed: count('executed'),
+    cached: count('cached'),
+    reasons,
+  });
 }
 
 function describeRecordedOutcome({ runId, outcome }: Extract<UncoveredReason, { code: 'failed' }>): string {

@@ -6,7 +6,8 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { safeExecResult } from '../../utils/dist/safe-exec.js';
+import { executePnpmCommand } from '../../utils/dist/package-manager.js';
+import { CommandExecutionError } from '../../utils/dist/safe-exec.js';
 
 export const BASELINE_FILE = join('.github', '.jscpd-baseline.json');
 
@@ -66,21 +67,18 @@ export function runJscpd(): JscpdReport {
   // A report left by an earlier run must not stand in for a scan that crashed
   rmSync(reportPath, { force: true });
 
-  const result = safeExecResult('npx', ['jscpd', ...JSCPD_ARGS], { encoding: 'utf-8', stdio: 'pipe' });
-  const fail = (problem: string): never => {
-    const details = [
-      `jscpd ${problem} (exit code ${result.status})`,
-      result.error?.message,
-      result.stderr.toString().trim(),
-      result.stdout.toString().trim().slice(-2000),
-    ];
-    throw new Error(details.filter(Boolean).join('\n'));
-  };
+  // Not npx: on Windows, npm 11.21's npx resolves pnpm's jscpd shim to a path outside node_modules.
+  // Finding duplication exits 0 (jscpd's --exitCode, not passed here, would change that).
+  try {
+    executePnpmCommand(['exec', 'jscpd', ...JSCPD_ARGS]);
+  } catch (error) {
+    if (!(error instanceof CommandExecutionError)) throw error;
+    const output = [error.stderr, error.stdout].map((text) => text.toString().trim().slice(-2000));
+    throw new Error([`jscpd did not complete (exit code ${error.status})`, ...output].filter(Boolean).join('\n'));
+  }
 
-  // Finding duplication exits 0 (jscpd's --exitCode, not passed here, would change that)
-  if (result.status !== 0) return fail('did not complete');
-  if (!existsSync(reportPath)) return fail(`wrote no report at ${reportPath}`);
+  if (!existsSync(reportPath)) throw new Error(`jscpd wrote no report at ${reportPath}`);
   const report = JSON.parse(readFileSync(reportPath, 'utf-8')) as Partial<JscpdReport>;
-  if (!Array.isArray(report.duplicates)) return fail(`wrote a report with no clone list at ${reportPath}`);
+  if (!Array.isArray(report.duplicates)) throw new Error(`jscpd wrote a report with no clone list at ${reportPath}`);
   return report as JscpdReport;
 }

@@ -58,7 +58,7 @@ const resultWithPhases = createValidationResult({
 
 **Real examples from codebase:**
 - `createMockConfig()` - [`packages/cli/test/commands/pre-commit.test.ts`](../../packages/cli/test/commands/pre-commit.test.ts)
-- `createValidationRun()` - [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts)
+- `createLedgerConfig()` - [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts)
 - `createPRData()` - [`packages/cli/test/services/github-fetcher.test.ts`](../../packages/cli/test/services/github-fetcher.test.ts)
 
 ### 2. Setup Functions - `setup*()`
@@ -120,7 +120,7 @@ expectValidationResult(result, { passed: false, errorCount: 2 });
 
 **Real examples from codebase:**
 - `expectCleanupBehavior()` - [`packages/git/test/post-merge-cleanup.test.ts`](../../packages/git/test/post-merge-cleanup.test.ts)
-- `expectConsoleOutput()` - [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts)
+- `expectYamlOutput()` - [`packages/cli/test/commands/validate-test-helpers.ts`](../../packages/cli/test/commands/validate-test-helpers.ts)
 - `expectSingleError()` - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts)
 
 ### 4. Execution Helpers - `run*()` / `execute*()`
@@ -203,7 +203,7 @@ Create `test/helpers/*.ts` when helpers are used across multiple test files.
 packages/cli/
 ├── test/
 │   ├── helpers/
-│   │   ├── validation-test-helpers.ts    # Validation-related helpers
+│   │   ├── ledger-repo.ts                # Real repository with recorded results
 │   │   └── commander-test-setup.ts       # Commander setup utilities
 │   ├── commands/
 │   │   ├── validate.test.ts
@@ -216,7 +216,7 @@ packages/cli/
 - Utilities that don't belong in inline helpers
 
 **Examples from codebase:**
-- [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts) - Used across multiple validation tests
+- [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts) - Used across multiple validation tests
 - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts) - Complex sandbox test utilities
 
 ### What NOT to Create
@@ -557,5 +557,5 @@ Following these patterns ensures:
 
 **See actual implementations in:**
 - [`packages/cli/test/commands/pre-commit.test.ts`](../../packages/cli/test/commands/pre-commit.test.ts) (25 helpers)
-- [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts) (shared helpers)
+- [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts) (shared helpers)
 - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts) (complex helpers)

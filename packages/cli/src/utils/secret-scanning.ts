@@ -9,7 +9,6 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { getStagedFiles } from '@vibe-validate/git';
 import { isToolAvailable, safeExecFromString } from '@vibe-validate/utils';
 import chalk from 'chalk';
 
@@ -59,105 +58,96 @@ const MAX_FILE_COUNT = 100;
 /**
  * Get optimal secretlint command that scans only staged files (pre-commit context).
  * Falls back to scanning all files if:
- * - No git context or no staged files
+ * - No staged files
  * - Too many files (>100)
  * - Command would be too long (>4000 chars for Windows compatibility)
  * - Files contain spaces (safeExecFromString limitation)
  */
-function getSecretlintCommandForStaged(cwd: string = process.cwd()): string {
-  try {
-    // Get staged files using existing git utilities
-    const stagedFiles = getStagedFiles(cwd);
-
-    if (stagedFiles.length === 0) {
-      // No staged files - fall back to scanning all
-      return DEFAULT_SECRETLINT_COMMAND;
-    }
-
-    // Filter to text files (skip binaries, images, etc.)
-    const textFiles = stagedFiles.filter((file: string) => {
-      const ext = file.toLowerCase().split('.').pop() ?? '';
-      const binaryExtensions = [
-        'png',
-        'jpg',
-        'jpeg',
-        'gif',
-        'bmp',
-        'ico',
-        'svg',
-        'pdf',
-        'zip',
-        'tar',
-        'gz',
-        'bz2',
-        '7z',
-        'rar',
-        'exe',
-        'dll',
-        'so',
-        'dylib',
-        'bin',
-        'woff',
-        'woff2',
-        'ttf',
-        'eot',
-        'otf',
-        'mp3',
-        'mp4',
-        'avi',
-        'mov',
-        'wmv',
-      ];
-      return !binaryExtensions.includes(ext);
-    });
-
-    if (textFiles.length === 0) {
-      // Only binary files staged - scan all (secretlint will skip binaries anyway)
-      return DEFAULT_SECRETLINT_COMMAND;
-    }
-
-    // Check file count threshold (>100 files = fall back to scan all)
-    if (textFiles.length > MAX_FILE_COUNT) {
-      return DEFAULT_SECRETLINT_COMMAND;
-    }
-
-    // Check if any files have spaces (safeExecFromString limitation)
-    // If so, fall back to scanning all files
-    const hasSpaces = textFiles.some((f: string) => f.includes(' '));
-    if (hasSpaces) {
-      // Fall back to scanning all - rare case (spaces in source file names)
-      return DEFAULT_SECRETLINT_COMMAND;
-    }
-
-    // Build command with file paths as arguments (safe - no shell execution)
-    // No quotes needed since we verified no spaces above
-    const files = textFiles.join(' ');
-    const command = `npx secretlint ${files}`;
-
-    // Check command length (Windows has ~8191 char limit, use 4000 for safety)
-    if (command.length > MAX_COMMAND_LENGTH) {
-      // Command too long - fall back to scanning all
-      return DEFAULT_SECRETLINT_COMMAND;
-    }
-
-    return command;
-  } catch {
-    // Git not available or error getting staged files
-    // Fall back to scanning all files
+function getSecretlintCommandForStaged(stagedFiles: string[]): string {
+  if (stagedFiles.length === 0) {
+    // No staged files - fall back to scanning all
     return DEFAULT_SECRETLINT_COMMAND;
   }
+
+  // Filter to text files (skip binaries, images, etc.)
+  const textFiles = stagedFiles.filter((file: string) => {
+    const ext = file.toLowerCase().split('.').pop() ?? '';
+    const binaryExtensions = [
+      'png',
+      'jpg',
+      'jpeg',
+      'gif',
+      'bmp',
+      'ico',
+      'svg',
+      'pdf',
+      'zip',
+      'tar',
+      'gz',
+      'bz2',
+      '7z',
+      'rar',
+      'exe',
+      'dll',
+      'so',
+      'dylib',
+      'bin',
+      'woff',
+      'woff2',
+      'ttf',
+      'eot',
+      'otf',
+      'mp3',
+      'mp4',
+      'avi',
+      'mov',
+      'wmv',
+    ];
+    return !binaryExtensions.includes(ext);
+  });
+
+  if (textFiles.length === 0) {
+    // Only binary files staged - scan all (secretlint will skip binaries anyway)
+    return DEFAULT_SECRETLINT_COMMAND;
+  }
+
+  // Check file count threshold (>100 files = fall back to scan all)
+  if (textFiles.length > MAX_FILE_COUNT) {
+    return DEFAULT_SECRETLINT_COMMAND;
+  }
+
+  // Check if any files have spaces (safeExecFromString limitation)
+  // If so, fall back to scanning all files
+  const hasSpaces = textFiles.some((f: string) => f.includes(' '));
+  if (hasSpaces) {
+    // Fall back to scanning all - rare case (spaces in source file names)
+    return DEFAULT_SECRETLINT_COMMAND;
+  }
+
+  // Build command with file paths as arguments (safe - no shell execution)
+  // No quotes needed since we verified no spaces above
+  const files = textFiles.join(' ');
+  const command = `npx secretlint ${files}`;
+
+  // Check command length (Windows has ~8191 char limit, use 4000 for safety)
+  if (command.length > MAX_COMMAND_LENGTH) {
+    // Command too long - fall back to scanning all
+    return DEFAULT_SECRETLINT_COMMAND;
+  }
+
+  return command;
 }
 
 /**
  * Detect available secret scanning tools and their configurations
  */
-export function detectSecretScanningTools(cwd: string = process.cwd()): ToolDetection[] {
+export function detectSecretScanningTools(cwd: string = process.cwd(), stagedFiles: string[] = []): ToolDetection[] {
   const gitleaksAvailable = isToolAvailable('gitleaks');
   const gitleaksConfigured = hasGitleaksConfig(cwd);
   const secretlintConfigured = hasSecretlintConfig(cwd);
 
   // Get optimal secretlint command (staged files if available)
-  const secretlintCommand = getSecretlintCommandForStaged(cwd);
+  const secretlintCommand = getSecretlintCommandForStaged(stagedFiles);
 
   return [
     {
@@ -180,7 +170,8 @@ export function detectSecretScanningTools(cwd: string = process.cwd()): ToolDete
  */
 export function selectToolsToRun(
   scanCommand: string | undefined,
-  cwd: string = process.cwd()
+  cwd: string = process.cwd(),
+  stagedFiles: string[] = []
 ): { tool: SecretScanningTool; command: string }[] {
   // If explicit scanCommand provided (not "autodetect"), use it
   if (scanCommand && scanCommand !== 'autodetect') {
@@ -190,7 +181,7 @@ export function selectToolsToRun(
   }
 
   // Autodetect mode
-  const tools = detectSecretScanningTools(cwd);
+  const tools = detectSecretScanningTools(cwd, stagedFiles);
   const toRun: { tool: SecretScanningTool; command: string }[] = [];
 
   // Check gitleaks
@@ -283,11 +274,14 @@ function toSafeString(value: unknown): string {
 
 /**
  * Run a secret scanning command
+ *
+ * @param env - Its environment: a scanner may ask git what is being committed
  */
 export function runSecretScan(
   tool: SecretScanningTool,
   command: string,
-  verbose: boolean = false
+  verbose: boolean = false,
+  env: NodeJS.ProcessEnv = process.env
 ): ScanResult {
   const startTime = Date.now();
 
@@ -329,6 +323,7 @@ export function runSecretScan(
     const result = safeExecFromString(command, {
       encoding: 'utf8',
       stdio: 'pipe',
+      env,
     });
 
     const duration = Date.now() - startTime;

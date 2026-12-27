@@ -82,6 +82,15 @@ function hasValidateScript(projectDir: string): boolean {
   }
 }
 
+function withSuite(command: string, suite: string): string {
+  return suite === DEFAULT_SUITE ? command : `${command} --suite ${suite}`;
+}
+
+/** The command that shows what is recorded of `suite`, errors included. */
+export function stateCommandFor(suite: string): string {
+  return withSuite(`${getCommandName()} state`, suite);
+}
+
 /**
  * The command that validates `suite` in this project: its package manager's
  * form when there is a `validate` script to run, else vv itself (vv also runs
@@ -89,6 +98,5 @@ function hasValidateScript(projectDir: string): boolean {
  */
 export function validateCommandFor(suite: string, projectDir: string = process.cwd()): string {
   if (hasValidateScript(projectDir)) return getValidateCommand(detectPackageManager(projectDir), suite);
-  const command = `${getCommandName()} validate`;
-  return suite === DEFAULT_SUITE ? command : `${command} --suite ${suite}`;
+  return withSuite(`${getCommandName()} validate`, suite);
 }

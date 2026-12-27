@@ -4,7 +4,7 @@
  */
 
 import { validateConfig, type VibeValidateConfig } from '@vibe-validate/config';
-import type { ValidationResult } from '@vibe-validate/core';
+import type { StepResult, ValidationResult } from '@vibe-validate/core';
 import type { TreeHash, TreeHashResult } from '@vibe-validate/git';
 import { decide, serializeRecord, type Decision, type LedgerRecord } from '@vibe-validate/history';
 
@@ -53,7 +53,7 @@ export function createRequest(suite = 'default', hash = createTreeHash()): Built
 export function recordFor(
   request: BuiltRequest,
   outcomes: Record<string, string>,
-  overrides: { runId?: string; runtimeKey?: string; extraction?: unknown } = {},
+  overrides: { runId?: string; runtimeKey?: string; extraction?: StepResult['extraction'] } = {},
 ): LedgerRecord {
   return {
     v: 1,
@@ -65,7 +65,7 @@ export function recordFor(
     tree: request.decision.tree,
     submodules: request.decision.submodules,
     runtimeKey: overrides.runtimeKey ?? request.decision.runtimeKey,
-    runtime: request.decision.runtime,
+    runtime: { ...request.decision.runtime },
     steps: Object.entries(outcomes).map(([name, outcome]) => ({
       fingerprint: request.fingerprints.get(name) ?? `unknown step ${name}`,
       name,
@@ -76,14 +76,14 @@ export function recordFor(
       provenance: 'executed',
       ...(outcome === 'failed' && overrides.extraction ? { extraction: overrides.extraction } : {}),
     })),
-  } as LedgerRecord;
+  };
 }
 
 /** Decide `request` from a note holding `records`, oldest first; no records means no note. */
 export function decideFrom(request: BuiltRequest, ...records: LedgerRecord[]): Decision {
   const note = records.length === 0
     ? ({ kind: 'missing' } as const)
-    : ({ kind: 'bytes', bytes: Buffer.from(records.map(serializeRecord).join('\n')) } as const);
+    : ({ kind: 'bytes', bytes: Buffer.from(records.map((record) => serializeRecord(record)).join('\n')) } as const);
   return decide(request.decision, note);
 }
 

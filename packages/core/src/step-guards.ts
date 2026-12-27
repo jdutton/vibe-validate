@@ -55,19 +55,48 @@ export function selectSteps(steps: readonly ValidationStep[], plan: RunPlan | un
   return plan ? steps.filter(step => plan.execute.has(step.name) || plan.cached.has(step.name)) : [...steps];
 }
 
-/** Remember a step that did not pass, so its dependents do not run */
-export function noteStepResult(run: RunContext, result: StepResult): void {
-  if (result.passed !== true && result.provenance !== 'cached' && !run.notPassed.has(result.name)) {
-    run.notPassed.set(result.name, result.name);
+/**
+ * Determine if a step should be skipped based on its runScope and the current environment.
+ *
+ * - `runScope: 'ci'` — only runs in CI, skipped locally
+ * - `runScope: 'local'` — only runs locally, skipped in CI
+ * - No `runScope` (undefined) — runs everywhere (backwards compatible)
+ *
+ * @param runScope - The step's runScope setting
+ * @param isCI - Whether the current environment is CI
+ * @returns true if the step should be skipped
+ *
+ * @public
+ */
+export function shouldSkipByRunScope(runScope: 'ci' | 'local' | undefined, isCI: boolean): boolean {
+  if (!runScope) return false;
+  if (runScope === 'ci' && !isCI) return true;
+  if (runScope === 'local' && isCI) return true;
+  return false;
+}
+
+/** Whether this environment leaves the step out: it is NOT RUN, and holds up neither its phase nor its dependents */
+function isOutOfScope(step: ValidationStep): boolean {
+  return shouldSkipByRunScope(step.runScope, Boolean(process.env.CI));
+}
+
+/** Remember the steps that did not pass, so their dependents do not run */
+export function noteStepResults(run: RunContext, steps: readonly ValidationStep[], results: readonly StepResult[]): void {
+  const leftOut = new Set(steps.filter((step) => isOutOfScope(step)).map(({ name }) => name));
+  for (const { name, passed, provenance } of results) {
+    if (passed !== true && provenance !== 'cached' && !leftOut.has(name) && !run.notPassed.has(name)) {
+      run.notPassed.set(name, name);
+    }
   }
 }
 
 /**
  * Does this step's result let its phase pass? A `continueOnError` step never
- * fails its phase; any other step must pass or be answered from cache.
+ * fails its phase; any other step must pass, be answered from cache or be left
+ * out by its `runScope`.
  */
 export function stepLetsPhasePass(step: ValidationStep, result: StepResult | undefined): boolean {
-  return step.continueOnError === true || result?.passed === true || result?.provenance === 'cached';
+  return step.continueOnError === true || result?.passed === true || result?.provenance === 'cached' || isOutOfScope(step);
 }
 
 /** CACHED when the plan answers the step (and does not execute it), else null */
@@ -92,8 +121,8 @@ function notRunResult(
 }
 
 /**
- * Answer a step without executing it when the plan caches it or a step it needs
- * did not pass. Null means: execute it.
+ * Answer a step without executing it when the plan caches it, its `runScope`
+ * leaves it out or a step it needs did not pass. Null means: execute it.
  */
 export function answerWithoutExecuting(
   step: ValidationStep,
@@ -104,6 +133,9 @@ export function answerWithoutExecuting(
   const cached = cachedResult(step, run, paddedName, log);
   if (cached) {
     return cached;
+  }
+  if (step.runScope !== undefined && isOutOfScope(step)) {
+    return notRunResult(step, `skipped (${step.runScope}-only)`, paddedName, log);
   }
   const blamed = (run.needs.get(step.name) ?? []).map(need => run.notPassed.get(need)).find(name => name !== undefined);
   if (blamed !== undefined) {

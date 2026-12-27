@@ -35,7 +35,7 @@ describe('buildRequest', () => {
   });
 
   it('takes the tree and submodule map from the hash it is given', () => {
-    const submodules = { 'libs/x': '9ab0000000000000000000000000000000000000' };
+    const submodules = { 'libs/x': '9ab0000000000000000000000000000000000000' as typeof TREE };
     expect(createRequest('commit', createTreeHash({ submodules })).decision).toMatchObject({ tree: TREE, submodules });
   });
 

@@ -10,6 +10,8 @@ import { hasHistoryForTree, readHistoryNote } from '@vibe-validate/history';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
+import { inRepository } from '../utils/project-dir.js';
+
 export function snapshotCommand(program: Command): void {
   program
     .command('snapshot')
@@ -17,7 +19,7 @@ export function snapshotCommand(program: Command): void {
     .option('-v, --verbose', 'Show detailed snapshot information')
     .action(async (options) => {
       try {
-        await executeSnapshotCommand(options, program.name());
+        await inRepository(() => executeSnapshotCommand(options, program.name()));
       } catch (error) {
         // Re-throw if this is from process.exit (test mock)
         if (error instanceof Error && error.message.startsWith('process.exit')) {

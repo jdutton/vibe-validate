@@ -11,6 +11,7 @@ import { setupHistoryMocks } from '../helpers/mock-helpers.js';
 // Mock dependencies
 vi.mock('@vibe-validate/git', () => ({
   getGitTreeHash: vi.fn(),
+  projectGitEnv: () => process.env,
 }));
 
 vi.mock('@vibe-validate/history', () => ({

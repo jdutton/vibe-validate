@@ -33,6 +33,7 @@ import yaml from 'yaml';
 import { type RunResult } from '../schemas/run-result-schema.js';
 import { getCommandName } from '../utils/command-name.js';
 import { logDebug, logWarning } from '../utils/logger.js';
+import { inRepository } from '../utils/project-dir.js';
 import { runCacheKeyFor } from '../utils/run-cache-key.js';
 import { parseRunCacheNote } from '../utils/run-cache-note.js';
 import { getRunOutputDir, ensureDir } from '../utils/temp-files.js';
@@ -53,7 +54,7 @@ export function runCommand(program: Command): void {
     .helpOption(false) // Disable automatic help to avoid conflicts with commands that use --help
     .allowUnknownOption() // Allow unknown options in the command
     // eslint-disable-next-line sonarjs/cognitive-complexity -- Complex command handling logic, refactoring would reduce readability
-    .action(async (commandParts: string[], options: { check?: boolean; force?: boolean; cwd?: string; head?: number; tail?: number; verbose?: boolean }) => {
+    .action(async (commandParts: string[], options: { check?: boolean; force?: boolean; cwd?: string; head?: number; tail?: number; verbose?: boolean }) => inRepository(async () => {
       // WORKAROUND: Commander.js with allowUnknownOption() strips ALL options from commandParts
       // Parse directly from process.argv to get the actual command with our options parsed correctly
       const argv = process.argv;
@@ -252,7 +253,7 @@ export function runCommand(program: Command): void {
         console.error('Failed to execute command:', error);
         process.exit(1);
       }
-    });
+    }));
 }
 
 /**

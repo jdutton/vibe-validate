@@ -5,10 +5,6 @@
  * Main executable for the vibe-validate command-line tool.
  */
 
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { Command } from 'commander';
 
 import {
@@ -16,37 +12,17 @@ import {
   loadAndRegisterCommand,
   selectCommandsToLoad,
 } from './command-registry.js';
+import { readCliVersion } from './utils/cli-version.js';
 
 // Constants for error guidance (extracted to avoid duplication warnings)
 const RETRY_PRE_COMMIT = 'vibe-validate pre-commit  # Retry';
-
-// Read version from package.json at runtime
-// This approach works with ESM and survives TypeScript compilation
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const packageJsonPath = join(__dirname, '../package.json');
-
-let version = '0.9.2'; // Fallback version
-try {
-  const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
-  version = packageJson.version;
-
-  // Append "-dev" suffix if running in dev context
-  if (process.env.VV_CONTEXT === 'dev') {
-    version = `${version}-dev`;
-  }
-} catch (error) {
-  // If package.json can't be read (shouldn't happen in production), use fallback
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  console.warn(`Warning: Could not read package.json version (${errorMessage}), using fallback`);
-}
 
 const program = new Command();
 
 program
   .name('vibe-validate')
   .description('Agent-friendly validation framework with git tree hash caching')
-  .version(version);
+  .version(readCliVersion());
 // No root --verbose option: Commander would hand it the flag ahead of every
 // subcommand's own --verbose. `--help --verbose` is read from argv (handleVerboseHelp).
 
@@ -206,17 +182,17 @@ function showComprehensiveHelp(program: Command): void {
     validate: {
       whatItDoes: [
         '1. Calculates git tree hash of working directory',
-        '2. Checks if hash matches cached state',
-        '3. If match: exits immediately (sub-second)',
-        '4. If no match: runs validation pipeline (~60-90s)',
-        '5. Caches result for next run'
+        '2. Asks the ledger which steps of the suite already passed on it',
+        '3. If all did: exits immediately (sub-second)',
+        '4. Otherwise: runs the steps that are not covered',
+        '5. Records what ran for the next run'
       ],
       exitCodes: {
         0: 'Validation passed (or cached pass)',
         1: 'Validation failed, or a configuration or usage error',
         2: 'With --check only: no recorded result for this tree'
       },
-      creates: ['Git notes under refs/notes/vibe-validate/validate'],
+      creates: ['The ledger, under refs/vibe-validate/ledger'],
       examples: [
         'vibe-validate validate              # Use cache if available',
         'vibe-validate validate --force      # Always run validation',
@@ -249,7 +225,7 @@ function showComprehensiveHelp(program: Command): void {
     },
     'pre-commit': {
       whatItDoes: [
-        '1. Checks for partially staged files (fails if detected)',
+        '1. Checks for partially staged files in the repository being committed (fails if there are any, or if git cannot tell)',
         '2. Fetches only the refs the enabled sync guards need (skipped when both are off)',
         '3. Checks if the branch is behind its remote tracking branch (warns by default)',
         '4. Checks if the branch is behind the base branch, e.g. origin/main (warns by default)',
@@ -258,7 +234,7 @@ function showComprehensiveHelp(program: Command): void {
       ],
       exitCodes: {
         0: 'Validation passed (and no sync guard set to `block` was violated)',
-        1: 'Validation failed, secrets detected, files partially staged, a `block` sync guard was violated, or `--suite` was given after `--`'
+        1: 'Validation failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, or `--suite` was given after `--`'
       },
       whenToUse: 'Run before every commit to ensure code is validated and in sync',
       errorGuidance: {
@@ -275,17 +251,17 @@ function showComprehensiveHelp(program: Command): void {
       whatItDoes: [
         'Shows validation pass/fail status',
         'Shows git tree hash (cache key)',
-        'Shows timestamp of last validation',
-        'Shows error summary (if failed)'
+        'Shows when the newest recorded run finished',
+        'Shows the recorded errors of a failed step'
       ],
       exitCodes: {
-        0: 'State file found and read successfully',
-        1: 'State file not found or invalid'
+        0: 'It reported, whatever the verdict, also when nothing is recorded',
+        1: 'It could not report: a configuration, usage or git error'
       },
       whenToUse: 'Debug why validation is cached/not cached, or see errors without re-running',
       examples: [
         'vibe-validate state           # Show current state',
-        'vibe-validate state --verbose # Show full error output'
+        'vibe-validate state --verbose # Add a readable summary'
       ]
     },
     'sync-check': {
@@ -510,7 +486,7 @@ function showComprehensiveHelp(program: Command): void {
   console.log('| File | Purpose |');
   console.log('|------|---------|');
   console.log('| `vibe-validate.config.yaml` | Configuration (required) |');
-  console.log('| `refs/notes/vibe-validate/validate` | Validation state (git notes, auto-created) |');
+  console.log('| `refs/vibe-validate/ledger` | What each validation run recorded (local, auto-created) |');
   console.log('| `.github/workflows/validate.yml` | CI workflow (optional, generated) |');
   console.log('| `.husky/pre-commit` | Pre-commit hook (optional, setup via init) |\n');
 

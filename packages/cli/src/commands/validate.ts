@@ -4,8 +4,11 @@
  * Runs validation phases with git tree hash caching and history recording.
  */
 
+import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { Command } from 'commander';
 
+import { checkValidationStatus } from '../utils/check-validation.js';
+import { inProjectDir } from '../utils/project-dir.js';
 import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
 import { withValidationLock } from '../utils/validation-lock-wrapper.js';
@@ -19,7 +22,7 @@ export function validateCommand(program: Command): void {
     .option('-y, --yaml', 'Output validation result as YAML to stdout')
     .option('-c, --check', 'Check if validation has already passed (do not run)')
     .option('-d, --debug', 'Create output files for all steps (for debugging)')
-    .option('--retry-failed', 'Retry only failed steps from previous validation')
+    .option('--retry-failed', 'Run only the steps without a recorded pass, and say when there is nothing to retry')
     .option('--no-lock', 'Allow concurrent validation runs (disables single-instance mode)')
     .option('--no-wait', 'Exit immediately if validation is already running (for background hooks)')
     .option('--wait-timeout <seconds>', 'Maximum time to wait for running validation (default: 300)', '300')
@@ -27,7 +30,7 @@ export function validateCommand(program: Command): void {
     .allowExcessArguments(true);
 
   addSuiteOption(cmd)
-    .action(async (options) => {
+    .action((options) => inProjectDir(async () => {
       try {
         rejectPositionalArgs(cmd.args);
 
@@ -46,58 +49,42 @@ export function validateCommand(program: Command): void {
           options.lock = true;
         }
 
+        let suite: string = DEFAULT_SUITE;
+
         // Use validation lock wrapper to handle config, context, and locking
-        const result = await withValidationLock(
+        const exitCode = await withValidationLock(
           {
             lockEnabled: options.lock,
             waitEnabled: options.wait !== false,
             waitTimeout: Number.parseInt(options.waitTimeout, 10) || 300,
             yaml: options.yaml,
             checkRequest: (config) => {
-              resolveSuiteOrExit(config, options.suite, options.check ? 'check' : 'validate');
+              suite = resolveSuiteOrExit(config, options.suite, options.check ? 'check' : 'validate');
             },
           },
           async ({ config, configDir, context, treeHashResult }) => {
-            // CRITICAL (Issue #129): Change to project root directory
-            // This ensures validation steps run in the project root (where config lives),
-            // not in process.cwd() where the user happens to be
-            const originalCwd = process.cwd();
-            try {
-              // Only chdir if configDir is different from current directory
-              if (configDir !== originalCwd) {
-                process.chdir(configDir);
-              }
-
-              // Run shared validation workflow
-              return await runValidateWorkflow(config, {
-                force: options.force,
-                verbose: options.verbose,
-                yaml: options.yaml,
-                check: options.check,
-                debug: options.debug,
-                retryFailed: options.retryFailed,
-                context,
-                treeHashResult,
-              });
-            } finally {
-              // Always restore original directory, even on error
-              if (configDir !== originalCwd) {
-                process.chdir(originalCwd);
-              }
+            if (options.check) {
+              return checkValidationStatus(config, { configDir, suite, yaml: options.yaml });
             }
+
+            // Run shared validation workflow
+            const validation = await runValidateWorkflow(config, {
+              command: 'validate',
+              suite,
+              configDir,
+              force: options.force,
+              verbose: options.verbose,
+              yaml: options.yaml,
+              debug: options.debug,
+              retryFailed: options.retryFailed,
+              context,
+              treeHashResult,
+            });
+            return validation.exitCode;
           }
         );
 
-        // A replayed failure is still a failure. Whether the verdict was just
-        // computed or read back from a note changes how it is *reported*, never
-        // what it means — `vv validate && git push` has to see a non-zero exit
-        // either way, and `pre-commit` already exits 1 on this same result.
-        //
-        // Cached PASSES return normally so Commander exits 0 on its own; that
-        // also keeps the happy path free of a process.exit for tests to trap.
-        if (!result.isCachedResult || !result.passed) {
-          process.exit(result.passed ? 0 : 1);
-        }
+        process.exit(exitCode);
       } catch (error) {
         // Re-throw process.exit errors (for testing)
         if (error instanceof Error && error.message.startsWith('process.exit')) {
@@ -106,7 +93,7 @@ export function validateCommand(program: Command): void {
         // Error already logged by runValidateWorkflow
         process.exit(1);
       }
-    });
+    }));
 }
 
 /**
@@ -124,16 +111,17 @@ The \`validate\` command is the core of vibe-validate. It executes your validati
 ## How It Works
 
 1. **Calculates git tree hash** of working directory (tracked and untracked files; ignored paths excluded)
-2. **Checks if hash matches cached state** (from previous run)
-3. **If match:** Exits immediately with cached result (sub-second)
-4. **If no match:** Runs validation pipeline (~60-90s depending on your project)
-5. **Caches result** in git notes for next run
-6. **Records history** for analysis via \`vibe-validate history\`
+2. **Asks the ledger** which of the suite's steps already passed on this tree, with this runtime
+3. **If all did:** exits immediately, runs nothing (sub-second)
+4. **Otherwise:** runs the steps that are not covered, plus the steps those need, and shows the rest as CACHED
+5. **Records each step that ran** in the ledger for the next run
+
+A recorded failure is never the answer: the step runs again.
 
 ## Options
 
-- \`-f, --force\` - Force validation even if already passed (bypasses cache, re-runs everything)
-- \`--retry-failed\` - Retry only failed steps from previous validation (preserves passed step cache)
+- \`-f, --force\` - Force validation even if already passed (ignores recorded passes, re-runs every step of the suite)
+- \`--retry-failed\` - Run only the steps without a recorded pass (as \`validate\` does), and say so when there is nothing to retry
 - \`-v, --verbose\` - Show detailed progress and output
 - \`-y, --yaml\` - Output validation result as YAML to stdout (LLM-friendly)
 - \`-c, --check\` - Check if validation has already passed without running
@@ -154,7 +142,7 @@ vibe-validate validate
 # Force re-validation (bypass cache, re-runs everything)
 vibe-validate validate --force
 
-# Retry only failed steps (fast recovery from transient failures)
+# Run again after a failure (steps that passed stay cached)
 vibe-validate validate --retry-failed
 
 # Check status without running
@@ -169,14 +157,10 @@ vibe-validate validate --verbose --yaml
 
 ## --force vs --retry-failed
 
-Both flags bypass the cached result, but they differ in scope:
-
-| Flag | Re-runs | Preserves cache | Use when |
-|------|---------|-----------------|----------|
-| \`--force\` | All steps | No | Config changed, need clean run |
-| \`--retry-failed\` | Failed steps only | Yes (passed steps) | Transient failure, flaky test |
-
-\`--retry-failed\` also detects flakiness: if a step that failed on the previous run now passes without code changes, it warns you about potential non-deterministic behavior.
+| Flag | Re-runs | Uses recorded passes | Use when |
+|------|---------|----------------------|----------|
+| \`--force\` | Every step of the suite | No | A pass may be stale (ignored files, state outside the repo) |
+| \`--retry-failed\` | Steps without a recorded pass | Yes | Transient failure, flaky test |
 
 ## Caching Behavior
 
@@ -190,14 +174,14 @@ Both flags bypass the cached result, but they differ in scope:
 - Deterministic: same content = same hash
 
 ### Cache Hit
-- Validation result found for current tree hash
-- Exits in sub-second time
-- Shows: "✓ Validation already passed for tree <hash>"
+- Every step of the suite has a recorded pass on this tree and runtime
+- Exits in sub-second time, without the dependency lock check
+- Ends with: \`PASSED suite=default tree=<hash> node=<version> (0 executed, 12 cached)\`
 
 ### Cache Miss
-- No result found for current tree hash
-- Runs full validation pipeline
-- Typical duration: 60-90s
+- Says why steps are not covered (never ran, a recorded failure, another runtime)
+- Runs those steps, and the steps they need
+- Passes are not recorded when the tree changed during the run or a submodule's state is unknown
 
 ### Cache Invalidation
 - Any change to a tracked or untracked file (content or path)
@@ -207,8 +191,7 @@ Both flags bypass the cached result, but they differ in scope:
 Changing an ignored path does **not** invalidate the cache, since those paths
 are not part of the key. So a step that inspects ignored working-tree
 state can produce a result that cleaning up that state will not invalidate.
-Re-run it explicitly with \`--force\` (everything), or — when the stale result
-was a failure — \`--retry-failed\` (failed steps only).
+Re-run it explicitly with \`--force\`.
 
 ## YAML Output Mode
 
@@ -226,9 +209,12 @@ phase_complete: Pre-Qualification (passed)
 \`\`\`yaml
 ---
 passed: true
+verdict: passed
+exitCode: 0
+suite: default
 timestamp: 2025-10-23T14:30:00Z
 treeHash: 2b62c71a3f...
-duration: 62.4
+phases: ...
 \`\`\`
 
 This design:
@@ -284,12 +270,12 @@ vibe-validate state --yaml
 | Scenario | Duration | Notes |
 |----------|----------|-------|
 | Cache hit | Sub-second | Cached result found |
-| Cache miss | ~60-90s | Full validation run |
+| Cache miss | ~60-90s | Steps that are not covered run |
 | Force flag | ~60-90s | Cache bypassed |
 
 ## Files Created/Modified
 
-- \`refs/notes/vibe-validate/validate\` - Validation history (git notes, auto-created)
+- \`refs/vibe-validate/ledger\` - What each run recorded (local, auto-created)
 
 ## Error Recovery
 
