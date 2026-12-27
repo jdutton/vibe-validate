@@ -43,9 +43,12 @@ export function createRunnerConfig(
     ? createVerboseCallbacks(options.yaml)
     : createMinimalCallbacks(options.yaml);
 
+  const phases = (config.validation?.phases ?? []) as ValidationPhase[];
   return {
-    phases: (config.validation?.phases ?? []) as ValidationPhase[],
-    enableFailFast: true, // Default to fail-fast (individual phases can override)
+    phases,
+    // The schema defaults validation.failFast to true; a phase's own failFast overrides it
+    failFast: config.validation?.failFast ?? true,
+    needs: collectNeeds(phases),
     verbose: options.verbose, // Pass verbose flag to runner for output streaming
     yaml: options.yaml, // Pass yaml flag to runner for stdout/stderr routing
     debug: options.debug ?? false, // Enable debug mode to create output files for all steps
@@ -54,6 +57,19 @@ export function createRunnerConfig(
     env: envVars,
     ...callbacks,
   };
+}
+
+/**
+ * Each step's `needs`, keyed by step name (names are unique, spec 2.16)
+ */
+function collectNeeds(phases: readonly ValidationPhase[]): ReadonlyMap<string, readonly string[]> {
+  const needs = new Map<string, readonly string[]>();
+  for (const step of phases.flatMap(phase => phase.steps)) {
+    if (step.needs && step.needs.length > 0) {
+      needs.set(step.name, step.needs);
+    }
+  }
+  return needs;
 }
 
 /**

@@ -16,6 +16,8 @@ import {
   releaseLock,
   checkLock,
   type LockInfo,
+  type LockOptions,
+  type LockResult,
 } from '../../src/utils/pid-lock.js';
 
 // Mock os.tmpdir before importing pid-lock
@@ -29,6 +31,20 @@ vi.mock('os', async () => {
     tmpdir: () => testDir,
   };
 });
+
+/**
+ * Take the lock, remove it as a takeover would, then run the refresh in
+ * which proper-lockfile notices (its default handler throws from that timer).
+ */
+async function loseLock(directory: string, options: LockOptions = {}): Promise<LockResult> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const lock = await acquireLock(directory, 'lost-hash', options);
+  expect(lock.acquired).toBe(true);
+  rmSync(`${lock.lockFile}.lock`, { recursive: true });
+  vi.advanceTimersByTime(10_000);
+  vi.useRealTimers();
+  return lock;
+}
 
 describe('PID Lock Utilities', () => {
   const projectDir = '/Users/test/my-project';
@@ -150,6 +166,45 @@ describe('PID Lock Utilities', () => {
 
       const result = await checkLock(projectDir);
       expect(result).toBeNull(); // Stale lock should be treated as no lock
+    });
+  });
+
+  describe('losing a held lock', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('should tell the caller through onCompromised', async () => {
+      const onCompromised = vi.fn();
+
+      await loseLock(projectDir, { onCompromised });
+
+      await vi.waitFor(() => expect(onCompromised).toHaveBeenCalledTimes(1));
+      expect(onCompromised.mock.calls[0]?.[0]).toMatchObject({ code: 'ECOMPROMISED' });
+    });
+
+    it('should warn instead of crashing when the caller gives no onCompromised', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await loseLock(projectDir);
+
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+      expect(warn.mock.calls[0]?.[0]).toContain('lock was lost');
+    });
+
+    it("should leave the new holder's metadata alone on release", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const onCompromised = vi.fn();
+      const lost = await loseLock(projectDir, { onCompromised });
+      await vi.waitFor(() => expect(onCompromised).toHaveBeenCalled());
+      const successor = await acquireLock(projectDir, 'successor-hash');
+
+      await lost.release?.();
+
+      expect(await checkLock(projectDir)).toMatchObject({ treeHash: 'successor-hash' });
+      expect(warn).not.toHaveBeenCalled();
+      await successor.release?.();
     });
   });
 

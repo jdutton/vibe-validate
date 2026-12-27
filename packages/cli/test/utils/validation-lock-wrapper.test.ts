@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { mkdirSyncReal } from '@vibe-validate/utils';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+import { getLockDirectory } from '../../src/utils/pid-lock.js';
 import { withValidationLock } from '../../src/utils/validation-lock-wrapper.js';
 
 // Mock os.tmpdir before importing validation-lock-wrapper
@@ -61,12 +62,10 @@ async function expectProcessExitOnConfigError(): Promise<void> {
 }
 
 /**
- * Helper to check if a lock file exists in testDir
+ * Helper to check if a lock file exists in the lock directory
  */
 function checkLockExists(): boolean {
-  const locksDir = join(testDir, '.vibe-validate', 'locks');
-  if (!existsSync(locksDir)) return false;
-  const files = readdirSync(locksDir);
+  const files = readdirSync(getLockDirectory());
   return files.some((f: string) => f.endsWith('.lock') || f.endsWith('.meta.json'));
 }
 
@@ -216,10 +215,7 @@ describe('withValidationLock', () => {
       ).rejects.toThrow('Callback failed');
 
       // Check if lock was released
-      const { readdirSync } = await import('node:fs');
-      const files = readdirSync(testDir);
-      const lockExists = files.some((f: string) => f.includes('vibe-validate') && f.endsWith('.lock'));
-      expect(lockExists).toBe(false);
+      expect(checkLockExists()).toBe(false);
     });
 
     it('should respect config.locking.enabled setting', async () => {
@@ -331,9 +327,7 @@ validation:
       await withValidationLock(
         { lockEnabled: true },
         async () => {
-          const { readdirSync } = await import('node:fs');
-          const locksDir = join(testDir, '.vibe-validate', 'locks');
-          const files = readdirSync(locksDir);
+          const files = readdirSync(getLockDirectory());
           const lockFile = findLockFile(files);
           lockFileName = lockFile ?? null;
         }

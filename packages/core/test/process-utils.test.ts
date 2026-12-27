@@ -111,6 +111,21 @@ describe('process-utils', () => {
       await stopPromise;
     });
 
+    it.skipIf(isWindows)('waits the given grace before SIGKILL (a timeout passes 10 s) (Unix only)', async () => {
+      vi.useFakeTimers();
+
+      const stopPromise = stopProcessGroup(mockProcess, 'TimedOutProcess', { graceMs: 10_000 });
+
+      vi.advanceTimersByTime(9_999);
+      expect(processKillSpy).not.toHaveBeenCalledWith(-12345, 'SIGKILL');
+      vi.advanceTimersByTime(1);
+      expect(processKillSpy).toHaveBeenCalledWith(-12345, 'SIGKILL');
+
+      mockProcess.emit('exit', 0, null);
+      vi.useRealTimers();
+      await stopPromise;
+    });
+
     it('should resolve after 2 seconds regardless of exit event', async () => {
       vi.useFakeTimers();
 

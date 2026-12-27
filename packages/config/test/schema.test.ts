@@ -180,7 +180,7 @@ describe('ValidationPhaseSchema', () => {
 
     const result = ValidationPhaseSchema.parse(phase);
     expect(result.parallel).toBe(false);
-    expect(result.timeout).toBe(300000);
+    expect(result.timeout).toBeUndefined();
     expect(result.failFast).toBeUndefined();
   });
 
@@ -1234,8 +1234,8 @@ describe('suites, needs and cacheEnv keys (spec 2.15)', () => {
     expect(result.success).toBe(false);
   });
 
-  it('keeps the phase timeout default until the failFast/timeout task removes it', () => {
+  it('phase timeout has no default', () => {
     const result = expectValidConfig(suitesConfig);
-    expect(result.data?.validation.phases[0].timeout).toBe(300000);
+    expect(result.data?.validation.phases[0].timeout).toBeUndefined();
   });
 });

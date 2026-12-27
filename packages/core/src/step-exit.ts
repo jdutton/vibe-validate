@@ -8,6 +8,8 @@ import { constants } from 'node:os';
 
 import type { ErrorExtractorResult } from '@vibe-validate/extractors';
 
+import type { StepOutcome } from './result-schema.js';
+
 /**
  * - `passed`: exited 0 on its own.
  * - `own-failure`: exited non-zero. That includes a shell or script runner
@@ -18,8 +20,9 @@ import type { ErrorExtractorResult } from '@vibe-validate/extractors';
  * - `signal-killed`: a signal ended it — either sent from outside the run
  *   (out-of-memory killer, CI timeout, external kill) or raised by the process
  *   itself when it crashed (SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL).
+ * - `timed-out`: vibe-validate stopped it when its timeout ran out.
  */
-export type StepExitKind = 'passed' | 'own-failure' | 'stopped' | 'signal-killed';
+export type StepExitKind = 'passed' | 'own-failure' | 'stopped' | 'signal-killed' | 'timed-out';
 
 export interface StepExitInput {
   /** Exit code from the process `close` event; null when a signal ended it */
@@ -28,6 +31,8 @@ export interface StepExitInput {
   signal: NodeJS.Signals | null;
   /** Name of the step whose failure made fail-fast stop this one, or null */
   stoppedBy: string | null;
+  /** The timeout that ran out, in ms, when vibe-validate stopped it for that */
+  timedOutAfterMs?: number;
   /** Whether the step printed anything other than whitespace */
   hasOutput: boolean;
   /** Where the step ran: exit 128+N means "killed by signal N" only off Windows */
@@ -49,6 +54,10 @@ export interface StepExit {
 }
 
 const OWN_FAILURE = 'own-failure' satisfies StepExitKind;
+const ADVISORY = 'failed-advisory' satisfies StepOutcome;
+
+/** Kinds vibe-validate caused: whatever the step printed before the stop is partial */
+const STOPPED_BY_VV: ReadonlySet<StepExitKind> = new Set(['stopped', 'timed-out']);
 
 /** Signals a process raises on itself when it crashes, rather than receives */
 const CRASH_SIGNALS: ReadonlySet<string> = new Set(['SIGSEGV', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL']);
@@ -100,18 +109,34 @@ function ownFailure(code: number, hasOutput: boolean, platform: NodeJS.Platform)
   };
 }
 
+/** Never 0 for a step vibe-validate stopped, even if it exited 0 on SIGTERM */
+function stoppedExitCode(exitCode: number | null): number {
+  return exitCode === null || exitCode === 0 ? 1 : exitCode;
+}
+
 /** Decide how a step ended. Pure: the same input always gives the same answer. */
-export function classifyStepExit({ exitCode, signal, stoppedBy, hasOutput, platform }: StepExitInput): StepExit {
+export function classifyStepExit({ exitCode, signal, stoppedBy, timedOutAfterMs, hasOutput, platform }: StepExitInput): StepExit {
   if (stoppedBy !== null) {
     // Never stored as 0 even if it exited 0 on SIGTERM (a graceful cancel):
     // older releases reuse a step on --retry-failed by exitCode === 0 alone
     return {
       kind: 'stopped',
-      exitCode: exitCode === null || exitCode === 0 ? 1 : exitCode,
+      exitCode: stoppedExitCode(exitCode),
       passed: false,
       explanation: {
         summary: `Stopped by fail-fast after ${stoppedBy} failed`,
         guidance: `This step did not fail on its own: it was terminated when ${stoppedBy} failed. Fix ${stoppedBy} first.`,
+      },
+    };
+  }
+  if (timedOutAfterMs !== undefined) {
+    return {
+      kind: 'timed-out',
+      exitCode: stoppedExitCode(exitCode),
+      passed: false,
+      explanation: {
+        summary: `Timed out after ${timedOutAfterMs} ms`,
+        guidance: "vibe-validate stopped this step when its timeout ran out (the step's timeout, else its phase's). Find what hangs, or raise the timeout.",
       },
     };
   }
@@ -146,7 +171,7 @@ export function classifyStepExit({ exitCode, signal, stoppedBy, hasOutput, platf
  */
 export function explainStepExit(exit: StepExit, extracted?: ErrorExtractorResult): ErrorExtractorResult | undefined {
   if (exit.explanation === null) {
-    return extracted;
+    return exit.kind === OWN_FAILURE && extracted ? withoutNoErrorsClaim(exit.exitCode, extracted) : extracted;
   }
   const { summary, guidance } = exit.explanation;
   // A 128+N exit is only likely a signal (Mocha and Cypress exit with their
@@ -154,8 +179,45 @@ export function explainStepExit(exit: StepExit, extracted?: ErrorExtractorResult
   if (exit.kind === OWN_FAILURE && extracted && extracted.totalErrors > 0) {
     return { ...extracted, summary: `${summary}: ${extracted.summary}`, guidance: extracted.guidance?.trim() ? extracted.guidance : guidance };
   }
-  if (exit.kind !== 'stopped' && extracted) {
-    return { ...extracted, summary: `${summary}: ${extracted.summary}`, guidance };
+  if (!STOPPED_BY_VV.has(exit.kind) && extracted) {
+    const leads = isNoErrorsClaim(extracted) ? summary : `${summary}: ${extracted.summary}`;
+    return { ...extracted, summary: leads, guidance };
   }
   return { summary, totalErrors: 0, errors: [], guidance };
+}
+
+/**
+ * An extractor that recognised no error lines says "No errors detected", which
+ * beside a non-zero exit reads as a pass (a Windows process taskkill ended exits 1
+ * with whatever it printed). Name the exit instead.
+ */
+function withoutNoErrorsClaim(exitCode: number, extracted: ErrorExtractorResult): ErrorExtractorResult {
+  return isNoErrorsClaim(extracted)
+    ? { ...extracted, summary: `Exited with code ${exitCode}; no error lines recognised in its output` }
+    : extracted;
+}
+
+function isNoErrorsClaim(extracted: ErrorExtractorResult): boolean {
+  return extracted.totalErrors === 0 && /no errors detected/i.test(extracted.summary);
+}
+
+/**
+ * The outcome an executed step is recorded with (spec 2.3, 2.7). A `continueOnError`
+ * step that fails, times out or is killed from outside is `failed-advisory`, so it
+ * never leaves a passing run uncovered; its extraction summary keeps the cause. A
+ * fail-fast stop is not a failure of the step's own and stays `stopped`.
+ */
+export function stepOutcome(exit: StepExit, continueOnError: boolean): StepOutcome {
+  switch (exit.kind) {
+    case 'passed':
+      return 'passed';
+    case 'own-failure':
+      return continueOnError ? ADVISORY : 'failed';
+    case 'signal-killed':
+      return continueOnError ? ADVISORY : 'killed';
+    case 'timed-out':
+      return continueOnError ? ADVISORY : 'timed-out';
+    case 'stopped':
+      return 'stopped';
+  }
 }

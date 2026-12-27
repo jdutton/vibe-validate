@@ -56,6 +56,9 @@ export function resolveGitRelativePath(cwd: string): string {
   return toForwardSlash(resolved);
 }
 
+/** How long a stopped process group gets between SIGTERM and SIGKILL, unless the caller says otherwise */
+const DEFAULT_STOP_GRACE_MS = 1000;
+
 /**
  * Stop a child process and its entire process group (cross-platform)
  *
@@ -64,14 +67,17 @@ export function resolveGitRelativePath(cwd: string): string {
  * - /T flag kills child processes
  * - /F flag forces termination
  *
+ * - No grace period: /F terminates at once
+ *
  * **Unix Implementation:**
  * - Uses negative PID to kill process group (-PID)
  * - Graceful shutdown: SIGTERM to process group
- * - Force kill after 1s: SIGKILL to process group
+ * - Force kill after the grace (default 1 s; a timeout passes 10 s): SIGKILL to process group
  *
  * @param childProcess - The child process to stop
  * @param processName - Optional name for logging (e.g., "TypeScript", "ESLint")
- * @returns Promise that resolves when process is stopped
+ * @param options - `graceMs`: how long SIGTERM gets before SIGKILL (Unix only)
+ * @returns Promise that resolves when the process exits, or one second after the grace
  *
  * @example
  * ```typescript
@@ -81,8 +87,10 @@ export function resolveGitRelativePath(cwd: string): string {
  */
 export async function stopProcessGroup(
   childProcess: ChildProcess,
-  processName: string = 'Process'
+  processName: string = 'Process',
+  options: { graceMs?: number } = {}
 ): Promise<void> {
+  const graceMs = options.graceMs ?? DEFAULT_STOP_GRACE_MS;
   return new Promise((resolve) => {
     if (!childProcess.killed && childProcess.pid) {
       const pid = childProcess.pid;
@@ -111,20 +119,20 @@ export async function stopProcessGroup(
           // Process may already be dead, ignore error
         }
 
-        // Force kill entire process group after 1 second if not stopped
+        // Force kill entire process group after the grace if not stopped
         setTimeout(() => {
           try {
             process.kill(-pid, 'SIGKILL');
           } catch {
             // Process may already be dead, ignore error
           }
-        }, 1000);
+        }, graceMs).unref();
       }
 
-      // Ultimate timeout - resolve after 2 seconds regardless
+      // Ultimate timeout - resolve one second after the grace regardless
       setTimeout(() => {
         resolve();
-      }, 2000);
+      }, graceMs + 1000).unref();
     } else {
       resolve();
     }
@@ -271,7 +279,7 @@ export interface CaptureCommandOptions {
  * ```typescript
  * const output = await captureCommandOutput({
  *   command: 'npm test',
- *   outputDir: '/tmp/vibe-validate/runs/2025-11-05/abc123-17-30-45'
+ *   outputDir: getTempDir('runs')
  * });
  *
  * console.log(output.exitCode); // 0 or 1
@@ -361,7 +369,6 @@ export async function captureCommandOutput(
   // Write combined.jsonl (always)
   const combinedFile = join(outputDir, 'combined.jsonl');
   const combinedContent = createCombinedJsonl(combinedLines);
-   
   writePromises.push(writeFile(combinedFile, combinedContent, 'utf-8'));
 
   // Wait for all writes to complete

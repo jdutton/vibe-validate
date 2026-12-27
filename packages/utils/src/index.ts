@@ -28,6 +28,13 @@ export {
   toForwardSlash
 } from './path-helpers.js';
 
+// Per-user private temp folder (security-critical)
+export {
+  PrivateDirectoryError,
+  ensurePrivateTempDir,
+  privateTempRootPath
+} from './private-temp.js';
+
 // Process checking (cross-platform)
 export {
   isProcessRunning

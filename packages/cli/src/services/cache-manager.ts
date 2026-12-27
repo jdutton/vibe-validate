@@ -8,7 +8,7 @@
  * - Cross-platform path handling
  *
  * Cache structure:
- * ${os.tmpdir()}/vibe-validate/watch-pr-cache/<repo-name>/<pr-number>/
+ * <private temp folder>/watch-pr-cache/<repo-name>/<pr-number>/
  *   ├── logs/             # Immutable log files
  *   │   ├── 123.log
  *   │   └── 456.log
@@ -20,13 +20,12 @@
  * @packageDocumentation
  */
 
-import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
-import { ensureDir, getTempDir, getTempFilename } from '@vibe-validate/core';
+import { ensureDir, ensureDirSync, getTempDir, getTempFilename, warnOutputSkipped } from '@vibe-validate/core';
 import type { ErrorExtractorResult } from '@vibe-validate/extractors';
-import { normalizedTmpdir } from '@vibe-validate/utils';
+import { privateTempRootPath } from '@vibe-validate/utils';
 
 import type { WatchPRResult } from '../schemas/watch-pr-result.schema.js';
 
@@ -55,16 +54,14 @@ export class CacheManager {
    *
    * @param repoName - Repository name (e.g., "jdutton/vibe-validate")
    * @param prNumber - PR number
-   * @param baseDir - Base directory for cache (defaults to OS temp)
+   * @param baseDir - Base directory for cache (defaults to the per-user private temp folder)
    */
   constructor(repoName: string, prNumber: number, baseDir?: string) {
     // Sanitize repo name for filesystem (replace / with _)
     const sanitizedRepoName = repoName.replaceAll('/', '_');
 
-    // Cache directory: ${baseDir}/vibe-validate/watch-pr-cache/<repo-name>/<pr-number>/
-    // Use normalizedTmpdir() to resolve Windows short paths (RUNNER~1 -> runneradmin)
-    const base = baseDir ?? normalizedTmpdir();
-    this.cacheDir = path.join(base, 'vibe-validate', 'watch-pr-cache', sanitizedRepoName, String(prNumber));
+    const root = baseDir === undefined ? privateTempRootPath() : path.join(baseDir, 'vibe-validate');
+    this.cacheDir = path.join(root, 'watch-pr-cache', sanitizedRepoName, String(prNumber));
 
     // Subdirectories
     this.logsDir = path.join(this.cacheDir, 'logs');
@@ -82,11 +79,11 @@ export class CacheManager {
   private initDirectories(): void {
     // Create directories synchronously during construction
     try {
-      fsSync.mkdirSync(this.logsDir, { recursive: true });
-      fsSync.mkdirSync(this.extractionsDir, { recursive: true });
+      ensureDirSync(this.logsDir);
+      ensureDirSync(this.extractionsDir);
     } catch (error) {
-      // Log error during directory creation (will fail later with more context)
-      console.warn('Failed to create cache directories:', error);
+      // Each later write checks again and fails on its own
+      warnOutputSkipped(error);
     }
   }
 
@@ -100,7 +97,7 @@ export class CacheManager {
    */
   private async atomicWrite(filePath: string, content: string): Promise<void> {
     // Ensure parent directory exists
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await ensureDir(path.dirname(filePath));
 
     // Write to temp file first
     // Using crypto for secure random suffix (sonarjs/pseudo-random requirement)

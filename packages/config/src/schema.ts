@@ -26,7 +26,7 @@ export const ValidationStepSchema = z.object({
   /** Optional: Description of what this step does (for documentation) */
   description: z.string().optional(),
 
-  /** Optional: Custom timeout in milliseconds (default: inherited from phase) */
+  /** Optional: Timeout in milliseconds; vv stops the step when it runs out (default: the phase's, else none) */
   timeout: z.number().positive().optional(),
 
   /** Optional: Continue on failure (default: false) */
@@ -66,8 +66,8 @@ export const ValidationPhaseSchema = z.object({
   /** Steps to execute in this phase */
   steps: z.array(ValidationStepSchema).min(1, 'Phase must have at least one step'),
 
-  /** Optional: Default timeout for all steps (milliseconds, default: 300000 = 5min) */
-  timeout: z.number().positive().optional().default(300000),
+  /** Optional: Timeout in milliseconds for each step that sets none (default: none, steps may run as long as they need) */
+  timeout: z.number().positive().optional(),
 
   /** Optional: Fail fast - stop on first error (unset: the run's setting, which the CLI makes true) */
   failFast: z.boolean().optional(),

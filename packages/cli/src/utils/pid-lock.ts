@@ -8,10 +8,12 @@
  * true advisory locking (99.9% reliability vs ~40% with manual approach).
  */
 
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import { ensurePrivateTempDir, PrivateDirectoryError } from '@vibe-validate/utils';
 import lockfile from 'proper-lockfile';
 
 
@@ -58,6 +60,12 @@ export interface LockOptions {
    * Used when scope='project' to generate lock filename
    */
   projectId?: string;
+  /**
+   * Called if the lock is lost while held (removed, or taken over after going stale).
+   * Defaults to a warning: proper-lockfile's own default throws from a timer,
+   * which would crash the process.
+   */
+  onCompromised?: (_err: Error) => void;
 }
 
 /**
@@ -81,6 +89,29 @@ function encodeDirectoryPath(directory: string): string {
 }
 
 /**
+ * Get the current user's lock directory, creating it if needed
+ *
+ * @returns Lock directory path, checked to be private to this user
+ * @throws PrivateDirectoryError if it cannot be created or is not private
+ */
+export function getLockDirectory(): string {
+  return ensurePrivateTempDir('locks');
+}
+
+/**
+ * Get the lock file name for a scope
+ *
+ * @param scope - Lock scope
+ * @param id - Project directory for 'directory', project identifier for 'project'
+ * @returns A single file name, never a path
+ */
+export function lockNameFor(scope: 'directory' | 'project', id: string): string {
+  return scope === 'project'
+    ? `project-${id.replaceAll(/[^A-Za-z0-9._-]/g, '_')}.lock`
+    : `dir-${encodeDirectoryPath(id)}.lock`;
+}
+
+/**
  * Get lock file path based on scope
  *
  * @param directory - Project directory
@@ -88,25 +119,13 @@ function encodeDirectoryPath(directory: string): string {
  * @returns Lock file path
  */
 function getLockFilePath(directory: string, options: LockOptions = {}): string {
-  const scope = options.scope ?? 'directory';
-  const lockDir = join(normalizedTmpdir(), '.vibe-validate', 'locks');
-
-  // Ensure lock directory exists
-  if (!existsSync(lockDir)) {
-    mkdirSyncReal(lockDir, { recursive: true, mode: 0o755 });
-  }
-
-  if (scope === 'project') {
+  if (options.scope === 'project') {
     if (!options.projectId) {
       throw new Error('projectId is required when scope is "project"');
     }
-    // Project-scoped: /tmp/.vibe-validate/locks/project-{projectId}.lock
-    return join(lockDir, `project-${options.projectId}.lock`);
+    return join(getLockDirectory(), lockNameFor('project', options.projectId));
   }
-
-  // Directory-scoped (default): /tmp/.vibe-validate/locks/dir-{encoded}.lock
-  const encoded = encodeDirectoryPath(directory);
-  return join(lockDir, `dir-${encoded}.lock`);
+  return join(getLockDirectory(), lockNameFor('directory', directory));
 }
 
 /**
@@ -120,14 +139,48 @@ function getMetadataFilePath(lockFile: string): string {
 }
 
 /**
+ * Rename over a file, waiting out other processes that have it open
+ *
+ * Windows refuses such a rename with EPERM or EBUSY, so retry there for up to a second.
+ */
+async function renameOver(source: string, target: string): Promise<void> {
+  const deadline = Date.now() + 1000;
+  for (let wait = 10; ; wait *= 2) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      const heldOpen = process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY');
+      const remaining = deadline - Date.now();
+      if (!heldOpen || remaining <= 0) throw error;
+      await delay(Math.min(wait, remaining));
+    }
+  }
+}
+
+/**
  * Write lock metadata to companion file
+ *
+ * Written to a new file, then renamed into place, so a symlink planted at
+ * either path is never followed. Metadata is only for display: a failure
+ * warns and leaves the lock held.
  *
  * @param lockFile - Lock file path
  * @param metadata - Lock metadata to write
  */
-function writeMetadata(lockFile: string, metadata: LockInfo): void {
+async function writeMetadata(lockFile: string, metadata: LockInfo): Promise<void> {
   const metaFile = getMetadataFilePath(lockFile);
-  writeFileSync(metaFile, JSON.stringify(metadata), 'utf8');
+  // Not derived from metaFile, whose name can already be near the length limit
+  const tempFile = join(dirname(metaFile), `${randomBytes(8).toString('hex')}.tmp`);
+  try {
+    // wx fails on any existing path, symlinks included
+    writeFileSync(tempFile, JSON.stringify(metadata), { encoding: 'utf8', flag: 'wx' });
+    await renameOver(tempFile, metaFile);
+  } catch (error) {
+    removeIfPresent(tempFile);
+    console.warn(`Warning: Failed to write lock details: ${(error as Error).message}`);
+  }
 }
 
 /**
@@ -147,18 +200,21 @@ function readMetadata(lockFile: string): LockInfo | null {
 }
 
 /**
- * Delete lock metadata file
- *
- * @param lockFile - Lock file path
+ * Delete a file, ignoring errors (it might not exist)
  */
-function deleteMetadata(lockFile: string): void {
-  const metaFile = getMetadataFilePath(lockFile);
+function removeIfPresent(path: string): void {
   try {
-    unlinkSync(metaFile);
+    unlinkSync(path);
   } catch {
     // Ignore errors - file might not exist
   }
+}
 
+/**
+ * Default handler for a lock lost while held
+ */
+function warnLockLost(error: Error): void {
+  console.warn(`Warning: The validation lock was lost while held: ${error.message}`);
 }
 
 /**
@@ -172,6 +228,7 @@ function deleteMetadata(lockFile: string): void {
  * @param treeHash - Current git tree hash
  * @param options - Lock scope options
  * @returns Lock acquisition result with release function
+ * @throws PrivateDirectoryError if the lock directory is not private to this user
  */
 export async function acquireLock(
   directory: string,
@@ -179,6 +236,8 @@ export async function acquireLock(
   options: LockOptions = {},
 ): Promise<LockResult> {
   const lockFile = getLockFilePath(directory, options);
+  const onCompromised = options.onCompromised ?? warnLockLost;
+  let lost = false;
 
   try {
     // Try to acquire lock with proper-lockfile
@@ -192,6 +251,10 @@ export async function acquireLock(
       retries: 0,
       // Don't resolve symlinks (faster, and we control the lock directory)
       realpath: false,
+      onCompromised: (error) => {
+        lost = true;
+        onCompromised(error);
+      },
     });
 
     // Write metadata for API compatibility
@@ -201,15 +264,17 @@ export async function acquireLock(
       treeHash,
       startTime: new Date().toISOString(),
     };
-    writeMetadata(lockFile, metadata);
+    await writeMetadata(lockFile, metadata);
 
     // Lock acquired! Return with release function
     return {
       acquired: true,
       lockFile,
       release: async () => {
+        // A lost lock, and the metadata beside it, may belong to another process now
+        if (lost) return;
         try {
-          deleteMetadata(lockFile);
+          removeIfPresent(getMetadataFilePath(lockFile));
           await release();
         } catch (error) {
           // Ignore release errors (lock file might already be removed)
@@ -267,6 +332,9 @@ export async function releaseLock(
 /**
  * Check if a lock exists and is held by a running process
  *
+ * A refused lock directory reads as "no lock": nothing in it can be trusted,
+ * and a run that takes no lock must not fail on it. acquireLock reports it.
+ *
  * @param directory - Project directory
  * @param options - Lock scope options
  * @returns Lock info if lock exists and is valid, null otherwise
@@ -275,7 +343,13 @@ export async function checkLock(
   directory: string,
   options: LockOptions = {},
 ): Promise<LockInfo | null> {
-  const lockFile = getLockFilePath(directory, options);
+  let lockFile: string;
+  try {
+    lockFile = getLockFilePath(directory, options);
+  } catch (error) {
+    if (error instanceof PrivateDirectoryError) return null;
+    throw error;
+  }
 
   try {
     // Try to check if lock is held

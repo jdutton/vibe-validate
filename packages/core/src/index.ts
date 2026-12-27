@@ -32,7 +32,8 @@
  *       ],
  *     },
  *   ],
- *   enableFailFast: true,
+ *   failFast: true,
+ *   needs: new Map(),
  * });
  *
  * if (result.passed) {
@@ -55,8 +56,11 @@ export type {
 export type {
   ValidationResult,
   StepResult,
+  StepOutcome,
+  StepProvenance,
   PhaseResult,
   OutputFiles,
+  OwnFailureFields,
 } from './result-schema.js';
 
 // Export runtime types (from runner.ts - non-serializable)
@@ -64,6 +68,7 @@ export type {
   ValidationConfig,
   StepsOutcome,
 } from './runner.js';
+export type { RunPlan, RunnerTimers } from './step-guards.js';
 
 // Export core runner functions
 export {
@@ -90,6 +95,8 @@ export {
 // Export filesystem utilities
 export {
   ensureDir,
+  ensureDirSync,
+  warnOutputSkipped,
   getTempDir,
   getTempFilename,
   createLogFileWrite,
@@ -100,6 +107,9 @@ export {
 export {
   ValidationResultSchema,
   StepResultSchema,
+  StepOutcomeSchema,
+  StepProvenanceSchema,
+  RuntimeSchema,
   PhaseResultSchema,
   CommandExecutionSchema,
   OperationMetadataSchema,

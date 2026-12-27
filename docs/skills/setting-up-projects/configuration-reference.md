@@ -260,7 +260,7 @@ Default timeout for all steps in this phase (in milliseconds).
 
 **Type**: `number`
 
-**Default**: `300000` (5 minutes)
+**Default**: none. Without a timeout a step runs as long as it needs; with one, vv stops the step's process tree when it runs out and the step reports `TIMED OUT`.
 
 **Example**:
 ```yaml
@@ -363,7 +363,7 @@ Override the phase timeout for this specific step (in milliseconds).
 
 **Type**: `number`
 
-**Default**: Inherits from `phase.timeout` (300000ms = 5 minutes)
+**Default**: Inherits from `phase.timeout`; none when the phase sets none
 
 **Example**:
 ```yaml

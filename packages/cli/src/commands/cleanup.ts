@@ -121,16 +121,16 @@ function displayTempCleanup(result: {
 
   // Storage before
   console.log(chalk.cyan('\n📊 Storage Usage:'));
-  console.log(chalk.gray(`   Before: ${result.storage.before.formatted} (${result.storage.before.runCount} runs)`));
+  console.log(chalk.gray(`   Before: ${result.storage.before.formatted} (${result.storage.before.runCount} items)`));
 
   if (!result.dryRun) {
-    console.log(chalk.gray(`   After:  ${result.storage.after.formatted} (${result.storage.after.runCount} runs)`));
+    console.log(chalk.gray(`   After:  ${result.storage.after.formatted} (${result.storage.after.runCount} items)`));
   }
 
   // Deleted count
   if (result.deletedCount > 0) {
     const icon = result.dryRun ? '→' : '✅';
-    console.log(chalk.green(`\n${icon} ${result.deletedCount} run${result.deletedCount > 1 ? 's' : ''} would be deleted`));
+    console.log(chalk.green(`\n${icon} ${result.deletedCount} item${result.deletedCount > 1 ? 's' : ''} ${result.dryRun ? 'would be deleted' : 'deleted'}`));
     console.log(chalk.gray(`   Freed space: ${formatBytes(result.freedBytes)}`));
   } else {
     console.log(chalk.gray('\nℹ️  No temp files to delete'));
@@ -152,7 +152,7 @@ function displayTempCleanup(result: {
   if (result.dryRun) {
     const cmd = getCommandName();
     console.log(chalk.yellow('\n💡 This was a dry run. To actually clean up:'));
-    console.log(chalk.gray(`   ${cmd} cleanup temp`));
+    console.log(chalk.gray(`   ${cmd} cleanup-temp`));
   } else if (result.success && result.deletedCount > 0) {
     console.log(chalk.green('\n✅ Cleanup complete!'));
   }

@@ -5,11 +5,13 @@
  * Provides concise, structured error information to save AI agent context windows.
  */
 
-import { writeFile, readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve, relative } from 'node:path';
 
 import type { OutputLine, ParentContext } from '@vibe-validate/core';
 import {
+  createCombinedJsonl,
+  createLogFileWrite,
   spawnCommand,
   parseVibeValidateOutput,
   getGitRoot,
@@ -18,6 +20,7 @@ import {
   buildChildContext,
   serializeForEnv,
   PARENT_CONTEXT_ENV,
+  warnOutputSkipped,
 } from '@vibe-validate/core';
 import { autoDetectAndExtract } from '@vibe-validate/extractors';
 import { getGitTreeHash, extractYamlWithPreamble, addNote, readNote, removeNotesRefs, type NotesRef, type TreeHashResult } from '@vibe-validate/git';
@@ -163,7 +166,7 @@ export function runCommand(program: Command): void {
 
         // Try to get cached result (unless --force or VV_FORCE_EXECUTION is set)
         let result: RunResult;
-        let context = { preamble: '', stderr: '' };
+        let context: RunContext = { preamble: '', stderr: '' };
 
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || is correct here: force flag can be explicitly false, and we need to check env var as fallback
         const shouldForce = actualOptions.force || process.env.VV_FORCE_EXECUTION === '1';
@@ -226,7 +229,12 @@ export function runCommand(program: Command): void {
 
         // Display output based on --head, --tail, or --verbose flags
         if (willDisplayOutput) {
-          await displayCommandOutput(result, actualOptions);
+          const outputLines = context.combinedLines ?? await readSavedOutput(result);
+          if (outputLines) {
+            displayCommandOutput(outputLines, actualOptions);
+          } else if (cachedResult) {
+            process.stderr.write('No saved output to show for this cached result. Use --force to run the command again.\n');
+          }
         }
 
         // Exit with same code as the command
@@ -524,11 +532,55 @@ async function executePassThrough(
 }
 
 /**
+ * Write a command's captured output to the organized temp directory
+ *
+ * @returns The files written, or undefined when they could not be: the run goes on without them
+ */
+async function writeRunOutputFiles(
+  treeHash: string,
+  stdout: string,
+  stderr: string,
+  combinedLines: OutputLine[]
+): Promise<RunResult['outputFiles']> {
+  try {
+    const outputDir = getRunOutputDir();
+    await ensureDir(outputDir);
+
+    // stdout and stderr only if non-empty; combined.jsonl always
+    const stdoutLog = createLogFileWrite(stdout, outputDir, getTempFilename(treeHash, 'log', 'stdout'));
+    const stderrLog = createLogFileWrite(stderr, outputDir, getTempFilename(treeHash, 'log', 'stderr'));
+    const combined = join(outputDir, getTempFilename(treeHash, 'jsonl', 'combined'));
+    await Promise.all([
+      stdoutLog.promise,
+      stderrLog.promise,
+      writeFile(combined, createCombinedJsonl(combinedLines), 'utf-8'),
+    ]);
+
+    return {
+      ...(stdoutLog.file ? { stdout: stdoutLog.file } : {}),
+      ...(stderrLog.file ? { stderr: stderrLog.file } : {}),
+      combined,
+    };
+  } catch (error) {
+    warnOutputSkipped(error);
+    return undefined;
+  }
+}
+
+/** What an executed command printed, beyond its result */
+interface RunContext {
+  preamble: string;
+  stderr: string;
+  /** Its output lines; absent for a nested vibe-validate command, whose own result names its output */
+  combinedLines?: OutputLine[];
+}
+
+/**
  * Execute a command and extract errors from its output
  */
 async function executeAndExtract(commandString: string, explicitCwd?: string): Promise<{
   result: RunResult;
-  context: { preamble: string; stderr: string };
+  context: RunContext;
 }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const startTime = Date.now();
@@ -622,45 +674,12 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
       }, exitCode);
       const extraction = (exitCode !== 0 || rawExtraction.totalErrors > 0) ? rawExtraction : undefined;
 
-      // Get tree hash for result (async operation needs to be awaited)
+      // Without a tree hash, fall back to a time-based one
       getGitTreeHash()
-        .then(async treeHashResult => {
-          const treeHash = treeHashResult.hash;
-          // Write output files to organized temp directory
-          const outputDir = getRunOutputDir();
-          await ensureDir(outputDir);
-
-          const writePromises: Promise<void>[] = [];
-
-          // Generate unique filenames with tree hash and timestamp
-          const stdoutFilename = getTempFilename(treeHash, 'log', 'stdout');
-          const stderrFilename = getTempFilename(treeHash, 'log', 'stderr');
-          const combinedFilename = getTempFilename(treeHash, 'jsonl', 'combined');
-
-          // Write stdout.log (only if non-empty)
-          let stdoutFile: string | undefined;
-          if (stdout.trim()) {
-            stdoutFile = join(outputDir, stdoutFilename);
-            writePromises.push(writeFile(stdoutFile, stdout, 'utf-8'));
-          }
-
-          // Write stderr.log (only if non-empty)
-          let stderrFile: string | undefined;
-          if (stderr.trim()) {
-            stderrFile = join(outputDir, stderrFilename);
-            writePromises.push(writeFile(stderrFile, stderr, 'utf-8'));
-          }
-
-          // Write combined.jsonl (always)
-          const combinedFile = join(outputDir, combinedFilename);
-          const combinedContent = combinedLines
-            // eslint-disable-next-line sonarjs/no-nested-functions -- Array.map callback is standard functional programming pattern
-            .map(line => JSON.stringify(line))
-            .join('\n');
-          writePromises.push(writeFile(combinedFile, combinedContent, 'utf-8'));
-
-          // Wait for all writes to complete
-          await Promise.all(writePromises);
+        .then(treeHashResult => treeHashResult.hash)
+        .catch(() => `nogit-${Date.now()}`)
+        .then(async treeHash => {
+          const outputFiles = await writeRunOutputFiles(treeHash, stdout, stderr, combinedLines);
 
           const result: RunResult = {
             command: commandString,
@@ -669,72 +688,12 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
             timestamp: new Date().toISOString(),
             treeHash,
             ...(extraction ? { extraction } : {}), // Only include extraction if needed
-            outputFiles: {
-              ...(stdoutFile ? { stdout: stdoutFile } : {}),
-              ...(stderrFile ? { stderr: stderrFile } : {}),
-              combined: combinedFile,
-            },
+            ...(outputFiles ? { outputFiles } : {}),
           };
 
-          resolvePromise({ result, context: { preamble: '', stderr: '' } });
+          resolvePromise({ result, context: { preamble: '', stderr: '', combinedLines } });
         })
-        .catch(async () => {
-          // If tree hash fails, use timestamp-based fallback
-          const timestamp = new Date().toISOString();
-          const fallbackHash = `nogit-${Date.now()}`;
-
-          // Write output files even without git
-          const outputDir = getRunOutputDir();
-          await ensureDir(outputDir);
-
-          const writePromises: Promise<void>[] = [];
-
-          // Generate unique filenames with fallback hash and timestamp
-          const stdoutFilename = getTempFilename(fallbackHash, 'log', 'stdout');
-          const stderrFilename = getTempFilename(fallbackHash, 'log', 'stderr');
-          const combinedFilename = getTempFilename(fallbackHash, 'jsonl', 'combined');
-
-          // Write stdout.log (only if non-empty)
-          let stdoutFile: string | undefined;
-          if (stdout.trim()) {
-            stdoutFile = join(outputDir, stdoutFilename);
-            writePromises.push(writeFile(stdoutFile, stdout, 'utf-8'));
-          }
-
-          // Write stderr.log (only if non-empty)
-          let stderrFile: string | undefined;
-          if (stderr.trim()) {
-            stderrFile = join(outputDir, stderrFilename);
-            writePromises.push(writeFile(stderrFile, stderr, 'utf-8'));
-          }
-
-          // Write combined.jsonl (always)
-          const combinedFile = join(outputDir, combinedFilename);
-          const combinedContent = combinedLines
-            // eslint-disable-next-line sonarjs/no-nested-functions -- Array.map callback is standard functional programming pattern
-            .map(line => JSON.stringify(line))
-            .join('\n');
-          writePromises.push(writeFile(combinedFile, combinedContent, 'utf-8'));
-
-          // Wait for all writes to complete
-          await Promise.all(writePromises);
-
-          const result: RunResult = {
-            command: commandString,
-            exitCode,
-            durationSecs,
-            timestamp,
-            treeHash: fallbackHash,
-            ...(extraction ? { extraction } : {}), // Only include extraction if needed
-            outputFiles: {
-              ...(stdoutFile ? { stdout: stdoutFile } : {}),
-              ...(stderrFile ? { stderr: stderrFile } : {}),
-              combined: combinedFile,
-            },
-          };
-
-          resolvePromise({ result, context: { preamble: '', stderr: '' } });
-        });
+        .catch(rejectPromise);
     });
 
     // Handle spawn errors (e.g., command not found)
@@ -1172,43 +1131,42 @@ For detailed documentation, use: ${cmd} run --help --verbose
 }
 
 /**
- * Display command output based on --head, --tail, or --verbose flags
+ * Read back the output saved with a result, or null when there is none to read
  */
-async function displayCommandOutput(
-  result: RunResult,
-  options: { head?: number; tail?: number; verbose?: boolean }
-): Promise<void> {
+async function readSavedOutput(result: RunResult): Promise<OutputLine[] | null> {
   if (!result.outputFiles?.combined) {
-    return;
+    return null;
   }
 
   try {
-    const combinedContent = await readFile(result.outputFiles.combined, 'utf-8');
-    const lines = combinedContent.trim().split('\n');
-    const outputLines: OutputLine[] = lines
+    const content = await readFile(result.outputFiles.combined, 'utf-8');
+    return content
+      .split('\n')
       .filter(line => line.trim())
-      .map(line => JSON.parse(line));
-
-    let linesToDisplay: OutputLine[];
-
-    if (options.verbose) {
-      linesToDisplay = outputLines;
-    } else if (options.head) {
-      linesToDisplay = outputLines.slice(0, options.head);
-    } else if (options.tail) {
-      linesToDisplay = outputLines.slice(-options.tail);
-    } else {
-      return;
-    }
-
-    // Display lines with formatting (no timestamp - available in JSONL if needed)
-    // No header - YAML front matter delimiter serves as separator
-    for (const line of linesToDisplay) {
-      const streamColor = line.stream === 'stdout' ? chalk.gray : chalk.yellow;
-      const stream = streamColor(`[${line.stream}]`);
-      process.stderr.write(`${stream} ${line.line}\n`);
-    }
+      .map(line => JSON.parse(line) as OutputLine);
   } catch {
-    // Silently ignore errors in display - YAML output is already written
+    // Deleted since, or cut short
+    return null;
+  }
+}
+
+/**
+ * Display command output based on --head, --tail, or --verbose flags
+ */
+function displayCommandOutput(
+  outputLines: OutputLine[],
+  options: { head?: number; tail?: number; verbose?: boolean }
+): void {
+  let linesToDisplay = outputLines;
+  if (!options.verbose) {
+    linesToDisplay = options.head ? outputLines.slice(0, options.head) : outputLines.slice(-(options.tail ?? 0));
+  }
+
+  // Display lines with formatting (no timestamp - available in JSONL if needed)
+  // No header - YAML front matter delimiter serves as separator
+  for (const line of linesToDisplay) {
+    const streamColor = line.stream === 'stdout' ? chalk.gray : chalk.yellow;
+    const stream = streamColor(`[${line.stream}]`);
+    process.stderr.write(`${stream} ${line.line}\n`);
   }
 }

@@ -83,8 +83,7 @@
                   },
                   "timeout": {
                     "type": "number",
-                    "exclusiveMinimum": 0,
-                    "default": 300000
+                    "exclusiveMinimum": 0
                   },
                   "failFast": {
                     "type": "boolean"

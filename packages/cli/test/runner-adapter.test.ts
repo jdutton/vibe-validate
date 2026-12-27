@@ -73,7 +73,7 @@ function expectRunnerBehavior(
   expectedPhases: VibeValidateConfig['validation']['phases']
 ) {
   expect(runnerConfig.phases).toEqual(expectedPhases);
-  expect(runnerConfig.enableFailFast).toBe(true);
+  expect(runnerConfig.failFast).toBe(true);
   expect(runnerConfig.env).toBeDefined();
 }
 
@@ -182,6 +182,24 @@ describe('runner-adapter', () => {
       for (const value of Object.values(runnerConfig.env ?? {})) {
         expect(typeof value).toBe('string');
       }
+    });
+
+    it('passes validation.failFast to the runner (main hardcoded true)', () => {
+      const context = createMockContext();
+      const phases = createMockConfig().validation.phases;
+      expect(createRunnerConfig({ validation: { phases, failFast: false } }, { verbose: true, context }).failFast).toBe(false);
+      expect(createRunnerConfig({ validation: { phases, failFast: true } }, { verbose: true, context }).failFast).toBe(true);
+      // A config not loaded through the schema leaves it unset: the schema default, true
+      expect(createRunnerConfig({ validation: { phases } }, { verbose: true, context }).failFast).toBe(true);
+    });
+
+    it('passes each step needs to the runner by step name', () => {
+      const { runnerConfig } = setupRunnerTest([
+        { name: 'Build', steps: [{ name: 'build', command: 'echo build' }] },
+        { name: 'Checks', parallel: true, steps: [{ name: 'evals', command: 'echo evals', needs: ['build'] }, { name: 'lint', command: 'echo lint' }] },
+      ]);
+
+      expect([...runnerConfig.needs]).toEqual([['evals', ['build']]]);
     });
 
     it('should use empty phases array if validation config is missing', () => {

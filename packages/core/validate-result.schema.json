@@ -4,6 +4,36 @@
     "ValidationResult": {
       "type": "object",
       "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed",
+            "not-verified"
+          ]
+        },
+        "exitCode": {
+          "type": "number",
+          "enum": [
+            0,
+            1,
+            3
+          ]
+        },
+        "checkExitCode": {
+          "type": "number",
+          "enum": [
+            0,
+            1,
+            3
+          ]
+        },
+        "exists": {
+          "type": "boolean"
+        },
         "timestamp": {
           "type": "string",
           "format": "date-time"
@@ -12,17 +42,110 @@
           "type": "string",
           "minLength": 1
         },
-        "passed": {
-          "type": "boolean"
-        },
         "summary": {
           "type": "string"
         },
         "isCachedResult": {
           "type": "boolean"
         },
+        "suite": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "bun": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "platform": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "libc": {
+              "type": "string"
+            },
+            "cacheEnv": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "node",
+            "bun",
+            "platform",
+            "arch",
+            "libc",
+            "cacheEnv"
+          ],
+          "additionalProperties": false
+        },
+        "runId": {
+          "type": "string"
+        },
+        "recording": {
+          "type": "object",
+          "properties": {
+            "recorded": {
+              "type": "string",
+              "enum": [
+                "all",
+                "failures-only",
+                "none"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "changedPaths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "recorded"
+          ],
+          "additionalProperties": false
+        },
+        "notVerified": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "enum": [
+                "lock-held",
+                "uncovered"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "detail"
+          ],
+          "additionalProperties": false
+        },
         "failedStep": {
           "type": "string"
+        },
+        "advisoryFailures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "phases": {
           "type": "array",
@@ -187,6 +310,45 @@
                     "passed": {
                       "type": "boolean"
                     },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "passed",
+                        "failed-advisory",
+                        "failed",
+                        "stopped",
+                        "killed",
+                        "timed-out"
+                      ]
+                    },
+                    "provenance": {
+                      "type": "string",
+                      "enum": [
+                        "executed",
+                        "cached",
+                        "not-run",
+                        "uncovered"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "cachedFrom": {
+                      "type": "object",
+                      "properties": {
+                        "runId": {
+                          "type": "string"
+                        },
+                        "age": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "runId",
+                        "age"
+                      ],
+                      "additionalProperties": false
+                    },
                     "stoppedByFailFast": {
                       "type": "boolean"
                     },
@@ -213,11 +375,8 @@
                     }
                   },
                   "required": [
-                    "command",
-                    "exitCode",
                     "durationSecs",
-                    "name",
-                    "passed"
+                    "name"
                   ],
                   "additionalProperties": false
                 }
@@ -252,8 +411,8 @@
         }
       },
       "required": [
-        "timestamp",
-        "passed"
+        "passed",
+        "timestamp"
       ],
       "additionalProperties": false
     }

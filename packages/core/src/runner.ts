@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import type { ValidationPhase, ValidationStep, VibeValidateConfig } from '@vibe-validate/config';
 import { autoDetectAndExtract, type ErrorExtractorResult } from '@vibe-validate/extractors';
 import { getGitTreeHash } from '@vibe-validate/git';
-import { normalizedTmpdir } from '@vibe-validate/utils';
+import { ensurePrivateTempDir } from '@vibe-validate/utils';
 import stripAnsi from 'strip-ansi';
 
 import {
@@ -28,6 +28,7 @@ import {
   getTempFilename,
   createLogFileWrite,
   createCombinedJsonl,
+  warnOutputSkipped,
 } from './fs-utils.js';
 import {
   buildChildContext,
@@ -43,7 +44,22 @@ import {
   type PhaseResult,
 } from './result-schema.js';
 import { parseVibeValidateOutput } from './run-output-parser.js';
-import { classifyStepExit, explainStepExit, type StepExit } from './step-exit.js';
+import { classifyStepExit, explainStepExit, stepOutcome, type StepExit } from './step-exit.js';
+import {
+  answerWithoutExecuting,
+  createRunContext,
+  executedOutcomeFields,
+  formatStepStatus,
+  guardRunningStep,
+  noteStepResult,
+  selectSteps,
+  stepLetsPhasePass,
+  unreachedStepResult,
+  type RunContext,
+  type RunnerTimers,
+  type RunPlan,
+  type StepGuard,
+} from './step-guards.js';
 
 /**
  * Convert a step name into a filesystem-safe slug for output directory paths.
@@ -164,7 +180,7 @@ export interface ValidationConfig {
   /** Validation phases to execute */
   phases: ValidationPhase[];
 
-  /** Path to log file (default: os.tmpdir()/validation-{timestamp}.log) */
+  /** Path to log file (default: validation-{timestamp}.log in the per-user private temp folder) */
   logPath?: string;
 
   /**
@@ -174,8 +190,23 @@ export interface ValidationConfig {
    */
   treeHash?: string;
 
-  /** Enable fail-fast (stop on first failure) */
-  enableFailFast?: boolean;
+  /**
+   * `validation.failFast`: on a failure, stop the phase's other steps and run no
+   * later phase. A phase's own `failFast` overrides it (spec 2.7).
+   */
+  failFast: boolean;
+
+  /** Each step's `needs`, by step name: a step whose needed step did not pass is NOT RUN */
+  needs: ReadonlyMap<string, readonly string[]>;
+
+  /**
+   * Which steps to execute and which the ledger answers (CACHED), by step name.
+   * A step in neither is not selected: not run and not listed. Absent: run every step.
+   */
+  plan?: RunPlan;
+
+  /** Timers for step timeouts (tests inject manual ones) */
+  timers?: RunnerTimers;
 
   /** Show verbose output (stream command stdout/stderr in real-time) */
   verbose?: boolean;
@@ -243,12 +274,13 @@ interface ProcessOutputOptions {
 }
 
 /**
- * Outcome of running one phase's steps. A failed phase always names the step
- * that failed, so a caller can never read "failed" without a step to blame.
+ * Outcome of running one phase's steps. A failed phase names the step that
+ * failed on its own; it has none only when no step did (a step it needs failed
+ * in an earlier phase).
  */
 export type StepsOutcome =
   | { success: true; failedStep?: never; outputs: Map<string, string>; stepResults: StepResult[] }
-  | { success: false; failedStep: ValidationStep; outputs: Map<string, string>; stepResults: StepResult[] };
+  | { success: false; failedStep: ValidationStep | undefined; outputs: Map<string, string>; stepResults: StepResult[] };
 
 /**
  * Options for step execution (sequential or parallel)
@@ -272,6 +304,10 @@ interface StepExecutionOptions {
   treeHash?: string;
   /** Pre-computed run id for the current run (reused across all steps) */
   runId?: string;
+  /** The phase's timeout, for steps that set none (milliseconds) */
+  timeout?: number;
+  /** Run-wide needs, plan and timers (default: none of them) */
+  run?: RunContext;
 }
 
 /**
@@ -345,7 +381,7 @@ export function shouldUseCachedResult(
 
   // Use cache only if the step ran to completion and passed. `passed` is the
   // verdict: a step fail-fast stopped can have exited 0 without finishing.
-  return previousStep.passed;
+  return previousStep.passed === true;
 }
 
 /**
@@ -447,6 +483,13 @@ function processDeveloperFeedback(
   }
 }
 
+/** A spawned step of a parallel phase */
+interface RunningStep {
+  proc: ChildProcess;
+  step: ValidationStep;
+  guard: StepGuard;
+}
+
 /**
  * Handle fail-fast process coordination
  *
@@ -470,7 +513,7 @@ function handleFailFast(
   firstFailure: { step: ValidationStep; output: string } | null,
   step: ValidationStep,
   output: string,
-  processes: Array<{ proc: ChildProcess; step: ValidationStep }>,
+  processes: ReadonlyArray<RunningStep>,
   stoppedByFailFast: Map<ValidationStep, string>,
   log: (_msg: string) => void
 ): { step: ValidationStep; output: string } | null {
@@ -484,9 +527,10 @@ function handleFailFast(
     // Kill all other running processes. Record each one BEFORE signalling it, so
     // its close handler reports "stopped" rather than a failure of its own.
     // A process killed by a signal has exitCode null but signalCode set: it has
-    // already ended on its own and must keep its own result.
-    for (const { proc: otherProc, step: otherStep } of processes) {
-      if (otherStep !== step && otherProc.exitCode === null && otherProc.signalCode === null) {
+    // already ended on its own and must keep its own result. So must a step whose
+    // timeout ran out: it is already being stopped, and that is what stopped it.
+    for (const { proc: otherProc, step: otherStep, guard } of processes) {
+      if (otherStep !== step && otherProc.exitCode === null && otherProc.signalCode === null && guard.timedOutAfterMs() === undefined) {
         stoppedByFailFast.set(otherStep, step.name);
         stopProcessGroup(otherProc, otherStep.name).catch(() => { /* Process may have already exited */ });
       }
@@ -598,8 +642,6 @@ async function createStepOutputFiles(
   stdout: string,
   stderr: string,
   combinedLines: Array<{ ts: string; stream: 'stdout' | 'stderr'; line: string }>,
-  verbose: boolean,
-  log: (_msg: string) => void,
   location: { outputDir: string; treeHash: string }
 ): Promise<{ stdout?: string; stderr?: string; combined?: string } | undefined> {
   const { outputDir, treeHash } = location;
@@ -627,10 +669,7 @@ async function createStepOutputFiles(
       combined: combinedPath,
     };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    if (verbose) {
-      log(`      ⚠️ Warning: Could not create output files for ${stepName}: ${errorMessage}`);
-    }
+    warnOutputSkipped(error);
     return undefined;
   }
 }
@@ -642,8 +681,8 @@ async function createStepOutputFiles(
  * the step is recorded as failed either way, so the run's failedStep always
  * names a step its phases hold, and the cause is in its extraction. Prints a
  * FAILED line when nothing else will say it failed: the step never ran, or
- * its command passed and printed PASSED. A failed or stopped command has
- * already printed its FAILED or STOPPED line.
+ * its command passed and printed PASSED. A command that did not pass has
+ * already printed its own status line.
  */
 function createUnprocessedStepResult(options: {
   step: ValidationStep;
@@ -651,25 +690,31 @@ function createUnprocessedStepResult(options: {
   exit: StepExit;
   durationSecs: number;
   error: unknown;
-  stoppedByFailFast: boolean;
+  /** The step whose failure made fail-fast stop this one, if it did */
+  stoppedByFailFast: string | undefined;
   maxNameLength: number;
   log: (_msg: string) => void;
 }): StepResult {
   const { step, stage, exit, durationSecs, error, stoppedByFailFast, maxNameLength, log } = options;
+  const continueOnError = step.continueOnError === true;
   const errorMsg = error instanceof Error ? error.message : String(error);
+  // How the command ended (a timeout or a signal, say) still leads, as explainStepExit has it
+  const ending = exit.explanation ? `${exit.explanation.summary}: ` : '';
   const summary = stage === 'setup'
     ? `vibe-validate could not start this step: ${errorMsg}`
-    : `vibe-validate could not process this step's result: ${errorMsg}`;
-  if ((stage === 'setup' || exit.passed) && !stoppedByFailFast) {
+    : `${ending}vibe-validate could not process this step's result: ${errorMsg}`;
+  if ((stage === 'setup' || exit.passed) && stoppedByFailFast === undefined) {
     log(`      ❌ ${step.name.padEnd(maxNameLength)} - FAILED (${durationSecs}s) — ${summary}`);
   }
+  // A command that passed still fails here: vibe-validate failed it, as an own failure
+  const recordedExit = exit.passed ? NEVER_RAN : exit;
   return {
     name: step.name,
     command: step.command,
-    exitCode: exit.passed ? 1 : exit.exitCode,
+    exitCode: recordedExit.exitCode,
     durationSecs,
     passed: false,
-    ...(stoppedByFailFast ? { stoppedByFailFast: true } : {}),
+    ...executedOutcomeFields(recordedExit, stepOutcome(recordedExit, continueOnError), stoppedByFailFast),
     extraction: {
       summary,
       totalErrors: 0,
@@ -718,7 +763,7 @@ async function processStepOutput(
   // Create output files if needed
   const shouldCreateFiles = !exit.passed || options.debug;
   if (shouldCreateFiles && !outputFiles) {
-    outputFiles = await createStepOutputFiles(stepName, stdout, stderr, combinedLines, options.verbose, options.log, { outputDir, treeHash: options.treeHash });
+    outputFiles = await createStepOutputFiles(stepName, stdout, stderr, combinedLines, { outputDir, treeHash: options.treeHash });
   }
 
   return { extraction, isCachedResult, outputFiles };
@@ -742,6 +787,10 @@ interface ExecuteSingleStepOptions {
   treeHash?: string;
   /** Pre-computed run id for the current run */
   runId?: string;
+  /** The phase's timeout, for a step that sets none (milliseconds) */
+  phaseTimeout?: number;
+  /** Run-wide needs, plan and timers */
+  run: RunContext;
 }
 
 /**
@@ -817,7 +866,7 @@ function tryUseCachedResult(
 }
 
 async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ output: string; stepResult: StepResult }> {
-  const { step, env, verbose, yaml, debug, maxNameLength, log, previousRun, phaseName, treeHash, runId } = options;
+  const { step, env, verbose, yaml, debug, maxNameLength, log, previousRun, phaseName, treeHash, runId, phaseTimeout, run } = options;
   const paddedName = step.name.padEnd(maxNameLength);
 
   // Check if step should be skipped based on runScope
@@ -827,8 +876,14 @@ async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ o
     return buildSkippedStepResult(step);
   }
 
-  // Check if we can use cached result from previous run
-  const cachedResult = tryUseCachedResult(step, paddedName, maxNameLength, previousRun, verbose, log);
+  // The plan's cache or a failed need answers it without running it
+  const answered = answerWithoutExecuting(step, run, paddedName, log);
+  if (answered) {
+    return { output: '', stepResult: answered };
+  }
+
+  // Check if we can use cached result from previous run (legacy --retry-failed; a plan replaces it)
+  const cachedResult = run.plan ? null : tryUseCachedResult(step, paddedName, maxNameLength, previousRun, verbose, log);
   if (cachedResult) {
     return cachedResult;
   }
@@ -845,9 +900,10 @@ async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ o
     started = await startSequentialStep({ step, env, verbose, phaseName, treeHash, runId });
   } catch (error) {
     const durationSecs = Number.parseFloat(((Date.now() - startTime) / 1000).toFixed(1));
-    return { output: '', stepResult: createUnprocessedStepResult({ step, stage: 'setup', exit: NEVER_RAN, durationSecs, error, stoppedByFailFast: false, maxNameLength, log }) };
+    return { output: '', stepResult: createUnprocessedStepResult({ step, stage: 'setup', exit: NEVER_RAN, durationSecs, error, stoppedByFailFast: undefined, maxNameLength, log }) };
   }
   const { proc, resolvedTreeHash, stepOutputDir } = started;
+  const guard = guardRunningStep({ proc, step, timeoutMs: step.timeout ?? phaseTimeout, run });
 
   // Use object accumulators for mutable references
   const stdoutAccumulator = { value: '' };
@@ -864,6 +920,7 @@ async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ o
   const { exitCode, signal } = await new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>(resolve => {
     proc.on('close', (code, closeSignal) => resolve({ exitCode: code, signal: closeSignal }));
   });
+  guard.dispose();
 
   const durationMs = Date.now() - startTime;
   const durationSecs = Number.parseFloat((durationMs / 1000).toFixed(1));
@@ -871,12 +928,9 @@ async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ o
   const stderr = stderrAccumulator.value;
   const output = stdout + stderr;
 
-  // Sequential steps are never stopped by a sibling
-  const exit = classifyStepExit({ exitCode, signal, stoppedBy: null, hasOutput: output.trim() !== '', platform: process.platform });
-
-  const status = exit.passed ? '✅' : '❌';
-  const result = exit.passed ? 'PASSED' : 'FAILED';
-  log(`      ${status} ${step.name.padEnd(maxNameLength)} - ${result} (${durationSecs}s)`);
+  // Sequential steps are never stopped by a sibling, only by a timeout
+  const exit = classifyStepExit({ exitCode, signal, stoppedBy: null, timedOutAfterMs: guard.timedOutAfterMs(), hasOutput: output.trim() !== '', platform: process.platform });
+  log(`      ${formatStepStatus(paddedName, exit, stepOutcome(exit, step.continueOnError === true))} (${durationSecs}s)`);
 
   // Process output: parse, extract, create files
   const stepResult = await buildFinishedStepResult({
@@ -947,13 +1001,14 @@ async function buildFinishedStepResult(options: {
   try {
     processed = await options.process();
   } catch (error) {
-    return createUnprocessedStepResult({ step, stage: 'result', exit, durationSecs, error, stoppedByFailFast: false, maxNameLength, log });
+    return createUnprocessedStepResult({ step, stage: 'result', exit, durationSecs, error, stoppedByFailFast: undefined, maxNameLength, log });
   }
   const { extraction, isCachedResult, outputFiles } = processed;
   return {
     name: step.name,
     command: step.command,
     passed: exit.passed,
+    ...executedOutcomeFields(exit, stepOutcome(exit, step.continueOnError === true)),
     durationSecs,
     exitCode: exit.exitCode,
     ...(extraction ? { extraction } : {}),
@@ -1006,20 +1061,25 @@ export async function runStepsSequentially(
     previousRun,
     treeHash,
     runId,
+    timeout: phaseTimeout,
+    run = createRunContext(),
   } = options;
-  // When yaml mode is on, write progress to stderr to keep stdout clean
-  const log = yaml ?
-    (msg: string) => process.stderr.write(msg + '\n') :
-    (msg: string) => console.log(msg);
+  const log = progressLog(yaml);
 
   log(`\n🔍 Running ${phaseName} (${steps.length} steps sequentially)...`);
 
   const maxNameLength = Math.max(...steps.map(s => s.name.length));
   const outputs = new Map<string, string>();
   const stepResults: StepResult[] = [];
+  // Set once fail-fast stops the phase: the step whose failure stopped it
+  let stoppedAfter: string | undefined;
 
   // Run steps one at a time
   for (const step of steps) {
+    if (stoppedAfter !== undefined) {
+      stepResults.push(unreachedStepResult(step, run, `fail-fast after ${stoppedAfter} failed`, step.name.padEnd(maxNameLength), log));
+      continue;
+    }
     const { output, stepResult } = await executeSingleStep({
       step,
       env,
@@ -1032,28 +1092,62 @@ export async function runStepsSequentially(
       phaseName,
       treeHash,
       runId,
+      ...(phaseTimeout === undefined ? {} : { phaseTimeout }),
+      run,
     });
 
-    outputs.set(step.name, output);
+    if (wasExecuted(stepResult)) {
+      outputs.set(step.name, output);
+    }
     stepResults.push(stepResult);
+    noteStepResult(run, stepResult);
 
-    // If step failed and fail-fast is enabled, stop here
-    if (!stepResult.passed && enableFailFast) {
-      return {
-        success: false,
-        failedStep: step,
-        outputs,
-        stepResults,
-      };
+    // A failure of its own stops the phase under fail-fast; an advisory one never does
+    if (enableFailFast && failsOnItsOwn(step, stepResult)) {
+      stoppedAfter = step.name;
     }
   }
 
-  // Check if any step failed (for non-fail-fast mode). One result is pushed per
-  // step, in order, so a result's index is its step's index.
-  const failedStep = steps[stepResults.findIndex(r => !r.passed)];
-  return failedStep
-    ? { success: false, failedStep, outputs, stepResults }
-    : { success: true, outputs, stepResults };
+  return phaseOutcome(steps, stepResults, outputs);
+}
+
+/** Did vibe-validate execute this step (rather than answer it from a cache or not run it)? */
+function wasExecuted(result: StepResult): boolean {
+  return result.provenance !== 'not-run' && result.provenance !== 'cached';
+}
+
+/** A required step that failed on its own: it fails its phase and is blamed for it */
+function failsOnItsOwn(step: ValidationStep, result: StepResult): boolean {
+  return step.continueOnError !== true && isOwnStepFailure(result);
+}
+
+/**
+ * A phase passes when every step lets it (stepLetsPhasePass). Its failedStep is
+ * the first step, in config order, that failed on its own: never a step vv
+ * stopped or did not run, even when listed first.
+ */
+function phaseOutcome(steps: readonly ValidationStep[], stepResults: StepResult[], outputs: Map<string, string>): StepsOutcome {
+  const resultByName = new Map(stepResults.map(result => [result.name, result]));
+  if (steps.every(step => stepLetsPhasePass(step, resultByName.get(step.name)))) {
+    return { success: true, outputs, stepResults };
+  }
+  const failedStep = steps.find(step => {
+    const result = resultByName.get(step.name);
+    return result !== undefined && failsOnItsOwn(step, result);
+  });
+  return { success: false, failedStep, outputs, stepResults };
+}
+
+/** Progress log: to `stream` (stderr when YAML owns stdout), else console.log */
+function createLog(stream: NodeJS.WritableStream | undefined): (msg: string) => void {
+  return stream
+    ? (msg: string) => { stream.write(msg + '\n'); }
+    : (msg: string) => console.log(msg);
+}
+
+/** The progress log for a run: stderr when YAML owns stdout */
+function progressLog(yaml: boolean | undefined): (msg: string) => void {
+  return createLog(yaml === true ? process.stderr : undefined);
 }
 
 /**
@@ -1099,11 +1193,10 @@ export async function runStepsInParallel(
     developerFeedback = false,
     debug = false,
     previousRun,
+    timeout: phaseTimeout,
+    run = createRunContext(),
   } = options;
-  // When yaml mode is on, write progress to stderr to keep stdout clean
-  const log = yaml ?
-    (msg: string) => process.stderr.write(msg + '\n') :
-    (msg: string) => console.log(msg);
+  const log = progressLog(yaml);
 
   log(`\n🔍 Running ${phaseName} (${steps.length} steps in parallel)...`);
 
@@ -1112,7 +1205,7 @@ export async function runStepsInParallel(
 
   const outputs = new Map<string, string>();
   const stepResults: StepResult[] = [];
-  const processes: Array<{ proc: ChildProcess; step: ValidationStep }> = [];
+  const processes: RunningStep[] = [];
   let firstFailure: { step: ValidationStep; output: string } | null = null;
   // Siblings that fail-fast terminated → the step whose failure stopped them
   const stoppedByFailFast = new Map<ValidationStep, string>();
@@ -1140,7 +1233,7 @@ export async function runStepsInParallel(
     }));
   }
 
-  const results = await Promise.allSettled(
+  await Promise.allSettled(
     steps.map(step =>
       new Promise<{ step: ValidationStep; output: string; durationSecs: number }>((resolve, reject) => {
         const paddedName = step.name.padEnd(maxNameLength);
@@ -1165,9 +1258,17 @@ export async function runStepsInParallel(
           return;
         }
 
-        // Check if we can use cached result from previous run
-        const previousStep = previousRun ? findPreviousStepResult(previousRun, step.name) : null;
-        const isRetryFailed = Boolean(previousRun);
+        // The plan's cache or a failed need answers it without running it
+        const answered = answerWithoutExecuting(step, run, paddedName, log);
+        if (answered) {
+          stepResults.push(answered);
+          resolve({ step, output: '', durationSecs: 0 });
+          return;
+        }
+
+        // Check if we can use cached result from previous run (legacy --retry-failed; a plan replaces it)
+        const previousStep = previousRun && !run.plan ? findPreviousStepResult(previousRun, step.name) : null;
+        const isRetryFailed = Boolean(previousRun) && !run.plan;
 
         if (shouldUseCachedResult(previousStep, isRetryFailed)) {
           // Use cached result - copy everything from previous step and mark as cached
@@ -1221,16 +1322,19 @@ export async function runStepsInParallel(
           // it once every sibling has spawned — this executor runs inside the
           // synchronous steps.map — so fail-fast can stop them.
           queueMicrotask(() => {
-            stepResults.push(createUnprocessedStepResult({ step, stage: 'setup', exit: NEVER_RAN, durationSecs: 0, error, stoppedByFailFast: false, maxNameLength, log }));
+            stepResults.push(createUnprocessedStepResult({ step, stage: 'setup', exit: NEVER_RAN, durationSecs: 0, error, stoppedByFailFast: undefined, maxNameLength, log }));
             outputs.set(step.name, '');
-            firstFailure = handleFailFast(enableFailFast, firstFailure, step, '', processes, stoppedByFailFast, log);
+            if (step.continueOnError !== true) {
+              firstFailure = handleFailFast(enableFailFast, firstFailure, step, '', processes, stoppedByFailFast, log);
+            }
             reject(error);
           });
           return;
         }
 
         // Track process for potential kill
-        processes.push({ proc, step });
+        const guard = guardRunningStep({ proc, step, timeoutMs: step.timeout ?? phaseTimeout, run });
+        processes.push({ proc, step, guard });
 
         // Use object accumulators for mutable references
         const stdoutAccumulator = { value: '' };
@@ -1247,6 +1351,7 @@ export async function runStepsInParallel(
         proc.stderr!.on('data', createStreamHandler('stderr', stderrAccumulator, combinedLines, verbose, yaml));
 
         proc.on('close', (exitCode, signal) => {
+          guard.dispose();
           // Wrap in async IIFE to handle file creation
           // eslint-disable-next-line sonarjs/no-nested-functions, sonarjs/cognitive-complexity -- IIFE required for async/await in sync close handler; inherits complexity from step completion logic
           (async () => {
@@ -1261,14 +1366,16 @@ export async function runStepsInParallel(
             // Such a step never finished, so it has not passed even if it exited 0
             // (a command that treats SIGTERM as a graceful cancel).
             const stoppedBy = stoppedByFailFast.get(step);
-            const exit = classifyStepExit({ exitCode, signal, stoppedBy: stoppedBy ?? null, hasOutput: output.trim() !== '', platform: process.platform });
+            const exit = classifyStepExit({ exitCode, signal, stoppedBy: stoppedBy ?? null, timedOutAfterMs: guard.timedOutAfterMs(), hasOutput: output.trim() !== '', platform: process.platform });
             const succeeded = exit.passed;
+            const outcome = stepOutcome(exit, step.continueOnError === true);
 
-            log(`      ${formatParallelStepStatus(step.name.padEnd(maxNameLength), succeeded, stoppedBy)} (${durationSecs}s)`);
+            log(`      ${formatStepStatus(paddedName, exit, outcome, stoppedBy)} (${durationSecs}s)`);
 
-            // A step that failed on its own stops its siblings now, before the
-            // extraction and file writes below, so they are not left running meanwhile.
-            if (!succeeded && !stoppedBy) {
+            // A required step that failed on its own (a timeout included) stops its
+            // siblings now, before the extraction and file writes below, so they are
+            // not left running meanwhile. A step vv stopped, or an advisory one, never does.
+            if (!succeeded && stoppedBy === undefined && step.continueOnError !== true) {
               firstFailure = handleFailFast(enableFailFast, firstFailure, step, output, processes, stoppedByFailFast, log);
             }
 
@@ -1377,12 +1484,8 @@ export async function runStepsInParallel(
                   combined: combinedFile,
                 };
               } catch (error) {
-                // Silent failure - don't block validation on file creation errors
-                // This ensures validation completes even if temp directory is unavailable
-                if (verbose) {
-                  const errorMsg = error instanceof Error ? error.message : String(error);
-                  log(`      ⚠️  Could not create output files: ${errorMsg}`);
-                }
+                // Don't fail validation because its output files cannot be written
+                warnOutputSkipped(error);
               }
             }
 
@@ -1393,7 +1496,7 @@ export async function runStepsInParallel(
             exitCode: exit.exitCode,
             durationSecs,
             passed: succeeded,
-            ...(stoppedBy ? { stoppedByFailFast: true } : {}),
+            ...executedOutcomeFields(exit, outcome, stoppedBy),
             ...(isCachedResult === undefined ? {} : { isCachedResult }), // Include cache status if available
             ...(extraction ? { extraction } : {}), // Conditionally include extraction
             ...((outputFiles && (outputFilesFromNestedCommand || !succeeded || debug)) ? { outputFiles } : {}), // Always show for nested commands, or when step failed/debug enabled (v0.15.0+)
@@ -1431,15 +1534,15 @@ export async function runStepsInParallel(
             stepResults.push(createUnprocessedStepResult({
               step,
               stage: 'result',
-              exit: classifyStepExit({ exitCode, signal, stoppedBy: stoppedBy ?? null, hasOutput: false, platform: process.platform }),
+              exit: classifyStepExit({ exitCode, signal, stoppedBy: stoppedBy ?? null, timedOutAfterMs: guard.timedOutAfterMs(), hasOutput: Boolean(outputs.get(step.name)?.trim()), platform: process.platform }),
               durationSecs: Number.parseFloat(((Date.now() - startTime) / 1000).toFixed(1)),
               error,
-              stoppedByFailFast: stoppedBy !== undefined,
+              stoppedByFailFast: stoppedBy,
               maxNameLength,
               log,
             }));
             // A step whose command passed did not trigger fail-fast above
-            if (!stoppedBy) {
+            if (!stoppedBy && step.continueOnError !== true) {
               firstFailure = handleFailFast(enableFailFast, firstFailure, step, outputs.get(step.name) ?? '', processes, stoppedByFailFast, log);
             }
             // Reject with error to fail validation
@@ -1450,34 +1553,42 @@ export async function runStepsInParallel(
     )
   );
 
-  // The failed step is the first, in config order, that failed on its own. A
-  // sibling fail-fast stopped is not a failure of its own, so it never wins —
-  // even when it is listed first. A step that stops siblings always rejects and
-  // is never stopped itself, so `?? rejected[0]` cannot fire today; it keeps a
-  // rejected phase from ever reporting success if that changes.
-  const rejected = steps.filter((_step, index) => results[index]?.status === 'rejected');
-  const failedStep = rejected.find(step => !stoppedByFailFast.has(step)) ?? rejected[0];
-  return failedStep
-    ? { success: false, failedStep, outputs, stepResults }
-    : { success: true, outputs, stepResults };
+  return phaseOutcome(steps, stepResults, outputs);
 }
 
 /**
- * Status column for one finished parallel step: PASSED, FAILED, or STOPPED for
- * a sibling fail-fast terminated after `stoppedBy` failed.
+ * Start the run's log file
+ *
+ * @param chosenPath - The caller's own log path, used as given
+ * @returns The log's path, or undefined when it cannot be written: the run goes on without it
  */
-function formatParallelStepStatus(paddedName: string, succeeded: boolean, stoppedBy: string | undefined): string {
-  if (stoppedBy) {
-    return `⏹️  ${paddedName} - STOPPED (fail-fast after ${stoppedBy} failed)`;
+function startRunLog(chosenPath: string | undefined): string | undefined {
+  const started = new Date().toISOString();
+  try {
+    const logPath = chosenPath ?? join(ensurePrivateTempDir(), `validation-${started.replaceAll(/[:.]/g, '-')}.log`);
+    writeFileSync(logPath, `Validation started at ${started}\n\n`);
+    return logPath;
+  } catch (error) {
+    warnOutputSkipped(error);
+    return undefined;
   }
-  return succeeded ? `✅ ${paddedName} - PASSED` : `❌ ${paddedName} - FAILED`;
+}
+
+/** Append to the run's log, if it has one. A failed write does not fail the run. */
+function appendToRunLog(logPath: string | undefined, text: string): void {
+  if (logPath === undefined) return;
+  try {
+    appendFileSync(logPath, text);
+  } catch (error) {
+    warnOutputSkipped(error);
+  }
 }
 
 /**
  * Append step outputs to log file
  */
 function appendStepOutputsToLog(
-  logPath: string,
+  logPath: string | undefined,
   outputs: Map<string, string>,
   stepResults: StepResult[]
 ): void {
@@ -1490,36 +1601,142 @@ function appendStepOutputsToLog(
     } else if (stoppedStepNames.has(stepName)) {
       label = ' - STOPPED (fail-fast)';
     }
-    appendFileSync(logPath, `\n${'='.repeat(60)}\n`);
-    appendFileSync(logPath, `${stepName}${label}\n`);
-    appendFileSync(logPath, `${'='.repeat(60)}\n`);
-    appendFileSync(logPath, output);
+    const rule = '='.repeat(60);
+    appendToRunLog(logPath, `\n${rule}\n${stepName}${label}\n${rule}\n${output}`);
   }
 }
 
 /**
- * Create failed validation result
+ * The run's result once every phase has run or been passed over. It passes
+ * when every phase passed; a failed run names the first step that failed on
+ * its own, if one did.
  *
- * Note: Error extraction now happens at step level
- * Each failed step in phaseResults has its own extraction field with structured errors
+ * Note: Error extraction happens at step level: each failed step in
+ * phaseResults has its own extraction field with structured errors.
  */
-function createFailedValidationResult(
-  failedStep: ValidationStep,
-  currentTreeHash: string,
-  phaseResults: PhaseResult[],
-  debug: boolean,
-  logPath?: string
-): ValidationResult {
+function createValidationResult(options: {
+  phaseResults: PhaseResult[];
+  failedStep: string | undefined;
+  advisoryFailures: string[];
+  treeHash: string;
+  debug: boolean;
+  logPath: string | undefined;
+}): ValidationResult {
+  const { phaseResults, failedStep, advisoryFailures, treeHash, debug, logPath } = options;
+  const passed = phaseResults.every(phase => phase.passed);
+  let summary = 'Validation passed';
+  if (!passed && failedStep !== undefined) {
+    summary = `${failedStep} failed`;
+  } else if (!passed) {
+    summary = 'Validation failed';
+  }
   // Field order optimized for LLM consumption
   return {
-    passed: false,
+    passed,
     timestamp: new Date().toISOString(),
-    treeHash: currentTreeHash,
-    summary: `${failedStep.name} failed`,
-    failedStep: failedStep.name,
+    treeHash,
+    summary,
+    ...(!passed && failedStep !== undefined ? { failedStep } : {}),
+    ...(advisoryFailures.length > 0 ? { advisoryFailures } : {}),
     phases: phaseResults,
-    ...(debug && logPath ? { outputFiles: { combined: logPath } } : {}),
+    ...(debug && logPath !== undefined ? { outputFiles: { combined: logPath } } : {}),
   };
+}
+
+/**
+ * Load and register local extractor plugins before any step runs. Fail-safe:
+ * a plugin that fails to load is logged and validation continues.
+ */
+async function loadLocalPlugins(extractors: NonNullable<ValidationConfig['extractors']>, logPath: string | undefined): Promise<void> {
+  try {
+    const { discoverPlugins, registerPluginsToRegistry } = await import('@vibe-validate/extractors');
+
+    // Auto-discover local plugins from vibe-validate-local-plugins/ directory
+    const plugins = await discoverPlugins({
+      baseDir: process.cwd(),
+    });
+
+    // Register plugins with the appropriate trust level
+    const trustLevel = extractors.localPlugins?.trust ?? 'sandbox';
+    if (plugins.length > 0) {
+      registerPluginsToRegistry(plugins, trustLevel);
+      appendToRunLog(logPath, `Loaded ${plugins.length} local plugin(s) with trust level: ${trustLevel}\n\n`);
+    }
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    appendToRunLog(logPath, `Warning: Plugin loading failed: ${errorMessage}\n\n`);
+  }
+}
+
+/** Results for a phase the run never reached: each step CACHED by the plan, else NOT RUN */
+function createUnreachedPhaseResult(phase: ValidationPhase, steps: ValidationStep[], run: RunContext, log: (msg: string) => void): PhaseResult {
+  const maxNameLength = Math.max(...steps.map(step => step.name.length));
+  const stepResults = steps.map(step => unreachedStepResult(step, run, 'earlier phase failed', step.name.padEnd(maxNameLength), log));
+  for (const result of stepResults) {
+    noteStepResult(run, result);
+  }
+  return {
+    name: phase.name,
+    passed: steps.every((step, index) => stepLetsPhasePass(step, stepResults[index])),
+    durationSecs: 0,
+    steps: stepResults,
+  };
+}
+
+/** Run a phase the run reached: its selected steps, in parallel or in order */
+async function runReachedPhase(
+  phase: ValidationPhase,
+  steps: ValidationStep[],
+  context: {
+    config: ValidationConfig;
+    env: Record<string, string>;
+    failFast: boolean;
+    treeHash: string;
+    runId: string;
+    run: RunContext;
+    logPath: string | undefined;
+  },
+): Promise<{ phaseResult: PhaseResult; failedStepName: string | undefined }> {
+  const { config, env, failFast, treeHash, runId, run, logPath } = context;
+  const phaseStartTime = Date.now();
+  const runSteps = (phase.parallel === true) ? runStepsInParallel : runStepsSequentially;
+  const result = await runSteps(steps, phase.name, {
+    enableFailFast: failFast,
+    env,
+    verbose: config.verbose ?? false,
+    yaml: config.yaml ?? false,
+    developerFeedback: config.developerFeedback ?? false,
+    debug: config.debug ?? false,
+    previousRun: config.previousRun,
+    treeHash,
+    runId,
+    ...(phase.timeout === undefined ? {} : { timeout: phase.timeout }),
+    run,
+  });
+  const durationSecs = Number.parseFloat(((Date.now() - phaseStartTime) / 1000).toFixed(1));
+  for (const stepResult of result.stepResults) {
+    noteStepResult(run, stepResult);
+  }
+
+  // Append all outputs to log file
+  appendStepOutputsToLog(logPath, result.outputs, result.stepResults);
+
+  return {
+    phaseResult: { name: phase.name, passed: result.success, durationSecs, steps: result.stepResults },
+    failedStepName: result.failedStep?.name,
+  };
+}
+
+/**
+ * Steps whose `continueOnError` failure did not fail the run, in config order. Read from
+ * `outcome`: a step fail-fast stopped did not pass either, but did not fail.
+ */
+function collectAdvisoryFailures(phases: readonly ValidationPhase[], phaseResults: readonly PhaseResult[]): string[] {
+  const results = new Map(phaseResults.flatMap(phase => phase.steps).map(step => [step.name, step]));
+  return phases
+    .flatMap(phase => phase.steps)
+    .filter(step => results.get(step.name)?.outcome === 'failed-advisory')
+    .map(step => step.name);
 }
 
 /**
@@ -1527,14 +1744,18 @@ function createFailedValidationResult(
  *
  * Main entry point for running validation with git tree hash-based caching.
  * Executes validation phases sequentially, with parallel step execution within
- * each phase. Supports fail-fast termination and comprehensive state tracking.
+ * each phase.
  *
  * Features:
- * - Git tree hash-based caching (skip if code unchanged)
  * - Parallel step execution within phases
- * - Fail-fast mode (stop on first failure)
+ * - Fail-fast (spec 2.7): `failFast`, overridden by a phase's own, stops the
+ *   phase's other steps and every later phase on a failure; without it later
+ *   phases still run
+ * - `continueOnError`: an advisory failure fails neither phase nor run
+ * - Timeouts: a step's `timeout`, else its phase's, stops the step (none by default)
+ * - `needs`: a step whose needed step did not pass is NOT RUN
+ * - `plan`: steps the ledger answers are CACHED, not executed
  * - Comprehensive output logging
- * - State file persistence for cache validation
  *
  * @param config - Validation configuration with phases, steps, and options
  * @returns Promise resolving to validation result with pass/fail status
@@ -1552,7 +1773,8 @@ function createFailedValidationResult(
  *       ],
  *     },
  *   ],
- *   enableFailFast: false,
+ *   failFast: true,
+ *   needs: new Map(),
  * });
  *
  * if (result.passed) {
@@ -1564,12 +1786,9 @@ function createFailedValidationResult(
  *
  * @public
  */
-// eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 19 acceptable for main validation orchestration function (plugin loading, caching, phase execution, and result handling)
 export async function runValidation(config: ValidationConfig): Promise<ValidationResult> {
   const {
     phases,
-    logPath = join(normalizedTmpdir(), `validation-${new Date().toISOString().replaceAll(/[:.]/g, '-')}.log`),
-    enableFailFast = false,
     env = {},
     onPhaseStart,
     onPhaseComplete,
@@ -1579,111 +1798,61 @@ export async function runValidation(config: ValidationConfig): Promise<Validatio
   const currentTreeHash = config.treeHash ?? (await getGitTreeHash()).hash;
   // Stable per-validation-run identifier (used for ParentContext.runId / outputDir layout)
   const runId = makeRunId(currentTreeHash);
+  const run = createRunContext({
+    needs: config.needs,
+    ...(config.plan ? { plan: config.plan } : {}),
+    ...(config.timers ? { timers: config.timers } : {}),
+  });
+  const log = progressLog(config.yaml);
 
   // Note: Caching is now handled at the CLI layer via git notes
   // (see packages/cli/src/commands/validate.ts and @vibe-validate/history)
 
-  // Initialize log file
-  writeFileSync(logPath, `Validation started at ${new Date().toISOString()}\n\n`);
+  const logPath = startRunLog(config.logPath);
 
-  // Load and register local plugins if configured
-  // This must happen before any validation steps run, so extractors are available
+  // Plugins must be registered before any validation step runs
   if (config.extractors) {
-    try {
-      const { discoverPlugins, registerPluginsToRegistry } = await import('@vibe-validate/extractors');
-
-      // Auto-discover local plugins from vibe-validate-local-plugins/ directory
-      const plugins = await discoverPlugins({
-        baseDir: process.cwd(),
-      });
-
-      // Register plugins with the appropriate trust level
-      const trustLevel = config.extractors.localPlugins?.trust ?? 'sandbox';
-      if (plugins.length > 0) {
-        registerPluginsToRegistry(plugins, trustLevel);
-        appendFileSync(logPath, `Loaded ${plugins.length} local plugin(s) with trust level: ${trustLevel}\n\n`);
-      }
-    } catch (error) {
-      // Fail-safe: If plugin loading fails, log but continue validation
-      // This ensures validation never blocks due to plugin issues
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      appendFileSync(logPath, `Warning: Plugin loading failed: ${errorMessage}\n\n`);
-    }
+    await loadLocalPlugins(config.extractors, logPath);
   }
 
   const phaseResults: PhaseResult[] = [];
+  let failedStep: string | undefined;
+  // Set once a fail-fast phase fails: later phases are not run
+  let earlierPhaseFailed = false;
 
-  // Run each phase
   for (const phase of phases) {
-    if (onPhaseStart) {
-      onPhaseStart(phase);
+    const steps = selectSteps(phase.steps, run.plan);
+    if (steps.length === 0) {
+      continue; // nothing selected: the phase is omitted
+    }
+    if (earlierPhaseFailed) {
+      phaseResults.push(createUnreachedPhaseResult(phase, steps, run, log));
+      continue;
     }
 
-    const phaseStartTime = Date.now();
-
-    // Choose execution strategy based on parallel flag
-    const runSteps = (phase.parallel === true) ? runStepsInParallel : runStepsSequentially;
-
-    const result = await runSteps(
-      phase.steps,
-      phase.name,
-      {
-        // A phase's own failFast wins; the run-level setting covers phases that leave it unset
-        enableFailFast: phase.failFast ?? enableFailFast,
-        env,
-        verbose: config.verbose ?? false,
-        yaml: config.yaml ?? false,
-        developerFeedback: config.developerFeedback ?? false,
-        debug: config.debug ?? false,
-        previousRun: config.previousRun,
-        treeHash: currentTreeHash,
-        runId,
-      }
-    );
-    const phaseDurationMs = Date.now() - phaseStartTime;
-    const durationSecs = Number.parseFloat((phaseDurationMs / 1000).toFixed(1));
-
-    // Append all outputs to log file
-    appendStepOutputsToLog(logPath, result.outputs, result.stepResults);
-
-    // Record phase result
-    const phaseResult: PhaseResult = {
-      name: phase.name,
-      passed: result.success,
-      durationSecs,
-      steps: result.stepResults,
-    };
-
+    onPhaseStart?.(phase);
+    // A phase's own failFast wins; the run-level setting covers phases that leave it unset
+    const phaseFailFast = phase.failFast ?? config.failFast;
+    const { phaseResult, failedStepName } = await runReachedPhase(phase, steps, {
+      config, env, failFast: phaseFailFast, treeHash: currentTreeHash, runId, run, logPath,
+    });
     phaseResults.push(phaseResult);
+    onPhaseComplete?.(phase, phaseResult);
 
-    if (onPhaseComplete) {
-      onPhaseComplete(phase, phaseResult);
-    }
-
-    // If phase failed, stop here and return failure result
-    if (!result.success) {
-      return createFailedValidationResult(
-        result.failedStep,
-        currentTreeHash,
-        phaseResults,
-        config.debug ?? false,
-        logPath
-      );
+    if (!phaseResult.passed) {
+      failedStep ??= failedStepName;
+      earlierPhaseFailed = earlierPhaseFailed || phaseFailFast;
     }
   }
 
-  // All steps passed!
-  // Field order optimized for LLM consumption
-  const validationResult: ValidationResult = {
-    passed: true,
-    timestamp: new Date().toISOString(),
+  return createValidationResult({
+    phaseResults,
+    failedStep,
+    advisoryFailures: collectAdvisoryFailures(phases, phaseResults),
     treeHash: currentTreeHash,
-    summary: 'Validation passed',
-    phases: phaseResults,
-    ...(config.debug ? { outputFiles: { combined: logPath } } : {}),
-  };
-
-  return validationResult;
+    debug: config.debug ?? false,
+    logPath,
+  });
 }
 
 /**

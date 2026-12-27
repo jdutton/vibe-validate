@@ -8,7 +8,7 @@
  * @packageDocumentation
  */
 
-import { CommandExecutionSchema, OutputFilesSchema } from '@vibe-validate/core';
+import { CommandExecutionSchema, OutputFilesSchema, RuntimeSchema } from '@vibe-validate/core';
 import { z } from 'zod';
 
 /**
@@ -96,17 +96,8 @@ const FullRecordSchema = RecordCoreSchema.extend({
       flags: z.array(z.string()),
     })
     .passthrough(),
-  runtime: z
-    .object({
-      node: z.string(),
-      bun: z.string().nullable(),
-      platform: z.string(),
-      arch: z.string(),
-      libc: z.string(),
-      /** Names only, never values or value hashes. */
-      cacheEnv: z.array(z.string()),
-    })
-    .passthrough(),
+  /** Names only, never values or value hashes. */
+  runtime: RuntimeSchema.passthrough(),
   /** Executed steps only. */
   steps: z.array(LedgerStepEntrySchema),
   /** A full record never carries `writeError`; that marks a minimal one. */

@@ -2,28 +2,21 @@
  * Temporary file management utilities
  *
  * Provides organized temp directory structure for vibe-validate output files:
- * - /tmp/vibe-validate/runs/{YYYY-MM-DD}/{shortHash-HH-mm-ss}/
+ * - <private temp folder>/runs/{YYYY-MM-DD}/{shortHash-HH-mm-ss}-{stream}.{ext}
  * - Cleanup utilities for old temp files
  * - Storage size calculation
  */
 
-import { readdir, rm, stat } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { lstat, readdir, rm, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { getTempDir } from '@vibe-validate/core';
-import { normalizedTmpdir } from '@vibe-validate/utils';
-
-/**
- * Get the root temporary directory for vibe-validate
- * @returns Path to /tmp/vibe-validate (or OS equivalent)
- */
-export function getVibeValidateTempDir(): string {
-  return join(normalizedTmpdir(), 'vibe-validate');
-}
+import { ensurePrivateTempDir } from '@vibe-validate/utils';
 
 /**
  * Get the daily output directory for runs
- * @returns Path like /tmp/vibe-validate/runs/2026-02-05/
+ * @returns Path like /tmp/vibe-validate-501/runs/2026-02-05/
  */
 export function getRunOutputDir(): string {
   return getTempDir('runs');
@@ -50,7 +43,7 @@ async function getDirectorySize(dirPath: string): Promise<number> {
       if (entry.isDirectory()) {
         totalSize += await getDirectorySize(fullPath);
       } else if (entry.isFile()) {
-        const stats = await stat(fullPath);
+        const stats = await lstat(fullPath);
         totalSize += stats.size;
       }
     }
@@ -81,7 +74,7 @@ export interface CleanupOptions {
  * Result of cleanup operation
  */
 export interface CleanupResult {
-  /** Number of run directories deleted */
+  /** Number of output files and run directories deleted */
   deletedCount: number;
   /** Number of bytes freed */
   freedBytes: number;
@@ -89,6 +82,16 @@ export interface CleanupResult {
   deletedPaths: string[];
   /** Errors encountered during cleanup */
   errors: Array<{ path: string; error: string }>;
+}
+
+/**
+ * Is this entry of a date directory run output?
+ *
+ * `vv run` writes files directly there; older releases made a directory per run.
+ * A symlink is neither, so it is left alone.
+ */
+function isRunOutput(entry: Dirent): boolean {
+  return entry.isFile() || entry.isDirectory();
 }
 
 /**
@@ -107,18 +110,18 @@ async function processDateDirectory(
   dryRun: boolean,
   result: CleanupResult
 ): Promise<void> {
-  const runDirs = await readdir(dateDirPath, { withFileTypes: true });
+  const entries = await readdir(dateDirPath, { withFileTypes: true });
 
-  for (const runDir of runDirs) {
-    if (!runDir.isDirectory()) continue;
+  for (const entry of entries) {
+    if (!isRunOutput(entry)) continue;
 
-    const runDirPath = join(dateDirPath, runDir.name);
+    const entryPath = join(dateDirPath, entry.name);
 
     try {
-      await processRunDirectory(runDirPath, cutoffDate, deleteAll, dryRun, result);
+      await processRunOutput(entryPath, cutoffDate, deleteAll, dryRun, result);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
-      result.errors.push({ path: runDirPath, error: errorMsg });
+      result.errors.push({ path: entryPath, error: errorMsg });
     }
   }
 
@@ -129,35 +132,36 @@ async function processDateDirectory(
 }
 
 /**
- * Process a single run directory during cleanup
+ * Process a single output file or run directory during cleanup
  *
- * @param runDirPath - Path to the run directory
+ * @param path - Path to the file or directory
  * @param cutoffDate - Files older than this date should be deleted
  * @param deleteAll - Whether to delete all runs
  * @param dryRun - Whether this is a dry run (no actual deletion)
  * @param result - Accumulator for cleanup results
  */
-async function processRunDirectory(
-  runDirPath: string,
+async function processRunOutput(
+  path: string,
   cutoffDate: Date,
   deleteAll: boolean,
   dryRun: boolean,
   result: CleanupResult
 ): Promise<void> {
-  const stats = await stat(runDirPath);
+  const stats = await lstat(path);
   const shouldDelete = deleteAll || stats.mtime < cutoffDate;
 
   if (!shouldDelete) return;
 
-  const dirSize = await getDirectorySize(runDirPath);
+  const size = stats.isDirectory() ? await getDirectorySize(path) : stats.size;
 
   if (!dryRun) {
-    await rm(runDirPath, { recursive: true, force: true });
+    // On a symlink, rm removes the link, never its target
+    await rm(path, { recursive: true, force: true });
   }
 
   result.deletedCount++;
-  result.freedBytes += dirSize;
-  result.deletedPaths.push(runDirPath);
+  result.freedBytes += size;
+  result.deletedPaths.push(path);
 }
 
 /**
@@ -167,19 +171,16 @@ async function processRunDirectory(
  */
 async function cleanupEmptyDirectory(dirPath: string): Promise<void> {
   try {
-    const remaining = await readdir(dirPath);
-    if (remaining.length === 0) {
-      await rm(dirPath, { recursive: true });
-    }
+    await rmdir(dirPath);
   } catch {
-    // Ignore errors when cleaning up empty directories
+    // Not empty (rmdir refuses), or already gone
   }
 }
 
 /**
- * Count the number of run directories
+ * Count the output files and run directories
  */
-async function countRunDirectories(runsDir: string): Promise<number> {
+async function countRunOutputs(runsDir: string): Promise<number> {
   let count = 0;
 
   try {
@@ -188,14 +189,14 @@ async function countRunDirectories(runsDir: string): Promise<number> {
     for (const dateDir of dateDirs) {
       if (dateDir.isDirectory()) {
         const dateDirPath = join(runsDir, dateDir.name);
-        const runDirs = await readdir(dateDirPath, { withFileTypes: true });
-        count += runDirs.filter(d => d.isDirectory()).length;
+        const entries = await readdir(dateDirPath, { withFileTypes: true });
+        count += entries.filter(isRunOutput).length;
       }
     }
   } catch (err: unknown) {
     // Ignore errors (directory might not exist)
     if (err && typeof err === 'object' && 'code' in err && err.code !== 'ENOENT') {
-      console.warn(`Warning: Could not count run directories:`, err);
+      console.warn(`Warning: Could not count run output:`, err);
     }
   }
 
@@ -204,18 +205,19 @@ async function countRunDirectories(runsDir: string): Promise<number> {
 
 /**
  * Get temp file storage information
+ *
+ * @throws PrivateDirectoryError if the runs folder is not private to this user
  */
 export async function getTempStorageInfo(): Promise<{
   sizeBytes: number;
   runCount: number;
   path: string;
 }> {
-  const tempDir = getVibeValidateTempDir();
-  const runsDir = join(tempDir, 'runs');
+  const runsDir = ensurePrivateTempDir('runs');
 
   const [sizeBytes, runCount] = await Promise.all([
     getDirectorySize(runsDir),
-    countRunDirectories(runsDir),
+    countRunOutputs(runsDir),
   ]);
 
   return {
@@ -239,7 +241,12 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Clean up old temporary files
+ * Clean up old temporary files in the per-user private temp folder
+ *
+ * The runs folder is checked before anything is deleted, and only real
+ * directories below it are entered, so no symlink is followed.
+ *
+ * @throws PrivateDirectoryError if the runs folder is not private to this user
  */
 export async function cleanupOldTempFiles(
   options: CleanupOptions = {}
@@ -257,8 +264,7 @@ export async function cleanupOldTempFiles(
     errors: [],
   };
 
-  const tempDir = getVibeValidateTempDir();
-  const runsDir = join(tempDir, 'runs');
+  const runsDir = ensurePrivateTempDir('runs');
 
   try {
     const dateDirs = await readdir(runsDir, { withFileTypes: true });
@@ -278,11 +284,6 @@ export async function cleanupOldTempFiles(
       }
     }
   } catch (err: unknown) {
-    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
-      // Runs directory doesn't exist - nothing to clean up
-      return result;
-    }
-
     const errorMsg = err instanceof Error ? err.message : String(err);
     result.errors.push({ path: runsDir, error: errorMsg });
   }

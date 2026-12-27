@@ -13,6 +13,7 @@
  * @packageDocumentation
  */
 
+import { warnOutputSkipped } from '@vibe-validate/core';
 import type { ErrorExtractorResult } from '@vibe-validate/extractors';
 
 import type {
@@ -278,10 +279,14 @@ export class WatchPROrchestrator {
 
     // Save logs to cache (with job name for VV_TEMP_DIR storage)
     if (this.cacheManager) {
-      const logFile = await this.cacheManager.saveLog(runId, logs, check.name);
-      check.log_file = logFile;
-      if (extraction) {
-        await this.cacheManager.saveExtraction(runId, extraction);
+      try {
+        check.log_file = await this.cacheManager.saveLog(runId, logs, check.name);
+        if (extraction) {
+          await this.cacheManager.saveExtraction(runId, extraction);
+        }
+      } catch (error) {
+        // The result stands without its saved logs
+        warnOutputSkipped(error);
       }
     }
   }

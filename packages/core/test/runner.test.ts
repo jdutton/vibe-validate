@@ -3,14 +3,14 @@
  
  
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, unlinkSync, existsSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, existsSync, readdirSync, rmdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { validateConfig, type ValidationStep } from '@vibe-validate/config';
 import { autoDetectAndExtract } from '@vibe-validate/extractors';
 import { getGitTreeHash } from '@vibe-validate/git';
-import { mkdirSyncReal, normalizedTmpdir, toForwardSlash } from '@vibe-validate/utils';
+import { mkdirSyncReal, normalizedTmpdir, privateTempRootPath, toForwardSlash } from '@vibe-validate/utils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { ensureDir } from '../src/fs-utils.js';
@@ -23,6 +23,20 @@ import {
   shouldSkipByRunScope,
 } from '../src/runner.js';
 import type { ValidationConfig } from '../src/runner.js';
+
+import {
+  SPAWN_TEST_TIMEOUT,
+  createManualTimers,
+  findStepResult,
+  loggedLines,
+  makeFailingStep,
+  makeLongRunningStep,
+  makeStepAfterMarker,
+  writeMarkerOnceFailed,
+} from './helpers/runner-helpers.js';
+
+/** The run-level settings these tests leave at main's runner defaults: no fail-fast, no needs */
+const RUN_DEFAULTS: Pick<ValidationConfig, 'failFast' | 'needs'> = { failFast: false, needs: new Map() };
 
 const buildStepEnvBaseArgs = {
   parent: null,
@@ -75,6 +89,7 @@ function mockFailingOutputFiles(errorMessage: string): void {
  */
 function createAsyncErrorConfig(options: { verbose?: boolean; parallel?: boolean } = {}): ValidationConfig {
   return {
+    ...RUN_DEFAULTS,
     phases: [
       {
         name: 'Test Phase',
@@ -88,7 +103,7 @@ function createAsyncErrorConfig(options: { verbose?: boolean; parallel?: boolean
       },
     ],
     env: {},
-    enableFailFast: false,
+    failFast: false,
     debug: true,
     verbose: options.verbose,
   };
@@ -126,6 +141,7 @@ async function testSignalHandler(signalName: 'SIGTERM' | 'SIGINT'): Promise<void
  */
 async function runEchoContextStep(parallel: boolean, phaseName: string, stepName: string) {
   const config: ValidationConfig = {
+    ...RUN_DEFAULTS,
     phases: [{
       name: phaseName,
       parallel,
@@ -164,68 +180,13 @@ function expectParentContext(
   expect(toForwardSlash(result.stdoutPath).startsWith(toForwardSlash(result.parsed.outputDir))).toBe(true);
 }
 
-/** These tests spawn node and wait on fail-fast kills; a loaded machine needs headroom. */
-const SPAWN_TEST_TIMEOUT = 30_000;
-
-/**
- * A step that prints a realistic amount of output, then runs for `ms` before
- * passing — the shape of a long ESLint run that a fail-fast kill interrupts.
- */
-function makeLongRunningStep(name: string, ms: number): ValidationStep {
-  const script = `console.log('Linting 412 files across 9 packages with the project config...'); setTimeout(() => process.exit(0), ${ms})`;
-  return { name, command: `node -e ${JSON.stringify(script)}` };
-}
-
-/** A step that fails on its own after `ms`, with a recognisable error line. */
-function makeFailingStep(name: string, ms: number, exitCode = 1): ValidationStep {
-  const script = `setTimeout(() => { console.error('Error: ${name} found a real problem in src/index.ts'); process.exit(${exitCode}); }, ${ms})`;
-  return { name, command: `node -e ${JSON.stringify(script)}` };
-}
-
-/**
- * A step still running when another step's failure is handled: it waits for
- * `marker`, which writeMarkerOnceFailed writes only after the runner has
- * handled that failure, then passes (or fails on its own). A fail-fast stop
- * triggered by that failure therefore always lands while it runs.
- */
-function makeStepAfterMarker(name: string, marker: string, outcome: 'passes' | 'fails'): ValidationStep {
-  const finish = outcome === 'fails'
-    ? `console.error('Error: ${name} found a real problem in src/index.ts'); process.exit(1)`
-    : 'process.exit(0)';
-  const script = `const fs = require('fs'); console.log('Waiting for the build to settle...'); const t = setInterval(() => { if (fs.existsSync('${toForwardSlash(marker)}')) { clearInterval(t); ${finish}; } }, 20)`;
-  return { name, command: `node -e ${JSON.stringify(script)}` };
-}
-
-/**
- * Write `marker` once the runner has logged `stepName` as FAILED. The runner
- * applies fail-fast synchronously right after that log line, and the marker is
- * written on a later turn, so by then any stop has already been recorded.
- */
-function writeMarkerOnceFailed(stepName: string, marker: string): void {
-  vi.mocked(console.log).mockImplementation((msg?: unknown) => {
-    const line = String(msg);
-    if (line.includes(stepName) && line.includes('- FAILED')) {
-      setImmediate(() => writeFileSync(marker, ''));
-    }
-  });
-}
-
-/** Lines the runner printed through the (spied) console.log */
-function loggedLines(): string[] {
-  return vi.mocked(console.log).mock.calls.map(call => String(call[0]));
-}
-
-function findStepResult(result: Awaited<ReturnType<typeof runValidation>>, name: string) {
-  const step = result.phases?.flatMap(p => p.steps).find(s => s.name === name);
-  if (!step) throw new Error(`expected a step result for ${name}`);
-  return step;
-}
 
 /** Run `command` as a fail-fast phase's only step; it must fail as itself, not be stopped */
 async function runKilledStep(testDir: string, command: string, parallel: boolean) {
   const result = await runValidation({
+    ...RUN_DEFAULTS,
     phases: [{ name: 'Checks', parallel, steps: [{ name: 'Killed', command }] }],
-    enableFailFast: true,
+    failFast: true,
     logPath: join(testDir, 'log.txt'),
   });
   const step = findStepResult(result, 'Killed');
@@ -234,9 +195,18 @@ async function runKilledStep(testDir: string, command: string, parallel: boolean
   return step;
 }
 
+/** A signal from outside vv: outcome killed, and a KILLED line rather than FAILED */
+function expectReportedKilled(step: { outcome?: string; exitCode?: number }): void {
+  expect(step.outcome).toBe('killed');
+  expect(step.exitCode).toBe(1);
+  expect(loggedLines().some(line => line.includes('Killed - KILLED'))).toBe(true);
+  expect(loggedLines().some(line => line.includes('Killed - FAILED'))).toBe(false);
+}
+
 /** Run one failing step whose output is exactly `output` */
 function runStepPrinting(name: string, output: string) {
   return runValidation({
+    ...RUN_DEFAULTS,
     phases: [
       {
         name: 'Test Phase',
@@ -245,13 +215,14 @@ function runStepPrinting(name: string, output: string) {
       },
     ],
     env: {},
-    enableFailFast: false,
+    failFast: false,
   });
 }
 
 /** Run one parallel step that prints and exits `exitCode` */
 function runOneDebugStep(exitCode: number, debug: boolean) {
   return runValidation({
+    ...RUN_DEFAULTS,
     phases: [
       {
         name: 'Test Phase',
@@ -260,7 +231,7 @@ function runOneDebugStep(exitCode: number, debug: boolean) {
       },
     ],
     env: {},
-    enableFailFast: false,
+    failFast: false,
     debug,
   });
 }
@@ -574,6 +545,7 @@ describe('runner', () => {
   describe('runValidation', () => {
     it('should run validation phases sequentially', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Phase1',
@@ -599,6 +571,7 @@ describe('runner', () => {
 
     it('should stop on first failed phase', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Pass',
@@ -616,6 +589,7 @@ describe('runner', () => {
             steps: [{ name: 'Never', command: 'node -e "console.log(\'skipped\')"' }],
           },
         ],
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       };
 
@@ -623,7 +597,11 @@ describe('runner', () => {
 
       expect(result.passed).toBe(false);
       expect(result.failedStep).toBe('Bad');
-      expect(result.phases).toHaveLength(2); // Should not run third phase
+      // The third phase is not run: listed, its step NOT RUN (spec 2.7)
+      expect(result.phases).toHaveLength(3);
+      expect(result.phases?.[2]?.steps).toEqual([
+        { name: 'Never', durationSecs: 0, provenance: 'not-run', reason: 'earlier phase failed' },
+      ]);
     });
 
     // Note: State file persistence tests removed in v0.12.0
@@ -633,6 +611,7 @@ describe('runner', () => {
       const phaseStartCallback = vi.fn();
 
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test',
@@ -653,6 +632,7 @@ describe('runner', () => {
       const phaseCompleteCallback = vi.fn();
 
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test',
@@ -677,6 +657,7 @@ describe('runner', () => {
 
     it('should include failed step output in result', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Fail',
@@ -700,6 +681,7 @@ describe('runner', () => {
     it('should write log file with all outputs', async () => {
       const logFile = join(testDir, 'log.txt');
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test',
@@ -728,6 +710,7 @@ describe('runner', () => {
       vi.mocked(getGitTreeHash).mockClear();
 
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel,
@@ -747,12 +730,13 @@ describe('runner', () => {
   describe('fail-fast attribution (parallel phases)', { timeout: SPAWN_TEST_TIMEOUT }, () => {
     it('names the step whose own command failed, not the first sibling it stopped', async () => {
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel: true,
           steps: [makeLongRunningStep('ESLint', 10_000), makeFailingStep('Typecheck', 300)],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -775,12 +759,13 @@ describe('runner', () => {
     it('marks the stopped sibling in the log file, and only the real failure as FAILED', async () => {
       const logFile = join(testDir, 'log.txt');
       await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel: true,
           steps: [makeLongRunningStep('ESLint', 10_000), makeFailingStep('Typecheck', 300)],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: logFile,
       });
 
@@ -792,12 +777,13 @@ describe('runner', () => {
 
     it.each([true, false])('names the exit code of a real failure with no output (parallel: %s)', async (parallel) => {
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel,
           steps: [{ name: 'Silent Failure', command: 'node -e "process.exit(3)"' }],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -815,6 +801,7 @@ describe('runner', () => {
       const graceful = `const fs = require('fs'); process.on('SIGTERM', () => { fs.writeFileSync('${stoppedGracefully}', ''); process.exit(0); }); fs.writeFileSync('${ready}', ''); console.log('watching for changes...'); setInterval(() => {}, 1000)`;
       const failsOnceReady = `const fs = require('fs'); const t = setInterval(() => { if (fs.existsSync('${ready}')) { clearInterval(t); console.error('Error: Typecheck found a real problem in src/index.ts'); process.exit(1); } }, 20)`;
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel: true,
@@ -823,7 +810,7 @@ describe('runner', () => {
             { name: 'Typecheck', command: `node -e ${JSON.stringify(failsOnceReady)}` },
           ],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -841,7 +828,7 @@ describe('runner', () => {
     // Ubuntu's dash keeps itself alive around the last command and exits 137 instead.
     it.skipIf(process.platform === 'win32').each([true, false])('names the signal that killed a step with no output (parallel: %s)', async (parallel) => {
       const step = await runKilledStep(testDir, `exec node -e "process.kill(process.pid, 'SIGKILL')"`, parallel);
-      expect(step.exitCode).toBe(1);
+      expectReportedKilled(step);
       expect(step.extraction?.summary).toBe('Terminated by SIGKILL and produced no output');
     });
 
@@ -849,7 +836,7 @@ describe('runner', () => {
       // Kill only once the write is flushed: a pipe write is asynchronous on macOS
       const script = String.raw`process.stderr.write('Error: Killed found a real problem in src/index.ts\n', () => process.kill(process.pid, 'SIGKILL'))`;
       const step = await runKilledStep(testDir, `exec node -e ${JSON.stringify(script)}`, parallel);
-      expect(step.exitCode).toBe(1);
+      expectReportedKilled(step);
       expect(step.extraction?.summary).toMatch(/^Terminated by SIGKILL: /);
       expect(step.extraction?.guidance).toContain('Something outside the command sent it SIGKILL');
       // The parsed errors survive the signal summary
@@ -871,6 +858,7 @@ describe('runner', () => {
     it('runs every parallel step to completion and reports each failure when the phase sets failFast: false', async () => {
       writeMarkerOnceFailed('Fast Failure', join(testDir, 'fast-failed'));
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel: true,
@@ -881,7 +869,7 @@ describe('runner', () => {
             makeStepAfterMarker('Passes', join(testDir, 'fast-failed'), 'passes'),
           ],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -903,13 +891,14 @@ describe('runner', () => {
 
     it('runs every sequential step when the phase sets failFast: false', async () => {
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Ordered',
           parallel: false,
           failFast: false,
           steps: [makeFailingStep('First', 0), makeLongRunningStep('Second', 0)],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -919,12 +908,13 @@ describe('runner', () => {
 
     it('keeps fail-fast when the phase leaves failFast unset and the run enables it', async () => {
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel: true,
           steps: [makeLongRunningStep('ESLint', 10_000), makeFailingStep('Typecheck', 100)],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -933,13 +923,14 @@ describe('runner', () => {
 
     it('lets a phase turn fail-fast on when the run leaves it off', async () => {
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel: true,
           failFast: true,
           steps: [makeLongRunningStep('ESLint', 10_000), makeFailingStep('Typecheck', 100)],
         }],
-        enableFailFast: false,
+        failFast: false,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -962,8 +953,9 @@ describe('runner', () => {
       });
 
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: validation.phases,
-        enableFailFast: false,
+        failFast: false,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -997,6 +989,7 @@ describe('runner', () => {
       it('should NOT include extractionQuality when developerFeedback is false', async () => {
         // TDD: This test should FAIL initially
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -1009,7 +1002,7 @@ describe('runner', () => {
             },
           ],
           env: {},
-          enableFailFast: false,
+          failFast: false,
           developerFeedback: false, // Explicitly false (also the default)
         };
 
@@ -1031,6 +1024,7 @@ describe('runner', () => {
         // When developerFeedback is enabled, extractors include metadata
         // Runner no longer adds redundant extractionQuality field
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -1043,7 +1037,7 @@ describe('runner', () => {
             },
           ],
           env: {},
-          enableFailFast: false,
+          failFast: false,
           developerFeedback: true, // Enable contributor mode
         };
 
@@ -1068,6 +1062,7 @@ describe('runner', () => {
         // TDD: This test should FAIL initially
         // Rationale: Passing tests have no failures to extract, score would always be 0 (meaningless)
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -1080,7 +1075,7 @@ describe('runner', () => {
             },
           ],
           env: {},
-          enableFailFast: false,
+          failFast: false,
           developerFeedback: true, // Even with this enabled...
         };
 
@@ -1264,6 +1259,7 @@ rawOutput: |
   describe('outputFiles creation', () => {
     it('should create output files for failing steps', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test Phase',
@@ -1277,7 +1273,7 @@ rawOutput: |
           },
         ],
         env: {},
-        enableFailFast: false,
+        failFast: false,
         debug: false, // Debug off, but should still create files for failing step
       };
 
@@ -1292,7 +1288,7 @@ rawOutput: |
       // Normalize path separators for Windows (\ -> /)
       // eslint-disable-next-line unicorn/prefer-string-replace-all -- Using replace for ES2020 compatibility
       const normalizedPath = outputFiles?.combined?.replace(/\\/g, '/');
-      expect(normalizedPath).toContain('/vibe-validate/steps/');
+      expect(normalizedPath).toContain(toForwardSlash(join(privateTempRootPath(), 'steps')));
       expect(outputFiles?.combined).toContain('.jsonl');
 
       // Verify files exist
@@ -1308,6 +1304,7 @@ rawOutput: |
 
     it('should create output files for all steps when debug mode is enabled', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test Phase',
@@ -1321,7 +1318,7 @@ rawOutput: |
           },
         ],
         env: {},
-        enableFailFast: false,
+        failFast: false,
         debug: true, // Debug mode: create files even for passing steps
       };
 
@@ -1347,6 +1344,7 @@ rawOutput: |
 
     it('should NOT create output files for passing steps without debug mode', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test Phase',
@@ -1360,7 +1358,7 @@ rawOutput: |
           },
         ],
         env: {},
-        enableFailFast: false,
+        failFast: false,
         debug: false, // No debug: passing steps should not create files
       };
 
@@ -1376,6 +1374,7 @@ rawOutput: |
 
     it('should create stdout and stderr files when both are present', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test Phase',
@@ -1389,7 +1388,7 @@ rawOutput: |
           },
         ],
         env: {},
-        enableFailFast: false,
+        failFast: false,
         debug: false,
       };
 
@@ -1413,6 +1412,7 @@ rawOutput: |
 
     it('should use step name in output directory path', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test Phase',
@@ -1426,7 +1426,7 @@ rawOutput: |
           },
         ],
         env: {},
-        enableFailFast: false,
+        failFast: false,
         debug: false,
       };
 
@@ -1441,6 +1441,7 @@ rawOutput: |
 
     it('should handle multiple failing steps with separate output files', async () => {
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test Phase',
@@ -1458,7 +1459,7 @@ rawOutput: |
           },
         ],
         env: {},
-        enableFailFast: false,
+        failFast: false,
         debug: false,
       };
 
@@ -1531,6 +1532,7 @@ rawOutput: |
       }));
 
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test',
@@ -1567,6 +1569,7 @@ rawOutput: |
       }));
 
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test',
@@ -1594,6 +1597,7 @@ rawOutput: |
       }));
 
       const config: ValidationConfig = {
+        ...RUN_DEFAULTS,
         phases: [
           {
             name: 'Test',
@@ -1635,8 +1639,32 @@ rawOutput: |
       expect(loggedLines().filter(line => line.includes('Failing Step') && line.includes('FAILED'))).toHaveLength(1);
     });
 
+    it.each([true, false])('keeps the timeout when processing a timed-out step throws (parallel: %s)', { timeout: SPAWN_TEST_TIMEOUT }, async (parallel) => {
+      vi.mocked(autoDetectAndExtract).mockImplementationOnce(() => {
+        throw new Error('extractor blew up');
+      });
+      const ready = join(testDir, 'ready');
+      // Ready only once its output is flushed: a step that printed nothing is not extracted
+      const script = String.raw`process.stdout.write('hanging...\n', () => require('fs').writeFileSync('${toForwardSlash(ready)}', '')); setInterval(() => {}, 1000)`;
+      const clock = createManualTimers();
+      const pending = runValidation({
+        ...RUN_DEFAULTS,
+        phases: [{ name: 'Checks', parallel, steps: [{ name: 'Hangs', command: `node -e ${JSON.stringify(script)}`, timeout: 5000 }] }],
+        timers: clock.timers,
+        logPath: join(testDir, 'log.txt'),
+      });
+      await vi.waitFor(() => expect(existsSync(ready)).toBe(true), { timeout: SPAWN_TEST_TIMEOUT, interval: 10 });
+      clock.advance(5000);
+      const step = findStepResult(await pending, 'Hangs');
+
+      expect(step.outcome).toBe('timed-out');
+      expect(step.extraction?.summary).toContain('Timed out after 5000 ms');
+      expect(step.extraction?.summary).toContain('extractor blew up');
+    });
+
     it.each([true, false])('records a step whose setup throws before it spawns (parallel: %s)', { timeout: SPAWN_TEST_TIMEOUT }, async (parallel) => {
       const result = await runValidation({
+        ...RUN_DEFAULTS,
         phases: [{
           name: 'Checks',
           parallel,
@@ -1645,7 +1673,7 @@ rawOutput: |
             makeLongRunningStep('Slow', 10_000),
           ],
         }],
-        enableFailFast: true,
+        failFast: true,
         logPath: join(testDir, 'log.txt'),
       });
 
@@ -1655,21 +1683,22 @@ rawOutput: |
       expect(step.passed).toBe(false);
       expect(step.exitCode).toBe(1);
       expect(step.extraction?.summary).toContain('must be within git repository');
-      // Parallel: fail-fast stops the sibling. Sequential: it never starts.
-      const slow = result.phases?.flatMap(p => p.steps).find(s => s.name === 'Slow');
-      expect(slow ? slow.stoppedByFailFast : 'never started').toBe(parallel ? true : 'never started');
+      // Parallel: fail-fast stops the sibling. Sequential: it never starts (NOT RUN).
+      expect(findStepResult(result, 'Slow')).toMatchObject(parallel
+        ? { provenance: 'executed', stoppedByFailFast: true }
+        : { provenance: 'not-run', reason: 'fail-fast after Escapes failed' });
       // A step that never ran prints its own status line, padded and timed like the others
       expect(loggedLines().some(line => /❌ Escapes +- FAILED \([\d.]+s\) — vibe-validate could not start this step/.test(line))).toBe(true);
     });
 
-    it('should log warning when output file creation fails', async () => {
-      const consoleLogSpy = vi.spyOn(console, 'log');
+    it('should warn when output file creation fails', async () => {
+      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       mockFailingOutputFiles('Simulated async error');
 
-      await runValidation(createAsyncErrorConfig({ verbose: true }));
+      await runValidation(createAsyncErrorConfig());
 
-      const logOutput = consoleLogSpy.mock.calls.map(call => call.join(' ')).join('\n');
-      expect(logOutput).toContain('Could not create output files');
+      const warnings = consoleWarnSpy.mock.calls.map(call => call.join(' ')).join('\n');
+      expect(warnings).toContain('Could not write output files: Simulated async error');
     });
   });
 
@@ -1943,6 +1972,7 @@ rawOutput: |
         const previousRun = previousRunOf(false, 'Test Phase', [storedStep('Quick Step', 'node -e "console.log(\'cached\')"', 0), storedStep('Failing Step', 'node -e "process.exit(1)"', 1)]);
 
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -1955,7 +1985,7 @@ rawOutput: |
           ],
           previousRun,
           env: {},
-          enableFailFast: false,
+          failFast: false,
         };
 
         const result = await runValidation(config);
@@ -1983,6 +2013,7 @@ rawOutput: |
         const previousRun = previousRunOf(false, 'Old Phase', [storedStep('Old Step', 'node -e "console.log(\'old\')"', 0)]);
 
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'New Phase',
@@ -1993,7 +2024,7 @@ rawOutput: |
           ],
           previousRun,
           env: {},
-          enableFailFast: false,
+          failFast: false,
         };
 
         const result = await runValidation(config);
@@ -2009,6 +2040,7 @@ rawOutput: |
         ]);
 
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -2019,7 +2051,7 @@ rawOutput: |
           ],
           previousRun,
           env: {},
-          enableFailFast: false,
+          failFast: false,
         };
 
         const result = await runValidation(config);
@@ -2038,6 +2070,7 @@ rawOutput: |
         const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -2050,7 +2083,7 @@ rawOutput: |
           verbose: true,
           yaml: true, // stderr output
           env: {},
-          enableFailFast: false,
+          failFast: false,
         };
 
         const result = await runValidation(config);
@@ -2071,6 +2104,7 @@ rawOutput: |
         const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
         const config: ValidationConfig = {
+          ...RUN_DEFAULTS,
           phases: [
             {
               name: 'Test Phase',
@@ -2084,7 +2118,7 @@ rawOutput: |
           verbose: true,
           yaml: true, // stderr output
           env: {},
-          enableFailFast: false,
+          failFast: false,
         };
 
         const result = await runValidation(config);

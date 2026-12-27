@@ -650,7 +650,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
         expect(afterWait.output).toContain(RAN_UNLOCKED);
       });
 
-      it.todo('lock lost with steps stopped exits 1; lock lost after every step passed exits 0 (14b: needs a compromise seam)');
+      it.todo('lock lost mid-run: steps run to completion, their passes are withheld, and the exit follows the executed steps (14b: needs a compromise seam)');
     });
 
     describe('tree changed rows (validate: 14a-2, pre-commit: T15)', () => {
@@ -910,10 +910,13 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       state = await suites.vv(['state']);
     }, SCENARIO_TIMEOUT_MS);
 
-    it('control (14a-1): no step carries a provenance and a hit shows no CACHED line', () => {
-      expect(missYaml.stdout).not.toContain('provenance:');
+    // The runner (Task 10) already tells executed and not-run steps apart; the cached half waits for 14a-1
+    it('control (14a-1): executed and not-run steps carry a provenance, but a hit shows no CACHED line', () => {
+      expect(missYaml.stdout).toContain('provenance: executed');
+      expect(notRunYaml.stdout).toContain('provenance: not-run');
+      expect(notRunYaml.output).toContain('NOT RUN (earlier phase failed)');
       expect(hitText.output).not.toContain('CACHED (run ');
-      expect(notRunYaml.stdout).not.toContain('provenance:');
+      expect(hitYaml.stdout).not.toContain('provenance: cached');
     });
 
     it.fails('spec (14a-1): executed, cached and not-run steps are told apart in text and YAML', () => {
