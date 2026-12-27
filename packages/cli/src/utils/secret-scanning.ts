@@ -27,12 +27,14 @@ export interface ToolDetection {
   defaultCommand: string;
 }
 
+const GITLEAKS_CONFIG = '.gitleaks.toml';
+
 /**
  * Check if gitleaks config files exist
  */
 export function hasGitleaksConfig(cwd: string = process.cwd()): boolean {
   return (
-    existsSync(resolve(cwd, '.gitleaks.toml')) ||
+    existsSync(resolve(cwd, GITLEAKS_CONFIG)) ||
     existsSync(resolve(cwd, '.gitleaksignore'))
   );
 }
@@ -55,21 +57,13 @@ const MAX_COMMAND_LENGTH = 4000;
 // Above this, scanning all files may be faster than individual file checks
 const MAX_FILE_COUNT = 100;
 
-const BINARY_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'svg', 'pdf', 'zip', 'tar',
-  'gz', 'bz2', '7z', 'rar', 'exe', 'dll', 'so', 'dylib', 'bin', 'woff',
-  'woff2', 'ttf', 'eot', 'otf', 'mp3', 'mp4', 'avi', 'mov', 'wmv',
-]);
-
 /**
  * A path that reaches secretlint as itself: safeExecFromString splits the command
  * on whitespace, and secretlint reads its arguments as options and glob patterns.
+ * Not parentheses: with one, its glob library compares names with the directory
+ * listing, where accents and case can be spelled differently than in git.
  */
-const LITERAL_ARGUMENT = /^(?!-)(?:[\p{L}\p{M}\p{N}_./@+~#-]|(?<![@+])\(|\))+$/u;
-
-function isTextFile(file: string): boolean {
-  return !BINARY_EXTENSIONS.has(file.toLowerCase().split('.').pop() ?? '');
-}
+const LITERAL_ARGUMENT = /^(?!-)[\p{L}\p{M}\p{N}_./@+~#-]+$/u;
 
 /**
  * Get optimal secretlint command that scans only staged files (pre-commit context).
@@ -80,29 +74,46 @@ function isTextFile(file: string): boolean {
  * - A file name cannot be passed literally
  */
 function getSecretlintCommandForStaged(stagedFiles: string[]): string {
-  const textFiles = stagedFiles.filter((file) => isTextFile(file));
-  if (textFiles.length === 0 || textFiles.length > MAX_FILE_COUNT || !textFiles.every((file) => LITERAL_ARGUMENT.test(file))) {
+  if (stagedFiles.length === 0 || stagedFiles.length > MAX_FILE_COUNT || !stagedFiles.every((file) => LITERAL_ARGUMENT.test(file))) {
     return DEFAULT_SECRETLINT_COMMAND;
   }
-  const command = `npx secretlint ${textFiles.join(' ')}`;
+  const command = `npx secretlint ${stagedFiles.join(' ')}`;
   return command.length > MAX_COMMAND_LENGTH ? DEFAULT_SECRETLINT_COMMAND : command;
 }
 
+/**
+ * gitleaks diffs the folder it is given and nothing above it, so from a subfolder
+ * it is given the top level; it would then look there for its config.
+ */
+function getGitleaksCommand(cwd: string, above: string): string {
+  const command = 'gitleaks protect --staged --verbose';
+  if (above === '') return command;
+  const config = existsSync(resolve(cwd, GITLEAKS_CONFIG)) ? ` --config ${GITLEAKS_CONFIG}` : '';
+  return `${command} --source ${above}${config}`;
+}
+
 /** secretlint scans nothing outside its working directory, however it is asked. */
-function refuseFilesOutside(cwd: string, stagedFiles: string[]): void {
-  const outside = stagedFiles.filter((file) => isTextFile(file) && (toForwardSlash(file).startsWith('../') || isAbsolute(file)));
-  if (outside.length === 0) return;
+function isOutside(file: string): boolean {
+  return toForwardSlash(file).startsWith('../') || isAbsolute(file);
+}
+
+function refuseFilesOutside(cwd: string, outside: string[], gitleaks: ToolDetection | undefined): never {
+  const useGitleaks = [
+    ...(gitleaks?.available ? [] : ['install gitleaks']),
+    ...(hasSecretlintConfig(cwd) && !gitleaks?.hasConfig ? [`add a .gitleaksignore, which may be empty, to ${cwd}`] : []),
+  ].join(' and ');
   throw new Error(
     `secretlint cannot scan staged files outside ${cwd}: ${outside.join(', ')}\n` +
-    '   Move the vibe-validate config to the top of the repository, scan with gitleaks,\n' +
-    '   or set hooks.preCommit.secretScanning.scanCommand to a command that scans them.'
+    `   To have gitleaks scan them, ${useGitleaks}.\n` +
+    '   Or move the vibe-validate config to the top of the repository, or set\n' +
+    '   hooks.preCommit.secretScanning.scanCommand to a command that scans them.'
   );
 }
 
 /**
  * Detect available secret scanning tools and their configurations
  */
-export function detectSecretScanningTools(cwd: string = process.cwd(), stagedFiles: string[] = []): ToolDetection[] {
+export function detectSecretScanningTools(cwd: string = process.cwd(), stagedFiles: string[] = [], above = ''): ToolDetection[] {
   const gitleaksAvailable = isToolAvailable('gitleaks');
   const gitleaksConfigured = hasGitleaksConfig(cwd);
   const secretlintConfigured = hasSecretlintConfig(cwd);
@@ -115,7 +126,7 @@ export function detectSecretScanningTools(cwd: string = process.cwd(), stagedFil
       tool: 'gitleaks',
       available: gitleaksAvailable,
       hasConfig: gitleaksConfigured,
-      defaultCommand: 'gitleaks protect --staged --verbose',
+      defaultCommand: getGitleaksCommand(cwd, above),
     },
     {
       tool: 'secretlint',
@@ -129,13 +140,16 @@ export function detectSecretScanningTools(cwd: string = process.cwd(), stagedFil
 /**
  * Determine which tools to run based on configuration and availability
  *
- * @param stagedFiles - Relative to `cwd`, with forward slashes
- * @throws Error if secretlint was detected, not configured, and cannot reach every staged file
+ * @param stagedFiles - Relative to `cwd`, with forward slashes; without them secretlint scans all of `cwd`
+ * @param above - The way up from `cwd` to the top level, such as `../..`; empty when there is none
+ * @returns Nothing when no staged file has content to scan
+ * @throws Error if a staged file is out of reach of the scanners that were detected
  */
 export function selectToolsToRun(
   scanCommand: string | undefined,
   cwd: string = process.cwd(),
-  stagedFiles: string[] = []
+  stagedFiles?: string[],
+  above = ''
 ): { tool: SecretScanningTool; command: string }[] {
   // If explicit scanCommand provided (not "autodetect"), use it
   if (scanCommand && scanCommand !== 'autodetect') {
@@ -145,7 +159,8 @@ export function selectToolsToRun(
   }
 
   // Autodetect mode
-  const tools = detectSecretScanningTools(cwd, stagedFiles);
+  const inside = stagedFiles?.filter((file) => !isOutside(file));
+  const tools = detectSecretScanningTools(cwd, inside, above);
   const toRun: { tool: SecretScanningTool; command: string }[] = [];
 
   // Check gitleaks
@@ -171,8 +186,11 @@ export function selectToolsToRun(
     }
   }
 
-  if (toRun.some(({ tool }) => tool === 'secretlint')) refuseFilesOutside(cwd, stagedFiles);
-  return toRun;
+  const outside = stagedFiles?.filter((file) => isOutside(file)) ?? [];
+  const selected = new Set(toRun.map(({ tool }) => tool));
+  const coveredByGitleaks = gitleaks?.available && selected.has('gitleaks');
+  if (outside.length > 0 && selected.has('secretlint') && !coveredByGitleaks) refuseFilesOutside(cwd, outside, gitleaks);
+  return inside?.length === 0 ? toRun.filter(({ tool }) => tool !== 'secretlint') : toRun;
 }
 
 /**

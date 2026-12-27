@@ -18,7 +18,7 @@ const OTHER_TREE: ReadonlySet<NotRecorded['reason']> = new Set(['tree-changed', 
 type RecordedFailure = Extract<UncoveredReason, { code: 'failed' }>;
 
 function recordedFailure(reason: UncoveredReason | undefined): RecordedFailure | undefined {
-  return reason?.code === 'failed' && FLAKY_AFTER.has(reason.outcome) && !reason.submodulesUnknown ? reason : undefined;
+  return reason?.code === 'failed' && FLAKY_AFTER.has(reason.outcome) && !reason.onOtherContent ? reason : undefined;
 }
 
 /**

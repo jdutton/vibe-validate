@@ -40,7 +40,7 @@ let committed: git.TreeHashResult | undefined;
 
 async function record(dir: string, { result = createRun(true), before, after, whileRunning }: Recorded = {}): ReturnType<typeof recordRun> {
   committed ??= await git.getGitTreeHash();
-  const hash = whileRunning ? await git.getGitTreeHash() : committed;
+  const hash = whileRunning ? await git.getGitTreeHash() : { ...committed, topLevel: dir };
   const hashBefore = { ...hash, ...before };
   whileRunning?.();
   if (after instanceof Error) vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(after);
@@ -59,7 +59,7 @@ async function record(dir: string, { result = createRun(true), before, after, wh
 /** What a later command on the same tree is told about `lint`, with the submodules at `submodules`. */
 function lintAnswer(dir: string, submodules: git.SubmoduleMap): string | undefined {
   if (committed === undefined) throw new Error('nothing was recorded');
-  const request = buildRequest(createLedgerConfig(), dir, 'commit', { ...committed, submodules }).decision;
+  const request = buildRequest(createLedgerConfig(), dir, 'commit', { ...committed, topLevel: dir, submodules }).decision;
   const decision = decide(request, git.readLedgerNote(request.tree));
   return decision.kind === 'hit' ? 'covered' : [...decision.uncovered.values()][0]?.code;
 }

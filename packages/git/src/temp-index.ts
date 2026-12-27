@@ -35,7 +35,7 @@ import {
   readdirSync,
   statSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { isProcessRunning } from '@vibe-validate/utils';
 
@@ -454,6 +454,16 @@ export interface StagedIndexOptions {
   scrubGitEnv?: boolean;
 }
 
+type Discovery = { timeout: number; cwd: string | undefined; scrubGitEnv: boolean };
+
+const ABSOLUTE_GIT_DIR = '--absolute-git-dir';
+
+/** Git before 2.13 does not know the option: `rev-parse` prints it back, and succeeds. */
+function absoluteGitDir(answer: string, discovery: Discovery): string {
+  if (answer !== ABSOLUTE_GIT_DIR) return answer;
+  return resolve(discovery.cwd ?? process.cwd(), executeGitCommand(['rev-parse', '--git-dir'], discovery).stdout.trim());
+}
+
 /** Where the repository lives, as git itself spells it. */
 export interface RepositoryLocation {
   /** Absolute path to the git directory (`--absolute-git-dir`). */
@@ -495,20 +505,20 @@ export interface RepositoryLocation {
  * @throws When git cannot answer — not a repository, or not a work tree
  */
 export function discoverRepository(
-  discovery: { timeout: number; cwd: string | undefined; scrubGitEnv: boolean },
+  discovery: Discovery,
 ): RepositoryLocation {
   // CRITICAL: `--absolute-git-dir`, never plain `--git-dir`, which returns a
   // path relative to the cwd (`.git` vs `../.git`) and so differs between a
   // repository root and a subdirectory of it (Issue #127).
   const combined = executeGitCommand(
-    ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'],
+    ['rev-parse', '--is-inside-work-tree', ABSOLUTE_GIT_DIR, '--show-toplevel'],
     discovery,
   );
 
   const lines = combined.stdout.split('\n').map((line) => line.trim());
   if (lines.length === 3) {
     // Index 0 is the `--is-inside-work-tree` answer, deliberately unread.
-    return { gitDir: lines[1] ?? '', repoRoot: lines[2] ?? '' };
+    return { gitDir: absoluteGitDir(lines[1] ?? '', discovery), repoRoot: lines[2] ?? '' };
   }
 
   // Ambiguous output (see above). Re-ask one question at a time, which is what
@@ -522,7 +532,7 @@ export function discoverRepository(
   // split named rather than rediscovering it: two paths answering "is this a
   // repo" can drift in error semantics if only one changes.
   return {
-    gitDir: executeGitCommand(['rev-parse', '--absolute-git-dir'], discovery).stdout.trim(),
+    gitDir: absoluteGitDir(executeGitCommand(['rev-parse', ABSOLUTE_GIT_DIR], discovery).stdout.trim(), discovery),
     repoRoot: executeGitCommand(['rev-parse', '--show-toplevel'], discovery).stdout.trim(),
   };
 }

@@ -439,12 +439,18 @@ export function preCommitCommand(program: Command): void {
           // Determine which tools to run (autodetect or explicit command)
           // Git names files by their long paths; on Windows the current directory can be a short one
           const projectDir = normalizePath(process.cwd());
-          const stagedFiles = commit.stagedFiles.map((file) => relative(projectDir, file).replaceAll(sep, '/'));
-          const toolsToRun = selectToolsOrExit(secretScanning.scanCommand, process.cwd(), stagedFiles);
+          const fromProject = (path: string): string => relative(projectDir, path).replaceAll(sep, '/');
+          const toTopLevel = fromProject(commit.topLevel ?? projectDir);
+          const toolsToRun = selectToolsOrExit(
+            secretScanning.scanCommand,
+            process.cwd(),
+            commit.staged ? commit.stagedFiles.map((file) => fromProject(file)) : undefined,
+            // The repository being committed can also be below the project
+            /^\.\.(\/\.\.)*$/.test(toTopLevel) ? toTopLevel : '',
+          );
 
           if (toolsToRun.length === 0) {
-            console.warn(chalk.yellow('⚠️  No secret scanning tools configured or available'));
-            console.warn(chalk.gray('   Install gitleaks or add .secretlintrc.json'));
+            console.log(chalk.gray('   Nothing to scan: no staged file has content'));
           } else {
             const results = [];
 

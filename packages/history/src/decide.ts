@@ -42,8 +42,8 @@ export type UncoveredReason =
       outcome: string;
       extraction?: unknown;
       finishedAt?: string;
-      /** The failure was recorded without a submodule map, so it may have been on other submodules */
-      submodulesUnknown?: true;
+      /** The tree changed while the step ran, or its submodules are unknown: it may not have failed on this content */
+      onOtherContent?: true;
     }
   | { code: 'runtime-mismatch'; components: string }
   | { code: 'never-ran' }
@@ -180,6 +180,11 @@ function recordEffect(
   };
 }
 
+function stayedOnContent({ submodules, passesWithheld }: LedgerRecord): boolean {
+  const withheld = typeof passesWithheld === 'string' ? passesWithheld.split(',') : [];
+  return submodules !== 'unknown' && !withheld.includes('tree-changed');
+}
+
 function failedEffect(record: LedgerRecord, step: StepEntry): EntryEffect {
   const extraction: unknown = step['extraction'];
   return {
@@ -189,7 +194,7 @@ function failedEffect(record: LedgerRecord, step: StepEntry): EntryEffect {
       outcome: step.outcome,
       finishedAt: record.finishedAt,
       ...(extraction === undefined ? {} : { extraction }),
-      ...(record.submodules === 'unknown' ? { submodulesUnknown: true } : {}),
+      ...(stayedOnContent(record) ? {} : { onOtherContent: true }),
     },
   };
 }

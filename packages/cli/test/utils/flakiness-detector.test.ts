@@ -37,6 +37,7 @@ describe('detectFlakiness', () => {
     ['the step failed under another runtime', [{ ...lintFailed, runtimeKey: 'f'.repeat(64) }]],
     ['the step failed with another submodule map', [{ ...lintFailed, submodules: { lib: 'a'.repeat(40) } }]],
     ['the submodule map of the failure is unknown', [{ ...lintFailed, submodules: 'unknown' }]],
+    ['the tree changed while it failed', [{ ...lintFailed, passesWithheld: 'tree-changed' }]],
     ['the step passed since', [lintFailed, recordFor(request, ALL_PASSED, { runId: 'later' })]],
   ])('says nothing when %s', (_why, records) => {
     expect(detect(records)).toBeUndefined();

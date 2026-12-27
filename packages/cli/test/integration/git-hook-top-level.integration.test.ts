@@ -11,7 +11,7 @@
  * otherwise, as it does for a submodule.
  */
 
-import { appendFileSync, chmodSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -293,16 +293,82 @@ function createScannedRepo(folder: string): string {
   return repo;
 }
 
+/** Run pre-commit, which must refuse because a scanner found something. */
+async function preCommitFindingSecrets(repo: string): Promise<Awaited<ReturnType<typeof spawnVv>>> {
+  const run = await spawnVv(repo, ['pre-commit']);
+  expect(run.exitCode, run.output).toBe(1);
+  expect(run.output).toContain('Secret scanning detected potential secrets');
+  return run;
+}
+
 describe('secretlint on staged files', { timeout: SCENARIO_TIMEOUT_MS }, () => {
-  it.each(['plain.txt', '!x', 'a{b,c}', '-x', 'a\u00A0b.txt'])('finds a token in a file named %j', async (name) => {
+  it.each(['plain.txt', '!x', 'a{b,c}', '-x', 'a\u00A0b.txt', 'logo.svg', 'cafe\u0301(1).txt'])('finds a token in a file named %j', async (name) => {
     const repo = createScannedRepo('.');
     writeFileSync(join(repo, 'clean.txt'), 'clean\n');
     writeFileSync(join(repo, name), FAKE_TOKEN);
     gitIn(repo, 'add', '-A');
-    const run = await spawnVv(repo, ['pre-commit']);
-    expect(run.exitCode, run.output).toBe(1);
-    expect(run.output).toContain('Secret scanning detected potential secrets');
+    const run = await preCommitFindingSecrets(repo);
     expect(run.output).toContain('GitHub');
+  });
+
+  it('finds a token in a file renamed on disk only in case', async () => {
+    const repo = createScannedRepo('.');
+    writeFileSync(join(repo, 'Foo(1).ts'), 'clean\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '--no-verify', '-q', '-m', 'add');
+    renameSync(join(repo, 'Foo(1).ts'), join(repo, 'foo(1).ts'));
+    writeFileSync(join(repo, 'foo(1).ts'), FAKE_TOKEN);
+    writeFileSync(join(repo, 'clean.txt'), 'clean\n');
+    gitIn(repo, 'add', '-A');
+    await preCommitFindingSecrets(repo);
+  });
+
+  it('leaves a binary file to secretlint, which skips it', async () => {
+    const repo = createScannedRepo('.');
+    writeFileSync(join(repo, 'image.png'), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0xff]), Buffer.from(FAKE_TOKEN)]));
+    gitIn(repo, 'add', '-A');
+    const run = await spawnVv(repo, ['pre-commit']);
+    expect(run.exitCode, run.output).toBe(0);
+  });
+
+  it('lets a leaked file be removed from the repository while it stays on disk', async () => {
+    const repo = createScannedRepo('.');
+    writeFileSync(join(repo, '.env'), FAKE_TOKEN);
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '--no-verify', '-q', '-m', 'leak');
+    gitIn(repo, 'rm', '-q', '--cached', '.env');
+    const alone = await spawnVv(repo, ['pre-commit']);
+    expect(alone.exitCode, alone.output).toBe(0);
+    expect(alone.output).not.toContain('No secrets detected');
+
+    writeFileSync(join(repo, '.gitignore'), 'node_modules\n.env\n');
+    gitIn(repo, 'add', '-A');
+    const ignored = await spawnVv(repo, ['pre-commit']);
+    expect(ignored.exitCode, ignored.output).toBe(0);
+    expect(ignored.output).toContain('No secrets detected (secretlint');
+  });
+
+  it('leaves a file outside the project to gitleaks, when that runs too', async () => {
+    const repo = createScannedRepo('app');
+    const tools = makeTempDir('vv-tools-');
+    // Like the real one, it diffs the folder it is given, and nothing above it
+    fakeCommand(tools, 'gitleaks', `const source = process.argv.includes('--source') ? process.argv[process.argv.indexOf('--source') + 1] : '.';
+const staged = require('node:child_process').execFileSync('git', ['-C', source, 'diff', '--staged', '.'], { encoding: 'utf8' });
+if (staged.includes('ghp_')) { console.error('found it'); process.exit(1); }
+`);
+    const env = { PATH: `${tools}${delimiter}${process.env.PATH ?? ''}` };
+    writeFileSync(join(repo, 'app', '.gitleaksignore'), '');
+    writeFileSync(join(repo, 'outside.txt'), 'clean\n');
+    gitIn(repo, 'add', '-A');
+    const clean = await spawnVv(repo, ['pre-commit'], { cwd: 'app', env });
+    expect(clean.exitCode, clean.output).toBe(0);
+    expect(clean.output).toContain('No secrets detected (gitleaks, secretlint');
+
+    writeFileSync(join(repo, 'outside.txt'), FAKE_TOKEN);
+    gitIn(repo, 'add', '-A');
+    const leaked = await spawnVv(repo, ['pre-commit'], { cwd: 'app', env });
+    expect(leaked.exitCode, leaked.output).toBe(1);
+    expect(leaked.output).toContain('Tool: gitleaks');
   });
 
   it.skipIf(process.platform === 'win32')('never passes a token in a file named with a backslash', async () => {

@@ -8,7 +8,7 @@
 import type * as ChildProcessModule from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 import { normalizedTmpdir } from '@vibe-validate/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -236,11 +236,11 @@ describe('ref updates', () => {
 
 describe('listings', () => {
   it('listRefs parses refs and committer time, skipping non-commits', () => {
-    stubGit(`commit\0refs/notes/a\0${OID_A}\x001700000000\ntag\0refs/tags/t\0${OID_B}\0\n`);
+    stubGit(`commit\0refs/notes/a\0${OID_A}\x001700000000 +0100\ntag\0refs/tags/t\0${OID_B}\0\n`);
     expect(listRefs('refs/notes/')).toEqual([{ ref: 'refs/notes/a', oid: OID_A, committerUnix: 1_700_000_000 }]);
     expect(gitCall().args).toEqual([
       'for-each-ref',
-      '--format=%(objecttype)%00%(refname)%00%(objectname)%00%(committerdate:unix)',
+      '--format=%(objecttype)%00%(refname)%00%(objectname)%00%(committerdate:raw)',
       'refs/notes/',
     ]);
   });
@@ -313,10 +313,11 @@ describe('refLockFiles', () => {
     const common = mkdtempSync(join(normalizedTmpdir(), 'vv-ledger-locks-'));
     try {
       writeFileSync(join(common, 'packed-refs.lock'), '');
-      stubGit(`${common}\n`);
+      // Relative to where git ran, as it answers in a repository's top level
+      stubGit(`${relative(process.cwd(), common)}\n`);
       const found = refLockFiles();
       expect(found).toEqual([{ path: join(common, 'packed-refs.lock'), ageSecs: expect.any(Number) }]);
-      expect(gitCall().args).toEqual(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      expect(gitCall().args).toEqual(['rev-parse', '--git-common-dir']);
     } finally {
       rmSync(common, { recursive: true, force: true });
     }

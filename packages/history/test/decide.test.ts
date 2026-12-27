@@ -135,7 +135,12 @@ describe('decide: 2.4 table rows', () => {
 
   it('2.4 row: record with map unknown, step entry for f, non-pass uncovers f (failed in <runId>)', () => {
     const decision = decide(createRequest(), noteOf(passF1('run-pass'), redF1('run-unknown', { submodules: 'unknown' })));
-    expectUncovered(decision, F1, { code: 'failed', runId: 'run-unknown', outcome: 'failed', submodulesUnknown: true });
+    expectUncovered(decision, F1, { code: 'failed', runId: 'run-unknown', outcome: 'failed', onOtherContent: true });
+  });
+
+  it.each([['tree-changed', true], ['no-lock,tree-changed', true], ['no-lock', undefined]])('marks a failure whose run did not stay on this content: passes withheld for %s', (passesWithheld, onOtherContent) => {
+    const decision = decide(createRequest(), noteOf(redF1('run-changed', { passesWithheld })));
+    expectUncovered(decision, F1, { code: 'failed', runId: 'run-changed', outcome: 'failed', ...(onOtherContent && { onOtherContent }) });
   });
 
   it('2.4 row: record with another known map is skipped', () => {

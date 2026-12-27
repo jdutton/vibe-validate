@@ -22,6 +22,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { normalizePath } from '@vibe-validate/utils';
+
 import { executeGitCommand } from './git-executor.js';
 import { commitRepository } from './top-level.js';
 
@@ -29,7 +31,11 @@ const GIT_TIMEOUT = 30000;
 
 /** What is being committed, wherever the process goes next. */
 export interface Commit {
-  /** Absolute paths of the staged files, without the deleted ones */
+  /** Whether anything is staged, deletions and submodule pointers included */
+  staged: boolean;
+  /** The top level of the repository, absent outside one */
+  topLevel?: string;
+  /** Absolute paths of the files whose staged content is committed: no deletions, no submodule pointers */
   stagedFiles: string[];
   /** Files with both staged and unstaged changes, relative to their top level */
   partiallyStagedFiles: string[];
@@ -46,23 +52,31 @@ export interface Commit {
  */
 export function readCommit(): Commit {
   try {
-    const { topLevel, env } = commitRepository();
-    const staged = listChangedFiles(env, '--cached');
-    const unstaged = new Set(staged.length > 0 ? listChangedFiles(env) : []);
+    const { topLevel: named, env } = commitRepository();
+    const topLevel = normalizePath(named);
+    const staged = listChanges(env, '--cached');
+    const unstaged = new Set((staged.length > 0 ? listChanges(env) : []).map(({ file }) => file));
     return {
-      stagedFiles: staged.map((file) => join(topLevel, file)).filter((file) => existsSync(file)),
-      partiallyStagedFiles: staged.filter((file) => unstaged.has(file)),
+      staged: staged.length > 0,
+      topLevel,
+      stagedFiles: staged.filter(({ mode }) => mode !== DELETED && mode !== SUBMODULE).map(({ file }) => join(topLevel, file)).filter((file) => existsSync(file)),
+      partiallyStagedFiles: staged.map(({ file }) => file).filter((file) => unstaged.has(file)),
       env,
     };
   } catch (error) {
-    if (isOutsideRepository()) return { stagedFiles: [], partiallyStagedFiles: [], env: process.env };
+    if (isOutsideRepository()) return { staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env };
     throw error;
   }
 }
 
-function listChangedFiles(env: NodeJS.ProcessEnv, ...options: string[]): string[] {
-  // The user's diff.relative would drop files outside this folder, and a rename the name it had
-  const { stdout } = executeGitCommand(['diff', '--name-only', '--no-relative', '--no-renames', '-z', ...options], {
+const DELETED = '000000';
+const SUBMODULE = '160000';
+
+/** Each changed path and its new mode, from `:<old mode> <mode> <old id> <id> <status>\0<path>\0`. */
+function listChanges(env: NodeJS.ProcessEnv, ...options: string[]): Array<{ file: string; mode: string }> {
+  // The user's diff.relative would drop files outside this folder, and a rename the name it had.
+  // By setting: git before 2.28 rejects --no-relative, and ignores a setting it does not know.
+  const { stdout } = executeGitCommand(['-c', 'diff.relative=false', 'diff', '--raw', '--no-renames', '-z', ...options], {
     env,
     timeout: GIT_TIMEOUT,
     trimOutput: false,
@@ -72,7 +86,7 @@ function listChangedFiles(env: NodeJS.ProcessEnv, ...options: string[]): string[
     // as the tree listing and the notes listing.
     maxBuffer: 256 * 1024 * 1024
   });
-  return stdout.split('\0').filter(Boolean);
+  return [...stdout.matchAll(/:\d+ (\d+) [^\0]*\0([^\0]+)\0/g)].map(([, mode = '', file = '']) => ({ file, mode }));
 }
 
 /** Whether git finds no repository at all, as opposed to one it cannot read. */

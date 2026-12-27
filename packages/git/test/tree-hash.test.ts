@@ -22,7 +22,7 @@ import {
   writeFileSync,
   rmSync,
 } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import * as utils from '@vibe-validate/utils';
 import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
@@ -30,6 +30,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import * as gitExecutor from '../src/git-executor.js';
 import type { GitExecutionOptions } from '../src/git-executor.js';
+import { discoverRepository } from '../src/temp-index.js';
 import {
   addTestSubmodule,
   commitTestChanges,
@@ -691,6 +692,17 @@ describe('getGitTreeHash', () => {
       expect.stringContaining('/od\nd/.git'),
       expect.stringContaining('/od\nd/.git/vibe-validate-temp-index')
     );
+  });
+
+  it('finds the git directory with git older than 2.13, which prints an option it does not know', async () => {
+    vi.mocked(gitExecutor.executeGitCommand)
+      .mockReturnValueOnce({ success: true, stdout: 'true\n--absolute-git-dir\n/repo/root', stderr: '', exitCode: 0 })
+      .mockReturnValueOnce({ success: true, stdout: '.git', stderr: '', exitCode: 0 });  // git rev-parse --git-dir
+
+    expect(discoverRepository({ timeout: 1000, cwd: '/repo/root', scrubGitEnv: false })).toEqual({
+      gitDir: resolve('/repo/root', '.git'),
+      repoRoot: '/repo/root',
+    });
   });
 
   it('should return same hash for identical content', async () => {

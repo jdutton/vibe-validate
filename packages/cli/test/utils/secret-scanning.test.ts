@@ -456,43 +456,57 @@ describe('secret-scanning', () => {
 
     it.each([
       'a\tb.ts', 'a\nb.ts', 'a\u00A0b.ts', '!x', 'a{b,c}', '-x', '--help',
-      '+(a).ts', '@(a).ts', 'a(b|c).ts', '[id].ts', 'a*.ts', String.raw`x\y.ts`, '$x.ts',
+      '(group)/page.tsx', 'a(1).ts', 'a(b|c).ts', '[id].ts', 'a*.ts', String.raw`x\y.ts`, '$x.ts',
     ])('scans everything when a staged name cannot be an argument: %j', (name) => {
       expect(getSecretlintCommand(['src/code.ts', name])).toBe('npx secretlint .');
     });
 
     it('passes names secretlint reads literally', () => {
-      const names = ['(group)/page.tsx', '.hidden', 'a@b+c~d#e.ts', 'na\u00EFve.ts', 'src/-x.ts'];
+      const names = ['.hidden', 'a@b+c~d#e.ts', 'na\u00EFve.ts', 'src/-x.ts'];
       expect(getSecretlintCommand(names)).toBe(`npx secretlint ${names.join(' ')}`);
     });
 
     describe('a staged file outside the project', () => {
       const staged = ['src/code.ts', '../outside.ts'];
 
-      it('is refused for secretlint, which cannot scan it', () => {
+      it.each<[string, () => void, boolean, RegExp, RegExp]>([
+        ['only secretlint is configured', mockSecretlintConfigExists, true, /, add a \.gitleaksignore/, /install gitleaks/],
+        ['only secretlint is configured, without gitleaks', mockSecretlintConfigExists, false, /install gitleaks and add a \.gitleaksignore/, /^$/],
+        ['gitleaks is configured but not installed', () => vi.mocked(existsSync).mockReturnValue(true), false, /install gitleaks/, /\.gitleaksignore/],
+        ['nothing is configured or installed', () => vi.mocked(existsSync).mockReturnValue(false), false, /install gitleaks/, /\.gitleaksignore/],
+      ])('is refused when no gitleaks covers it, with advice that helps: %s', async (_name, configure, installed, advice, wrong) => {
+        configure();
+        await mockToolAvailable(installed);
         expect(selecting(staged)).toThrow(/outside \/test: \.\.\/outside\.ts/);
         expect(selecting(['/another/drive.ts'])).toThrow(/another\/drive\.ts/);
+        expect(selecting(staged)).toThrow(advice);
+        expect(selecting(staged)).not.toThrow(wrong);
       });
 
-      it('does not matter to gitleaks, a scan command, or when the file is binary', () => {
-        expect(selectToolsToRun('npm run scan', '/test', staged)).toHaveLength(1);
-        expect(selectToolsToRun(undefined, '/test', ['src/code.ts', '../logo.png'])).toHaveLength(2);
-        mockGitleaksConfigExists();
-        expect(selectToolsToRun(undefined, '/test', staged)).toEqual([{ tool: 'gitleaks', command: 'gitleaks protect --staged --verbose' }]);
+      it('is left to gitleaks, which scans from the top level, when both run', () => {
+        vi.mocked(existsSync).mockReturnValue(true);
+        const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose --source .. --config .gitleaks.toml' };
+        expect(selectToolsToRun(undefined, '/test', staged, '..')).toEqual([gitleaks, { tool: 'secretlint', command: 'npx secretlint src/code.ts' }]);
+        expect(selectToolsToRun(undefined, '/test', ['../outside.ts'], '..')).toEqual([gitleaks]);
       });
+
+      it('does not matter to a scan command', () => {
+        expect(selectToolsToRun('npm run scan', '/test', staged)).toEqual([{ tool: 'secretlint', command: 'npm run scan' }]);
+      });
+    });
+
+    it('does not start secretlint when what is staged holds no content', () => {
+      mockSecretlintConfigExists();
+      expect(selecting([])()).toEqual([]);
+      expect(selectToolsToRun(undefined, '/test')).toEqual([{ tool: 'secretlint', command: 'npx secretlint .' }]);
     });
 
     it('should fall back to scan all when no staged files', () => {
       expect(getSecretlintCommand([])).toBe('npx secretlint .');
     });
 
-    it('should fall back to scan all when only binary files staged', () => {
-      expect(getSecretlintCommand(['image.png', 'video.mp4', 'archive.zip'])).toBe('npx secretlint .');
-    });
-
-    it('should filter out binary files but scan text files', () => {
-      // Should only scan text files
-      expect(getSecretlintCommand(['src/code.ts', 'image.png', 'readme.md', 'video.mp4'])).toBe('npx secretlint src/code.ts readme.md');
+    it('leaves it to secretlint to skip binary files: an extension does not make one', () => {
+      expect(getSecretlintCommand(['src/code.ts', 'logo.svg', 'bin'])).toBe('npx secretlint src/code.ts logo.svg bin');
     });
 
     it('should handle exactly 100 files (boundary case)', () => {

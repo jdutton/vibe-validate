@@ -3,7 +3,7 @@
  * itself reads the variables it gives a hook.
  */
 
-import { appendFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { normalizePath } from '@vibe-validate/utils';
@@ -49,6 +49,34 @@ describe('readCommit', () => {
     appendFileSync(shared, 'not staged\n');
     process.chdir(join(main, 'app'));
     expect(readCommit()).toMatchObject({ stagedFiles: [shared], partiallyStagedFiles: ['shared.txt'] });
+  });
+
+  it('neither scans nor misses a file that leaves the repository but stays on disk', () => {
+    const { main } = repos;
+    process.chdir(main);
+    git(main, 'rm', '-q', '--cached', 'shared.txt');
+    expect(readCommit()).toMatchObject({ staged: true, stagedFiles: [], partiallyStagedFiles: [] });
+  });
+
+  it('counts a submodule pointer as staged, but not as a file to scan', () => {
+    const { main } = repos;
+    git(join(main, 'lib'), 'commit', '-q', '--allow-empty', '-m', 'next');
+    git(main, 'add', 'lib');
+    process.chdir(main);
+    expect(readCommit()).toMatchObject({ staged: true, stagedFiles: [], partiallyStagedFiles: [] });
+  });
+
+  it('names files by one spelling of the top level, however GIT_WORK_TREE spells it', (context) => {
+    const { main } = repos;
+    const otherCase = join(repos.scratch, 'MAIN');
+    // Only a file system that ignores case has the second spelling
+    if (!existsSync(otherCase)) context.skip();
+    appendFileSync(join(main, 'shared.txt'), 'staged\n');
+    git(main, 'add', '--all');
+    process.chdir(main);
+    vi.stubEnv('GIT_DIR', join(main, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', otherCase);
+    expect(readCommit()).toMatchObject({ topLevel: main, stagedFiles: [join(main, 'shared.txt')] });
   });
 
   it('finds a half-staged file that was moved', () => {

@@ -16,7 +16,7 @@
  */
 
 import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { openCatFileSession, parseBatchHeader, type CatFileSession } from './cat-file-session.js';
 import { executeGitCommand, validateGitRef, type GitBinaryExecutionResult } from './git-executor.js';
@@ -459,14 +459,14 @@ export function listRefs(pattern: string | readonly string[]): Array<{ ref: stri
   for (const candidate of patterns) validateGitRef(candidate);
   const output = runText([
     'for-each-ref',
-    '--format=%(objecttype)%00%(refname)%00%(objectname)%00%(committerdate:unix)',
+    '--format=%(objecttype)%00%(refname)%00%(objectname)%00%(committerdate:raw)',
     ...patterns,
   ]);
   return output
     .split('\n')
     .map((line) => line.split('\0'))
     .filter(([type]) => type === 'commit')
-    .map(([, ref = '', oid = '', time = '']) => ({ ref, oid, committerUnix: Number(time) }));
+    .map(([, ref = '', oid = '', time = '']) => ({ ref, oid, committerUnix: Number.parseInt(time, 10) }));
 }
 
 /**
@@ -536,13 +536,13 @@ export function revParseDisplay(): { headCommit?: string; headTree?: string; bra
  *   found (this only feeds a warning)
  */
 export function refLockFiles(): Array<{ path: string; ageSecs: number }> {
-  const result = executeGitCommand(['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+  const result = executeGitCommand(['rev-parse', '--git-common-dir'], {
     env: LEDGER_ENV,
     ignoreErrors: true,
     suppressStderr: true,
   });
   if (!result.success) return [];
-  const common = result.stdout.trim();
+  const common = resolve(result.stdout.trim());
   const candidates = [
     join(common, 'refs', 'vibe-validate', 'ledger.lock'),
     join(common, 'packed-refs.lock'),
