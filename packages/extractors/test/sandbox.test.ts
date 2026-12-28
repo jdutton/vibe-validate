@@ -14,12 +14,14 @@ import {
 } from '../src/sandbox.js';
 import type { FormattedError } from '../src/types.js';
 
+import { isSandboxSupported } from './helpers/sandbox-support.js';
+
 // Test helper: named function declaration for sandboxing tests
 function extract(content: string): FormattedError[] {
   return [{ message: content, severity: 'error' }];
 }
 
-describe('Sandbox Module', () => {
+describe.skipIf(!isSandboxSupported)('Sandbox Module', () => {
   describe('runInSandbox', () => {
     it('should execute simple extractor code successfully', async () => {
       const code = `

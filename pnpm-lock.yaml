@@ -40,6 +40,10 @@ patchedDependencies:
 importers:
 
   .:
+    optionalDependencies:
+      isolated-vm:
+        specifier: ^7.0.3
+        version: 7.0.3
     devDependencies:
       '@eslint/js':
         specifier: ^9.39.2
@@ -80,9 +84,6 @@ importers:
       husky:
         specifier: ^9.1.7
         version: 9.1.7
-      isolated-vm:
-        specifier: ^7.0.3
-        version: 7.0.3
       jscpd:
         specifier: ^4.0.5
         version: 4.0.5
@@ -5101,6 +5102,7 @@ snapshots:
   isolated-vm@7.0.3:
     dependencies:
       node-gyp-build: 4.8.4
+    optional: true
 
   istanbul-lib-coverage@3.2.2: {}
 
@@ -5586,7 +5588,8 @@ snapshots:
 
   netmask@2.1.1: {}
 
-  node-gyp-build@4.8.4: {}
+  node-gyp-build@4.8.4:
+    optional: true
 
   node-releases@2.0.63: {}
 
