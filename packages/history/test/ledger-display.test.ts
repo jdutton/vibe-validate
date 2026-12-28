@@ -32,15 +32,10 @@ describe('readNoteForDisplay', () => {
 });
 
 describe('package index', () => {
-  it('exports the display reader and schema, never the decision reader', () => {
-    expect(historyIndex).toHaveProperty('readNoteForDisplay');
+  it('exports the display readers and schema, never the decision reader', () => {
+    expect(historyIndex).toHaveProperty('readLedgerNoteForDisplay');
     expect(historyIndex).toHaveProperty('LedgerRecordSchema');
     expect(historyIndex).toHaveProperty('serializeRecord');
     expect(historyIndex).not.toHaveProperty('parseNoteForDecision');
-  });
-
-  it('keeps the legacy exports until task 17b', () => {
-    expect(historyIndex).toHaveProperty('recordValidationHistory');
-    expect(historyIndex).toHaveProperty('readHistoryNote');
   });
 });

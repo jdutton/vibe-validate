@@ -470,44 +470,70 @@ validation:
 
 **Cache optimization**: Using `cwd` field instead of `cd` commands improves cache hit rates by 30-50% in monorepo scenarios.
 
-#### `runScope` (optional)
+#### `runScope` (replaced by suites)
 
-Controls whether a validation step runs locally, in CI, or both. Use this when certain steps require CI-specific infrastructure (e.g., private NuGet feeds, specific SDKs) that isn't available on developer machines.
+`runScope` was replaced by suites in vibe-validate 0.21. A configuration that still sets it is an error that names the steps. Nothing selects on the `CI` environment variable any more: a command runs the suite it is asked for, or the default one. Pick the recipe that matches what `runScope` did for you, and put your own steps in it.
 
-**Type**: `'ci' | 'local'`
-
-**Default**: none (runs everywhere)
-
-**Values**:
-- `ci` — Step runs only in CI (detected via `CI` environment variable). Skipped locally with "skipped (ci-only)" message.
-- `local` — Step runs only on developer machines. Skipped in CI with "skipped (local-only)" message.
-
-**Example — .NET steps that need CI-only NuGet auth**:
+<!-- config:example -->
 ```yaml
+# Recipe 1, replaces runScope: ci. CI-only steps get suites: [full]; all others stay untagged.
+# Selects default = lint, unit tests; full = those plus private feed audit.
+# ci.suite feeds generate-workflow and doctor only; a hand-written CI job runs: vv validate --suite full
 validation:
+  suites: { default: {}, full: { includes: [default], optIn: true } }
   phases:
-    - name: 'Build & Test'
+    - name: Checks
+      parallel: true
       steps:
-        - name: 'dotnet build'
-          command: 'dotnet build MyApp.sln --no-restore'
-          runScope: ci
-        - name: 'dotnet test'
-          command: 'dotnet test MyApp.sln --no-build'
-          runScope: ci
-        - name: 'PHI scan'
-          command: 'npx phi-scan'
-          # no runScope — runs everywhere
+        - { name: lint, command: npm run lint }
+        - { name: unit tests, command: npm test }
+        - { name: private feed audit, command: npm run audit:private, suites: [full] }
+hooks: { preCommit: { suite: default } }
+ci: { suite: full }
 ```
 
-**Skipped steps** appear in validation output as passed with zero duration, so they don't block other steps or fail the pipeline. They are visually distinct in the output:
-```
-   ⏭️  dotnet build  →  skipped (ci-only)
-   ⏭️  dotnet test   →  skipped (ci-only)
-   ⏳  PHI scan      →  npx phi-scan
-      ✅ PHI scan     - PASSED (3.2s)
+<!-- config:example -->
+```yaml
+# Recipe 2, replaces runScope: local. Steps that ran everywhere get suites: [shared]; local-only steps
+# stay untagged; optional CI-only steps get suites: [full].
+# Selects default = lint, unit tests, local e2e; full = lint, unit tests, private feed audit.
+validation:
+  suites: { shared: {}, default: { includes: [shared] }, full: { includes: [shared], optIn: true } }
+  phases:
+    - name: Checks
+      parallel: true
+      steps:
+        - { name: lint, command: npm run lint, suites: [shared] }
+        - { name: unit tests, command: npm test, suites: [shared] }
+        - { name: local e2e, command: npm run e2e:local }
+        - { name: private feed audit, command: npm run audit:private, suites: [full] }
+hooks: { preCommit: { suite: default } }
+ci: { suite: full }
 ```
 
-**Difference from `continueOnError`**: `continueOnError` runs the step and ignores failure. `runScope` skips the step entirely — the command is never executed.
+<!-- config:example -->
+```yaml
+# Recipe 3, two tiers: the commit set is tagged commit; the rest runs in default, locally and in CI.
+# Selects commit = build, typecheck, lint, duplication, unit tests; default = all eight.
+validation:
+  suites: { commit: {}, default: { includes: [commit] } }
+  phases:
+    - name: Build
+      steps:
+        - { name: build, command: pnpm build, suites: [commit] }
+    - name: Checks
+      parallel: true
+      steps:
+        - { name: typecheck, command: pnpm typecheck, suites: [commit], needs: [build] }
+        - { name: lint, command: pnpm lint, suites: [commit] }
+        - { name: duplication, command: pnpm duplication-check, suites: [commit] }
+        - { name: unit tests, command: pnpm test:unit, suites: [commit], needs: [build] }
+        - { name: knip, command: pnpm knip }
+        - { name: repo structure, command: pnpm validate-structure }
+        - { name: integration, command: pnpm test:integration, needs: [build] }
+hooks: { preCommit: { suite: commit } }
+ci: { suite: default }
+```
 
 ### `validation.failFast`
 

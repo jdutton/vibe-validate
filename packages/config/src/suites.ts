@@ -1,5 +1,5 @@
 /**
- * Suites, needs and cacheEnv: constants, accessors and the startup errors (spec 2.15, 2.16, 2.2)
+ * Suites, needs and cacheEnv: constants, accessors and the startup errors
  *
  * `findConfigIssues` walks the raw config object (after YAML parse, before Zod)
  * so a structural failure elsewhere never hides a suite or `needs` error: every
@@ -18,7 +18,7 @@ export const DEFAULT_SUITE = 'default';
 /** `validation.cacheEnv` when the config sets none; a user list replaces it. */
 export const DEFAULT_CACHE_ENV = ['CI', 'NODE_ENV'] as const;
 
-/** Suite names (spec 2.15). */
+/** Suite names. */
 export const SUITE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /** Step names with this prefix are reserved for vibe-validate. */
@@ -31,7 +31,7 @@ export const RESERVED_STEP_PREFIX = 'vv:';
 export const EMPTY_STEP_SUITES_MESSAGE =
   'suites: [] places the step in no suite; omit `suites` to place the step in `default`';
 
-/** Names that look like secrets must not key verdicts (spec 2.2). */
+/** Names that look like secrets must not key verdicts. */
 const SECRET_NAME_PATTERN =
   /(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|PAT|AUTH|CREDENTIAL|PRIVATE|DSN|CONNECTION|COOKIE|SESSION)(_|$)/i;
 
@@ -48,7 +48,7 @@ interface RawStep {
   suites?: unknown;
   needs?: unknown;
   continueOnError?: unknown;
-  runScope?: unknown;
+  hasRunScope: boolean;
   /** Position in config order across all phases. */
   order: number;
   phaseIndex: number;
@@ -110,7 +110,7 @@ function viewRawConfig(raw: unknown): RawConfigView {
         suites: step['suites'],
         needs: step['needs'],
         continueOnError: step['continueOnError'],
-        runScope: step['runScope'],
+        hasRunScope: 'runScope' in step,
         order: steps.length,
         phaseIndex,
         path: ['validation', 'phases', phaseIndex, 'steps', stepIndex],
@@ -133,12 +133,7 @@ function viewRawConfig(raw: unknown): RawConfigView {
   };
 }
 
-/**
- * Every spec 2.16 startup error in a raw config object
- *
- * Includes the `runScope` error, which callers skip until task 17b makes
- * `runScope` a startup error (`isRunScopeIssue`).
- */
+/** Every startup error in a raw config object that its shape alone does not show. */
 export function findConfigIssues(raw: unknown): ConfigIssue[] {
   const view = viewRawConfig(raw);
   return [
@@ -148,11 +143,6 @@ export function findConfigIssues(raw: unknown): ConfigIssue[] {
     ...findNeedsIssues(view),
     ...findRunScopeIssues(view),
   ];
-}
-
-/** True for the `runScope` issue, which the loader accepts until task 17b. */
-export function isRunScopeIssue(issue: ConfigIssue): boolean {
-  return issue.path.at(-1) === 'runScope';
 }
 
 /** Duplicate names and the reserved `vv:` prefix. */
@@ -444,13 +434,13 @@ function findNeedsIssues(view: RawConfigView): ConfigIssue[] {
   return issues;
 }
 
-/** One `runScope` error naming every step that sets it, with the 2.19 recipes. */
+/** One `runScope` error naming every step that sets it, with the recipes that replace it. */
 function findRunScopeIssues(view: RawConfigView): ConfigIssue[] {
-  const scoped = view.steps.filter((step) => step.runScope !== undefined);
+  const scoped = view.steps.filter((step) => step.hasRunScope);
   if (scoped.length === 0) return [];
   const names = scoped.map((step) => `"${stepLabel(step)}"`).join(', ');
   const message = [
-    `runScope (step ${names}) is replaced by suites in vibe-validate 0.21; nothing selects on CI any more.`,
+    `runScope (${scoped.length === 1 ? 'step' : 'steps'} ${names}) is replaced by suites in vibe-validate 0.21; nothing selects on CI any more.`,
     'Tag steps with suites instead. Three recipes:',
     '',
     ...RUNSCOPE_RECIPES,
@@ -464,7 +454,7 @@ export function effectiveCacheEnv(config: VibeValidateConfig): string[] {
   return [...(config.validation.cacheEnv ?? DEFAULT_CACHE_ENV)];
 }
 
-/** One startup warning per `cacheEnv` name that looks like a secret (spec 2.2). */
+/** One startup warning per `cacheEnv` name that looks like a secret. */
 export function findCacheEnvSecretWarnings(names: readonly string[]): string[] {
   return names
     .filter((name) => SECRET_NAME_PATTERN.test(name))

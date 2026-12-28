@@ -1,5 +1,5 @@
 /**
- * Exit codes and verdict wording (spec 2.9). This is the only place that
+ * Exit codes and verdict wording. This is the only place that
  * decides either; commands say what happened and print what comes back.
  *
  * | Command | 0 | 1 | 2 | 3 |
@@ -194,10 +194,8 @@ export function verdictReasons(report: {
   advisoryFailures?: readonly string[];
   dependencyCheckSkipped?: boolean;
   nothingToRetry?: boolean;
-  /** How many steps `runScope` left out of a run */
-  leftOutByRunScope?: number;
 }): string[] {
-  const { outcome, notRecorded = [], advisoryFailures = [], leftOutByRunScope = 0 } = report;
+  const { outcome, notRecorded = [], advisoryFailures = [] } = report;
   const reasons: string[] = [];
   if (outcome.kind === 'lock-held') {
     const { holder } = outcome;
@@ -209,7 +207,6 @@ export function verdictReasons(report: {
   if (outcome.kind === NOT_HASHED) reasons.push(describeNotHashed(outcome.cause));
   if (outcome.kind === 'dependency-check-failed') reasons.push('dependency lock check failed; nothing executed');
   if (report.nothingToRetry) reasons.push('nothing to retry');
-  if (leftOutByRunScope > 0) reasons.push(`${counted(leftOutByRunScope, 'step')} left out by runScope`);
   if (advisoryFailures.length > 0) reasons.push(counted(advisoryFailures.length, 'advisory failure'));
   if (report.dependencyCheckSkipped) reasons.push('dependency lock check skipped');
   return [...reasons, ...notRecorded.map((entry) => describeNotRecorded(entry))];

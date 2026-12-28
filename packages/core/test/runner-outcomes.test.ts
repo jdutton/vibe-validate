@@ -353,10 +353,11 @@ describe('Windows kill blame (3.3 #4)', () => {
 });
 
 describe('plan (3.1)', { timeout: SPAWN_TEST_TIMEOUT }, () => {
-  it('plan.cached steps print CACHED (run <runId>, <age>) and do not execute', async () => {
+  it.each([true, false])('plan.cached steps print CACHED (run <runId>, <age>) and do not execute (parallel: %s)', async (parallel) => {
     const result = await runPhases([
       {
         name: 'Checks',
+        parallel,
         steps: [
           makeMarkerWritingStep('lint', marker('lint-ran')),
           makeLongRunningStep('tests', 0),

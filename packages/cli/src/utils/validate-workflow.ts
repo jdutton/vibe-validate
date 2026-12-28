@@ -1,7 +1,7 @@
 /**
  * Shared Validation Workflow
  *
- * What `validate` and `pre-commit` do with a suite (spec 2.5): hash the tree,
+ * What `validate` and `pre-commit` do with a suite: hash the tree,
  * ask the ledger, and on a full hit stop there. Otherwise take the lock, and
  * after waiting for it ask again. Then check the dependency lock, run the steps
  * the ledger does not cover, record what ran, release the lock, and report.
@@ -9,7 +9,7 @@
 
 import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
-import { findFailedStepResult, isOwnStepFailure, runValidation, shouldSkipByRunScope, stoppingOnSignals } from '@vibe-validate/core';
+import { findFailedStepResult, isOwnStepFailure, runValidation, stoppingOnSignals } from '@vibe-validate/core';
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { checkLedgerHealth, cleanupOldRefs } from '@vibe-validate/history';
 import { runDependencyCheck } from '@vibe-validate/utils';
@@ -23,7 +23,6 @@ import { formatWorktreeDisplay } from './format-worktree.js';
 import { askLedger, hashWorkingTree, isHashed, type LedgerAnswer, type WorkingTree } from './ledger-answer.js';
 import { createPerfTimer } from './logger.js';
 import { createRunId, recordRun } from './record-run.js';
-import type { BuiltRequest } from './request.js';
 import { buildResultDocument } from './result-document.js';
 import { buildRetryPlan } from './retry-plan.js';
 import { createRunnerConfig } from './runner-adapter.js';
@@ -160,7 +159,7 @@ async function runDependencyLockCheck(
 function displayFailureInfo(result: ValidationResult, config: VibeValidateConfig): void {
   console.error(chalk.blue('\n📋 View error details:'), chalk.white(stateCommandFor(result.suite ?? DEFAULT_SUITE)));
 
-  // Find the failed step's command (v0.15.0+: rerunCommand removed, use step.command)
+  // Find the failed step's command
   const failedStep = findFailedStepResult(result, () => true);
 
   if (failedStep?.command) {
@@ -283,14 +282,6 @@ async function writeDocumentToStderr(result: ValidationResult): Promise<void> {
   process.stderr.write(`\n---\n${yamlStringify(result)}---\n`);
 }
 
-/** How many of the suite's steps did not run because of their `runScope`. */
-function countLeftOut({ phases }: BuiltRequest, result: ValidationResult): number {
-  const leftOut = new Set(
-    phases.flatMap(({ steps }) => steps).filter(({ runScope }) => shouldSkipByRunScope(runScope, Boolean(process.env.CI))).map(({ name }) => name),
-  );
-  return (result.phases ?? []).flatMap(({ steps }) => steps).filter(({ name, provenance }) => provenance === 'not-run' && leftOut.has(name)).length;
-}
-
 /** Answer from the ledger, or wait for the lock and run what the ledger does not cover. */
 async function answerOrRun(
   config: VibeValidateConfig,
@@ -335,7 +326,6 @@ async function answerSuite(
     notRecorded,
     advisoryFailures: result.advisoryFailures,
     dependencyCheckSkipped,
-    leftOutByRunScope: countLeftOut(answer.request, result),
     nothingToRetry: options.retryFailed === true && outcome.kind === 'hit',
   });
   write((passed ? chalk.green : chalk.red)(`\n${verdictLineOf(result, reasons)}`));

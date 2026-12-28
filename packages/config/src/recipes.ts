@@ -1,8 +1,8 @@
 /**
- * The three `runScope` migration recipes (spec 2.19), verbatim
+ * The three recipes that replace `runScope`
  *
- * The `runScope` startup error and the migration guide print them, and tests
- * load each through the real loader. Edit them only together with the spec.
+ * The `runScope` startup error prints them, and tests load each through the
+ * real loader and check the selection its comment states.
  */
 
 /** Recipe 1, replaces `runScope: ci`. */
@@ -63,12 +63,12 @@ hooks: { preCommit: { suite: commit } }
 ci: { suite: default }
 `;
 
-/** All three recipes, in spec order. */
+/** All three recipes. */
 export const RUNSCOPE_RECIPES: readonly string[] = [
   RUNSCOPE_RECIPE_CI,
   RUNSCOPE_RECIPE_LOCAL,
   RUNSCOPE_RECIPE_TWO_TIERS,
 ];
 
-/** Where the migration guide lives (written with the 0.21 docs). */
+/** Where the migration guide lives. */
 export const MIGRATION_DOCS_URL = 'https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md';

@@ -3,8 +3,6 @@
  *
  * Every error is loaded through the real loader from a temp YAML file, beside a
  * negative control that differs only in the offending detail and loads cleanly.
- * The runScope error is pinned on findConfigIssues until the loader rejects
- * runScope (task 17b).
  */
 
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -16,6 +14,7 @@ import { stringify } from 'yaml';
 
 import { loadConfigFromFile } from '../src/loader.js';
 import { RUNSCOPE_RECIPES } from '../src/recipes.js';
+import { generateJsonSchema } from '../src/schema-export.js';
 import { safeValidateConfig, type VibeValidateConfig } from '../src/schema.js';
 import {
   DEFAULT_CACHE_ENV,
@@ -349,29 +348,59 @@ describe('only declared suite names are suites (Object.prototype names are not)'
   });
 });
 
-describe('runScope (findConfigIssues until task 17b rejects it in the loader)', () => {
-  const runScopeConfig = createPlainConfig([createStep('audit', { runScope: 'ci' }), createStep('lint')]);
+describe('runScope, which suites replace', () => {
+  /** A plain config whose `audit` step has the given extra keys, beside a `lint` step without them. */
+  const auditConfig = (extra: Raw): Raw => createPlainConfig([createStep('audit', extra), createStep('lint')]);
 
-  it('runScope error prints the three recipes and a docs link', async () => {
-    const issues = findConfigIssues(runScopeConfig);
-    const runScope = issues.filter((issue) => issue.path.at(-1) === 'runScope');
-    expect(runScope).toHaveLength(1);
-    expect(runScope[0].message).toContain('runScope (step "audit")');
+  it('is one error that names the steps, with the three recipes and a docs link', async () => {
+    const message = await expectLoadError(
+      createPlainConfig([createStep('audit', { runScope: 'ci' }), createStep('lint'), createStep('e2e', { runScope: 'local' })]),
+      'validation.phases.0.steps.0.runScope: runScope (steps "audit", "e2e") is replaced by suites',
+      'https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md',
+    );
     expect(RUNSCOPE_RECIPES).toHaveLength(3);
-    for (const recipe of RUNSCOPE_RECIPES) expect(runScope[0].message).toContain(recipe);
-    expect(runScope[0].message).toContain('https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md');
-    expect(findConfigIssues(createPlainConfig([createStep('audit'), createStep('lint')]))).toEqual([]);
-    // Until task 17b the loader keeps main's behaviour and accepts runScope.
-    await expectLoads(runScopeConfig);
+    for (const recipe of RUNSCOPE_RECIPES) expect(countOccurrences(message, recipe)).toBe(1);
+    expect(countOccurrences(message, 'is replaced by suites')).toBe(1);
+    expect(message).not.toContain('Unrecognized key');
+    await expectLoads(auditConfig({}));
   });
 
-  it('reports a runScope error and an unknown-suite error together', () => {
-    const raw = createSuitesConfig({
-      phases: [createPhase('Checks', [createStep('audit', { runScope: 'ci', suites: ['commit'] }), createStep('lint', { suites: ['nope'] })])],
-    });
-    const messages = findConfigIssues(raw).map((issue) => issue.message);
-    expect(messages.some((m) => m.startsWith('runScope'))).toBe(true);
-    expect(messages.some((m) => m.includes('unknown suite "nope"'))).toBe(true);
+  it('is reported together with an unknown suite', async () => {
+    const message = await expectLoadError(
+      createSuitesConfig({
+        phases: [createPhase('Checks', [createStep('audit', { runScope: 'ci', suites: ['commit'] }), createStep('lint', { suites: ['nope'] })])],
+      }),
+      'runScope (step "audit") is replaced by suites',
+      'unknown suite "nope" in step "lint" suites',
+    );
+    expect(message).not.toContain('Unrecognized key');
+  });
+
+  it.each(['both', null, undefined])('is the same error with the value %s', (runScope) => {
+    const result = safeValidateConfig(auditConfig({ runScope }));
+    expect(result.success ? [] : result.errors).toEqual([expect.stringContaining('runScope (step "audit") is replaced by suites')]);
+  });
+
+  it('does not hide another key the step may not have', async () => {
+    const message = await expectLoadError(
+      auditConfig({ runScope: 'ci', colour: 'red' }),
+      'runScope (step "audit") is replaced by suites',
+      "validation.phases.0.steps.0: Unrecognized key(s) in object: 'colour'",
+    );
+    expect(message).not.toContain("'runScope'");
+  });
+
+  it('is an ordinary unknown key anywhere but on a step', async () => {
+    await expectLoadError(
+      { validation: { phases: [{ ...createPhase('Checks', [createStep('lint')]), runScope: 'ci' }] } },
+      "validation.phases.0: Unrecognized key(s) in object: 'runScope'",
+    );
+  });
+
+  it('is not in the JSON schema, so an editor marks it too', () => {
+    const steps = JSON.stringify(generateJsonSchema());
+    expect(steps).toContain('"needs"');
+    expect(steps).not.toContain('runScope');
   });
 });
 

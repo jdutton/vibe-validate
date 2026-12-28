@@ -8,9 +8,7 @@
 import { readNote, listNotesRefs, type TreeHash, type NotesRef } from '@vibe-validate/git';
 import { parse as parseYaml } from 'yaml';
 
-import type { RunCacheNote } from './types.js';
-
-// Removed: Git operations now use secure @vibe-validate/git functions
+import type { RunCacheNote } from './schemas.js';
 
 /**
  * Entry metadata from git notes list

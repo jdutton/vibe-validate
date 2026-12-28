@@ -117,8 +117,6 @@ function stoppedExitCode(exitCode: number | null): number {
 /** Decide how a step ended. Pure: the same input always gives the same answer. */
 export function classifyStepExit({ exitCode, signal, stoppedBy, timedOutAfterMs, hasOutput, platform }: StepExitInput): StepExit {
   if (stoppedBy !== null) {
-    // Never stored as 0 even if it exited 0 on SIGTERM (a graceful cancel):
-    // older releases reuse a step on --retry-failed by exitCode === 0 alone
     return {
       kind: 'stopped',
       exitCode: stoppedExitCode(exitCode),
@@ -202,7 +200,7 @@ function isNoErrorsClaim(extracted: ErrorExtractorResult): boolean {
 }
 
 /**
- * The outcome an executed step is recorded with (spec 2.3, 2.7). A `continueOnError`
+ * The outcome an executed step is recorded with. A `continueOnError`
  * step that fails, times out or is killed from outside is `failed-advisory`, so it
  * never leaves a passing run uncovered; its extraction summary keeps the cause. A
  * fail-fast stop is not a failure of the step's own and stays `stopped`.

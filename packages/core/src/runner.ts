@@ -140,8 +140,8 @@ export function buildStepEnv(args: {
  * This extends the file-based configuration from @vibe-validate/config
  * with runtime-specific options (callbacks, logging, output format).
  *
- * Note: State management (caching, forceRun) is now handled at the CLI layer
- * via git notes. See packages/cli/src/commands/validate.ts and @vibe-validate/history.
+ * The runner keeps no state: the caller decides from the ledger what `plan` answers,
+ * and records the result (@vibe-validate/history).
  */
 export interface ValidationConfig {
   /** Validation phases to execute */
@@ -159,7 +159,7 @@ export interface ValidationConfig {
 
   /**
    * `validation.failFast`: on a failure, stop the phase's other steps and run no
-   * later phase. A phase's own `failFast` overrides it (spec 2.7).
+   * later phase. A phase's own `failFast` overrides it.
    */
   failFast: boolean;
 
@@ -192,26 +192,6 @@ export interface ValidationConfig {
 
   /** Extractor plugin configuration (for loading local/external plugins) */
   extractors?: Pick<VibeValidateConfig, 'extractors'>['extractors'];
-
-  /**
-   * Previous validation run for retry-failed functionality
-   *
-   * When provided, the runner can skip steps that passed in the previous run
-   * and only re-execute failed steps. Used by --retry-failed flag.
-   *
-   * @see packages/history/src/schemas.ts - ValidationRunSchema
-   */
-  previousRun?: {
-    id: string;
-    timestamp: string;
-    duration: number;
-    passed: boolean;
-    branch: string;
-    headCommit: string;
-    uncommittedChanges: boolean;
-    submoduleHashes?: Record<string, string>;
-    result: ValidationResult;
-  };
 
   /** Callback when phase starts */
   onPhaseStart?: (_phase: ValidationPhase) => void;
@@ -265,8 +245,6 @@ interface StepExecutionOptions {
   developerFeedback?: boolean;
   /** Enable debug mode (create output files for all steps) */
   debug?: boolean;
-  /** Previous validation run for retry-failed functionality */
-  previousRun?: ValidationConfig['previousRun'];
   /** Pre-computed git tree hash for the current run (reused across all steps) */
   treeHash?: string;
   /** Pre-computed run id for the current run (reused across all steps) */
@@ -275,80 +253,6 @@ interface StepExecutionOptions {
   timeout?: number;
   /** Run-wide needs, plan and timers (default: none of them) */
   run?: RunContext;
-}
-
-/**
- * Find step result from previous validation run by name
- *
- * Searches across all phases in the previous validation to find a step
- * with the matching name. This enables step caching for --retry-failed.
- *
- * @param previousRun - Previous validation run data from history
- * @param stepName - Name of step to find
- * @returns Step result if found, null otherwise
- *
- * @example
- * ```typescript
- * const previousStep = findPreviousStepResult(previousRun, 'TypeCheck');
- * if (previousStep?.passed) {
- *   // Use cached result
- * }
- * ```
- *
- * @public
- */
-export function findPreviousStepResult(
-  previousRun: ValidationConfig['previousRun'],
-  stepName: string
-): StepResult | null {
-  if (!previousRun?.result.phases) {
-    return null;
-  }
-
-  for (const phase of previousRun.result.phases) {
-    for (const step of phase.steps) {
-      if (step.name === stepName) {
-        return step;
-      }
-    }
-  }
-
-  return null;
-}
-
-/**
- * Determine if we should use cached result for this step
- *
- * Returns true only when all conditions are met:
- * - Retry-failed mode is enabled
- * - Previous step exists
- * - Previous step passed (`passed`; a step fail-fast stopped never has)
- *
- * @param previousStep - Step result from previous run (or null if not found)
- * @param isRetryFailed - Whether retry-failed mode is enabled
- * @returns True if we should use cached result, false otherwise
- *
- * @example
- * ```typescript
- * const previousStep = findPreviousStepResult(previousRun, 'Build');
- * if (shouldUseCachedResult(previousStep, true)) {
- *   return createCachedStepResult(previousStep);
- * }
- * ```
- *
- * @public
- */
-export function shouldUseCachedResult(
-  previousStep: StepResult | null,
-  isRetryFailed: boolean
-): boolean {
-  if (!previousStep || !isRetryFailed) {
-    return false;
-  }
-
-  // Use cache only if the step ran to completion and passed. `passed` is the
-  // verdict: a step fail-fast stopped can have exited 0 without finishing.
-  return previousStep.passed === true;
 }
 
 /**
@@ -533,7 +437,7 @@ function createStreamHandler(
   return (_data: Buffer) => {
     const chunk = _data.toString();
     // Strip ANSI escape codes to make output readable for humans and LLMs
-    // These codes (e.g., \e[32m for colors) are noise in logs, YAML, and git notes
+    // These codes (e.g., \e[32m for colors) are noise in logs and YAML
     const cleanChunk = stripAnsi(chunk);
     accumulator.value += cleanChunk;
 
@@ -747,7 +651,6 @@ interface ExecuteSingleStepOptions {
   debug: boolean;
   maxNameLength: number;
   log: (_msg: string) => void;
-  previousRun?: ValidationConfig['previousRun'];
   /** Containing phase name (propagated into VV_PARENT_CONTEXT) */
   phaseName?: string;
   /** Pre-computed git tree hash for the current run */
@@ -761,82 +664,19 @@ interface ExecuteSingleStepOptions {
 }
 
 /**
- * Format timestamp for display in cache indicators
- *
- * Converts ISO 8601 timestamp to human-readable format.
- *
- * @param timestamp - ISO 8601 timestamp string
- * @returns Formatted date and time string (e.g., "2026-02-12 10:30")
- *
- * @internal
- */
-function formatCacheTimestamp(timestamp: string): string {
-  try {
-    const date = new Date(timestamp);
-    // Format as YYYY-MM-DD HH:MM
-    return date.toISOString().slice(0, 16).replace('T', ' ');
-  } catch {
-    return timestamp; // Fallback to original if parsing fails
-  }
-}
-
-/**
- * Try to use a cached result from a previous run. Returns null if no cache hit.
- */
-function tryUseCachedResult(
-  step: ValidationStep,
-  paddedName: string,
-  maxNameLength: number,
-  previousRun: ValidationConfig['previousRun'],
-  verbose: boolean,
-  log: (msg: string) => void,
-): { output: string; stepResult: StepResult } | null {
-  const previousStep = previousRun ? findPreviousStepResult(previousRun, step.name) : null;
-  const isRetryFailed = Boolean(previousRun);
-
-  if (!shouldUseCachedResult(previousStep, isRetryFailed)) {
-    return null;
-  }
-
-  // previousStep is guaranteed non-null by shouldUseCachedResult check
-  if (!previousStep) {
-    throw new Error('Internal error: previousStep should not be null after shouldUseCachedResult');
-  }
-
-  const formattedTimestamp = formatCacheTimestamp(previousRun?.timestamp ?? '');
-  log(`   ⏳ ${paddedName}  →  ${step.command}`);
-  if (verbose) {
-    log(`      ⚡ Cached from ${formattedTimestamp}`);
-  }
-  log(`      ✅ ${step.name.padEnd(maxNameLength)} - PASSED (${previousStep.durationSecs}s)`);
-
-  return { output: '', stepResult: { ...previousStep, isCachedResult: true } };
-}
-
-/**
- * Execute a single validation step (or use cached result if available)
+ * Execute a single validation step, unless the plan's cache or a failed need answers it
  */
 async function executeSingleStep(options: ExecuteSingleStepOptions): Promise<{ output: string; stepResult: StepResult }> {
-  const { step, env, verbose, yaml, debug, maxNameLength, log, previousRun, phaseName, treeHash, runId, phaseTimeout, run } = options;
+  const { step, env, verbose, yaml, debug, maxNameLength, log, phaseName, treeHash, runId, phaseTimeout, run } = options;
   const paddedName = step.name.padEnd(maxNameLength);
 
-  // The plan's cache, its runScope or a failed need answers it without running it
+  // The plan's cache or a failed need answers it without running it
   const answered = answerWithoutExecuting(step, run, paddedName, log);
   if (answered) {
     return { output: '', stepResult: answered };
   }
 
-  // Check if we can use cached result from previous run (legacy --retry-failed; a plan replaces it)
-  const cachedResult = run.plan ? null : tryUseCachedResult(step, paddedName, maxNameLength, previousRun, verbose, log);
-  if (cachedResult) {
-    return cachedResult;
-  }
-
-  // Execute step normally (check if this is a retry of a previously failed step)
-  const previousStep = previousRun ? findPreviousStepResult(previousRun, step.name) : null;
-  const isRetryingFailedStep = previousRun && previousStep && !previousStep.passed;
-  const commandPrefix = isRetryingFailedStep && verbose ? '🔄 Retrying...\n   ' : '';
-  log(`   ${commandPrefix}⏳ ${paddedName}  →  ${step.command}`);
+  log(`   ⏳ ${paddedName}  →  ${step.command}`);
 
   const startTime = Date.now();
   let started: Awaited<ReturnType<typeof startSequentialStep>>;
@@ -1002,7 +842,6 @@ export async function runStepsSequentially(
     verbose = false,
     yaml = false,
     debug = false,
-    previousRun,
     treeHash,
     runId,
     timeout: phaseTimeout,
@@ -1032,7 +871,6 @@ export async function runStepsSequentially(
       debug,
       maxNameLength,
       log,
-      previousRun,
       phaseName,
       treeHash,
       runId,
@@ -1044,7 +882,7 @@ export async function runStepsSequentially(
       outputs.set(step.name, output);
     }
     stepResults.push(stepResult);
-    noteStepResults(run, [step], [stepResult]);
+    noteStepResults(run, [stepResult]);
 
     // A failure of its own stops the phase under fail-fast; an advisory one never does
     if (enableFailFast && failsOnItsOwn(step, stepResult)) {
@@ -1136,7 +974,6 @@ export async function runStepsInParallel(
     yaml = false,
     developerFeedback = false,
     debug = false,
-    previousRun,
     timeout: phaseTimeout,
     run = createRunContext(),
   } = options;
@@ -1182,7 +1019,7 @@ export async function runStepsInParallel(
       new Promise<{ step: ValidationStep; output: string; durationSecs: number }>((resolve, reject) => {
         const paddedName = step.name.padEnd(maxNameLength);
 
-        // The plan's cache, its runScope or a failed need answers it without running it
+        // The plan's cache or a failed need answers it without running it
         const answered = answerWithoutExecuting(step, run, paddedName, log);
         if (answered) {
           stepResults.push(answered);
@@ -1190,38 +1027,6 @@ export async function runStepsInParallel(
           return;
         }
 
-        // Check if we can use cached result from previous run (legacy --retry-failed; a plan replaces it)
-        const previousStep = previousRun && !run.plan ? findPreviousStepResult(previousRun, step.name) : null;
-        const isRetryFailed = Boolean(previousRun) && !run.plan;
-
-        if (shouldUseCachedResult(previousStep, isRetryFailed)) {
-          // Use cached result - copy everything from previous step and mark as cached
-          // previousStep is guaranteed non-null by shouldUseCachedResult check
-          if (!previousStep) {
-            reject(new Error('Internal error: previousStep should not be null after shouldUseCachedResult'));
-            return;
-          }
-
-          log(`   ⏳ ${paddedName}  →  ${step.command}`);
-          if (verbose) {
-            log(`      ⚡ Using cached result from previous validation`);
-          }
-          const status = '✅';
-          const result = 'PASSED';
-          log(`      ${status} ${step.name.padEnd(maxNameLength)} - ${result} (${previousStep.durationSecs}s)`);
-
-          const cachedStepResult: StepResult = {
-            ...previousStep,
-            isCachedResult: true,
-          };
-
-          stepResults.push(cachedStepResult);
-          outputs.set(step.name, '');
-          resolve({ step, output: '', durationSecs: previousStep.durationSecs });
-          return;
-        }
-
-        // Execute step normally
         log(`   ⏳ ${paddedName}  →  ${step.command}`);
 
         const startTime = Date.now();
@@ -1413,7 +1218,7 @@ export async function runStepsInParallel(
               }
             }
 
-            // Create step result - extends CommandExecutionSchema (v0.15.0+)
+            // Create step result
           const stepResult: StepResult = {
             name: step.name,
             command: step.command,
@@ -1598,7 +1403,7 @@ async function loadLocalPlugins(extractors: NonNullable<ValidationConfig['extrac
 function createUnreachedPhaseResult(phase: ValidationPhase, steps: ValidationStep[], run: RunContext, log: (msg: string) => void): PhaseResult {
   const maxNameLength = Math.max(...steps.map(step => step.name.length));
   const stepResults = steps.map(step => unreachedStepResult(step, run, 'earlier phase failed', step.name.padEnd(maxNameLength), log));
-  noteStepResults(run, steps, stepResults);
+  noteStepResults(run, stepResults);
   return {
     name: phase.name,
     passed: steps.every((step, index) => stepLetsPhasePass(step, stepResults[index])),
@@ -1631,7 +1436,6 @@ async function runReachedPhase(
     yaml: config.yaml ?? false,
     developerFeedback: config.developerFeedback ?? false,
     debug: config.debug ?? false,
-    previousRun: config.previousRun,
     treeHash,
     runId,
     ...(phase.timeout === undefined ? {} : { timeout: phase.timeout }),
@@ -1639,7 +1443,7 @@ async function runReachedPhase(
   });
   await stopsFinished();
   const durationSecs = Number.parseFloat(((Date.now() - phaseStartTime) / 1000).toFixed(1));
-  noteStepResults(run, steps, result.stepResults);
+  noteStepResults(run, result.stepResults);
 
   // Append all outputs to log file
   appendStepOutputsToLog(logPath, result.outputs, result.stepResults);
@@ -1671,7 +1475,7 @@ function collectAdvisoryFailures(phases: readonly ValidationPhase[], phaseResult
  *
  * Features:
  * - Parallel step execution within phases
- * - Fail-fast (spec 2.7): `failFast`, overridden by a phase's own, stops the
+ * - Fail-fast: `failFast`, overridden by a phase's own, stops the
  *   phase's other steps and every later phase on a failure; without it later
  *   phases still run
  * - `continueOnError`: an advisory failure fails neither phase nor run
@@ -1727,9 +1531,6 @@ export async function runValidation(config: ValidationConfig): Promise<Validatio
     ...(config.timers ? { timers: config.timers } : {}),
   });
   const log = progressLog(config.yaml);
-
-  // Note: Caching is now handled at the CLI layer via git notes
-  // (see packages/cli/src/commands/validate.ts and @vibe-validate/history)
 
   const logPath = startRunLog(config.logPath);
 

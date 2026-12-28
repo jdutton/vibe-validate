@@ -1,11 +1,11 @@
 /**
  * @vibe-validate/core
  *
- * Core validation engine with git tree hash caching, parallel execution, and fail-fast support.
+ * Core validation engine: phases, parallel steps, fail-fast, and steps answered from the caller's cache.
  *
  * ## Features
  *
- * - **Git Tree Hash Caching**: Skip validation if code unchanged
+ * - **Plan**: The caller names the steps it already has an answer for; they are not run
  * - **Parallel Execution**: Run validation steps concurrently for speed
  * - **Fail-Fast**: Stop on first failure with proper process cleanup
  * - **Signal Handling**: Ctrl-C and SIGTERM stop the running steps, with their children, before vv exits
@@ -68,7 +68,6 @@ export type {
   ValidationConfig,
   StepsOutcome,
 } from './runner.js';
-export { shouldSkipByRunScope } from './step-guards.js';
 export type { RunPlan, RunnerTimers } from './step-guards.js';
 
 // Export core runner functions
@@ -76,8 +75,6 @@ export {
   runValidation,
   runStepsInParallel,
   parseFailures,
-  findPreviousStepResult,
-  shouldUseCachedResult,
 } from './runner.js';
 
 // Export process utilities

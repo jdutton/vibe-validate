@@ -87,7 +87,7 @@ async function resolveConfig(
     throw new Error('Configuration must be an object');
   }
 
-  // Validate, reporting every error at once (structural and spec 2.16 startup errors)
+  // Validate, reporting every error at once (structural and startup errors)
   const result = safeValidateConfig(raw);
   if (!result.success) {
     const lines = result.errors.map((error) => '  - ' + error);

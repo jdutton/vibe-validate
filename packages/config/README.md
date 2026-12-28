@@ -96,16 +96,6 @@ See [Schema Documentation](../../docs/skills/setting-up-projects/schemas.md) for
 
 ## API (Programmatic Usage)
 
-### `loadConfig(cwd?)`
-
-Load configuration from current directory:
-
-```typescript
-import { loadConfig } from '@vibe-validate/config';
-
-const config = await loadConfig(); // Searches for vibe-validate.config.yaml
-```
-
 ### `loadConfigFromFile(path)`
 
 Load and validate configuration from a specific file:

@@ -57,7 +57,7 @@ export {
   safeValidateConfig,
 } from './schema.js';
 
-// Suites, needs and cacheEnv (spec 2.15, 2.16)
+// Suites, needs and cacheEnv
 export { type Suite, SuiteSchema } from './schema.js';
 export {
   type ConfigIssue,
@@ -66,7 +66,6 @@ export {
   SUITE_NAME_PATTERN,
   EMPTY_STEP_SUITES_MESSAGE,
   findConfigIssues,
-  isRunScopeIssue,
   effectiveCacheEnv,
   findCacheEnvSecretWarnings,
   declaredSuites,

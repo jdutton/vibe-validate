@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 import { GIT_DEFAULTS } from './constants.js';
 import { createStrictValidator } from './schema-utils.js';
-import { EMPTY_STEP_SUITES_MESSAGE, findConfigIssues, isRunScopeIssue } from './suites.js';
+import { EMPTY_STEP_SUITES_MESSAGE, findConfigIssues } from './suites.js';
 
 /**
  * Validation Step Schema
@@ -37,9 +37,6 @@ export const ValidationStepSchema = z.object({
 
   /** Optional: Working directory for this step, relative to git root (default: git root) */
   cwd: z.string().optional(),
-
-  /** Optional: Restrict step to run only in CI or only locally */
-  runScope: z.enum(['ci', 'local']).optional(),
 
   /** Optional: Suites this step belongs to (default: the `default` suite). Needs validation.suites. */
   suites: z.array(z.string()).min(1, EMPTY_STEP_SUITES_MESSAGE).optional(),
@@ -502,7 +499,7 @@ export const VibeValidateConfigSchema = z.object({
   // Reached when the structure parsed (possibly with non-fatal issues); the
   // loader and safeValidateConfig also run findConfigIssues on the raw object,
   // so a structural failure never hides these.
-  for (const issue of findConfigIssues(config).filter((found) => !isRunScopeIssue(found))) {
+  for (const issue of findConfigIssues(config)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: issue.path, message: issue.message });
   }
 });
@@ -525,11 +522,26 @@ function formatIssue(path: ReadonlyArray<string | number>, message: string): str
 }
 
 /**
+ * A Zod issue as text, or nothing for a step's `runScope`: to Zod it is only an
+ * unknown key, and `findConfigIssues` says what replaces it. Other unknown keys
+ * of the same step stay.
+ */
+function describeZodIssue(issue: z.ZodIssue): string[] {
+  if (issue.code !== z.ZodIssueCode.unrecognized_keys || issue.path.at(-2) !== 'steps') {
+    return [formatIssue(issue.path, issue.message)];
+  }
+  const keys = issue.keys.filter((key) => key !== 'runScope');
+  if (keys.length === 0) return [];
+  const { message } = z.defaultErrorMap({ ...issue, keys }, { data: undefined, defaultError: issue.message });
+  return [formatIssue(issue.path, message)];
+}
+
+/**
  * Safe validation function for VibeValidateConfig
  *
- * Reports every error at once: Zod's issues merged with the spec 2.16 startup
- * errors found on the raw object (so a structural failure does not hide them),
- * each distinct message once.
+ * Reports every error at once: Zod's issues merged with the startup errors
+ * found on the raw object (so a structural failure does not hide them), each
+ * distinct message once.
  *
  * @param config - Configuration data to validate
  * @returns Validation result with success/error information
@@ -542,10 +554,8 @@ export function safeValidateConfig(config: unknown):
     return { success: true, data: result.data };
   }
   const errors = [
-    ...result.error.errors.map((issue) => formatIssue(issue.path, issue.message)),
-    ...findConfigIssues(config)
-      .filter((issue) => !isRunScopeIssue(issue))
-      .map((issue) => formatIssue(issue.path, issue.message)),
+    ...result.error.errors.flatMap((issue) => describeZodIssue(issue)),
+    ...findConfigIssues(config).map((issue) => formatIssue(issue.path, issue.message)),
   ];
   return { success: false, errors: [...new Set(errors)] };
 }

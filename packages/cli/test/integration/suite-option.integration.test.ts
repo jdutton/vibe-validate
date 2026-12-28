@@ -6,6 +6,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { safeValidateConfig } from '@vibe-validate/config';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import yaml from 'yaml';
 
@@ -34,6 +35,21 @@ const SUITE_CONFIG = {
 /** `suites` without a `default`: a startup error. */
 const INVALID_CONFIG = { ...PLAIN_CONFIG, validation: { ...PLAIN_CONFIG.validation, suites: { commit: {} } } };
 
+/** Two startup errors: `runScope`, which suites replace, and a suite nobody declared. */
+const RUN_SCOPE_CONFIG = {
+  ...SUITE_CONFIG,
+  validation: {
+    ...SUITE_CONFIG.validation,
+    phases: [{
+      name: 'Checks',
+      steps: [
+        { name: 'audit', command: 'node --version', suites: ['commit'], runScope: 'ci' },
+        { name: 'lint', command: 'node --version', suites: ['nope'] },
+      ],
+    }],
+  },
+};
+
 const repos: string[] = [];
 
 function createRepo(name: string, config: object | null): string {
@@ -59,12 +75,14 @@ let plain: string;
 let suites: string;
 let invalid: string;
 let bare: string;
+let runScope: string;
 
 beforeAll(() => {
   plain = createRepo('plain', PLAIN_CONFIG);
   suites = createRepo('declared', SUITE_CONFIG);
   invalid = createRepo('invalid', INVALID_CONFIG);
   bare = createRepo('bare', null);
+  runScope = createRepo('run-scope', RUN_SCOPE_CONFIG);
   expect(existsSync(join(plain, CONFIG_FILE))).toBe(true);
 });
 
@@ -160,5 +178,21 @@ describe('an invalid configuration', () => {
 
   it('vv state without --suite still reports', () => {
     expect(vv(invalid, 'state').exitCode).toBe(0);
+  });
+});
+
+describe('a configuration that still sets runScope', () => {
+  it.each([[['validate']], [['config', '--validate']], [['doctor']]])('vv %j prints what replaces it beside every other error, and exits 1', (args) => {
+    const parsed = safeValidateConfig(RUN_SCOPE_CONFIG);
+    const errors = parsed.success ? [] : parsed.errors;
+    expect(errors).toHaveLength(2);
+
+    const run = vv(runScope, ...args);
+    expect(run.exitCode, run.output).toBe(1);
+    for (const error of errors) expect(run.output).toContain(error);
+    expect(run.output).toContain('runScope (step "audit") is replaced by suites');
+    expect(run.output).toContain('unknown suite "nope" in step "lint" suites');
+    expect(run.output).not.toContain('Unrecognized key');
+    expect(run.output).not.toContain('Running Checks');
   });
 });

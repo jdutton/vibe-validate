@@ -153,21 +153,17 @@ describe('executedVerdict', () => {
   });
 });
 
-describe('a run that left steps out', () => {
-  const leftOut = { name: 'lint', provenance: 'not-run', durationSecs: 0, reason: 'skipped (ci-only)' } as const;
+describe('a run in which steps did not run', () => {
+  const notRun = { name: 'lint', provenance: 'not-run', durationSecs: 0, reason: 'needs build failed' } as const;
   const runOf = (...steps: NonNullable<ValidationResult['phases']>[number]['steps']) =>
     createRun(true, { phases: [{ name: 'Checks', passed: true, durationSecs: 0, steps }] });
 
   it('is not a pass when that was every step', () => {
-    expect(executedVerdict(runOf(leftOut))).toBe(1);
+    expect(executedVerdict(runOf(notRun))).toBe(1);
   });
 
   it.each(['executed', 'cached'] as const)('is a pass when another step was %s', (provenance) => {
-    expect(executedVerdict(runOf(leftOut, { name: 'build', provenance, durationSecs: 0 }))).toBe(0);
-  });
-
-  it.each([[1, '1 step left out by runScope'], [2, '2 steps left out by runScope']])('says how many: %d', (leftOutByRunScope, wording) => {
-    expect(verdictReasons({ outcome: EXECUTED_PASS, leftOutByRunScope })).toEqual([wording]);
+    expect(executedVerdict(runOf(notRun, { name: 'build', provenance, durationSecs: 0 }))).toBe(0);
   });
 });
 

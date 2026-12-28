@@ -183,28 +183,6 @@ describe('vv validate on the ledger', { timeout: SCENARIO_TIMEOUT_MS }, () => {
     }
   });
 
-  it('a step runScope leaves out is shown as not run and gets no ledger entry', async () => {
-    const fx = createFixture((cmd) => onePhase([step('c', cmd('c'), { runScope: 'ci' }), step('p', cmd('p')), step('n', cmd('n'), { needs: ['c'] })]));
-    const run = await fx.vv(['validate', '--yaml']);
-    expect(run.exitCode, run.output).toBe(0);
-    expect(run.steps).toEqual(['p', 'n']);
-    expect(run.stderr).toContain('(1 step left out by runScope)');
-    const skipped = parseDocument(run.stdout).phases[0].steps[0] as Record<string, unknown>;
-    expect(skipped).toMatchObject({ name: 'c', provenance: 'not-run', reason: 'skipped (ci-only)' });
-    expect(skipped).not.toHaveProperty('passed');
-    expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['p', 'n']]);
-  });
-
-  it.each(['validate', 'pre-commit'])('%s is not a pass when runScope leaves out every step', async (command) => {
-    const fx = createPreCommitFixture(markerSteps([{ name: 'c', fields: { runScope: 'ci' } }], { preCommit: true }));
-    const run = await fx.vv([command]);
-    expect(run.exitCode, run.output).toBe(1);
-    expect(run.steps).toEqual([]);
-    expectVerdict(run, 'FAILED', 'default', { executed: 0, cached: 0 });
-    expect(run.output).toContain('(1 step left out by runScope)');
-    expect(readLedgerRecords(fx.dir)).toEqual([]);
-  });
-
   it('every command answers for the project from inside one of its submodules', async () => {
     const fx = createPreCommitFixture(markerSteps([{ name: 'p' }], { preCommit: true }));
     const tree = await treeOf(fx);
