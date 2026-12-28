@@ -289,13 +289,7 @@ Or from within a Claude Code session:
 claude plugin marketplace add jdutton/vibe-validate#claude-marketplace --scope project
 ```
 
-### Install via npm (automatic)
-
-```bash
-npm install -g vibe-validate
-```
-
-The npm package includes a postinstall hook that registers the plugin automatically.
+The npm package installs the command only, not the plugin.
 
 ---
 

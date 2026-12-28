@@ -51,13 +51,13 @@ This branch is a **Claude plugin marketplace** — a structured directory that C
 
 The marketplace is built from the [main branch](https://github.com/jdutton/vibe-validate) source using `vat build` and published with `vat claude marketplace publish`.
 
-## Also available via npm
+## The command line tool
 
 ```bash
 npm install -g vibe-validate
 ```
 
-The npm package includes a postinstall hook that automatically registers the plugin in Claude Code.
+The npm package installs the command only. The plugin comes from this marketplace.
 
 ## License
 

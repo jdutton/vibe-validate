@@ -13,16 +13,14 @@
 #   2. A per-major selector (`"picomatch@2": "2.3.2"`) pins one major without
 #      touching the others. Where a major has no fixed release, the override
 #      moves every consumer to the fixed major (glob 14, minimatch 11,
-#      basic-ftp 6, css-what 8, parse5 8). Only a consumer that cannot run on
+#      basic-ftp 6). Only a consumer that cannot run on
 #      it justifies an entry here.
 #   3. Every entry MUST have a `reason` explaining WHY it is safe to defer.
 #   4. Re-evaluate on every dependency bump; delete entries once a fix lands.
 #
 # Current state: 3 accepted advisories (4 package hits; osv-scanner counts an
 # advisory once per affected package version), below: zod, and 2 from the
-# vitest 3 toolchain that only vitest 4 fixes. Open, neither fixed nor
-# accepted, so the audit is red for them: tar 7.5.24 and domutils 3.2.2, whose
-# fixed majors break their parents ("Open advisories", after the ledger).
+# vitest 3 toolchain that only vitest 4 fixes.
 # Everything else the lockfile carried is fixed. Every entry carries
 # `ignoreUntil`, so the audit goes red again by itself and the entry has to be
 # re-justified or deleted.
@@ -30,14 +28,16 @@
 # What is enforced. The audit runs on pushes to main, on pull requests, weekly
 # (Monday 06:00 UTC) and on manual dispatch, so a newly published advisory or
 # an expired `ignoreUntil` turns it red without any push. It scans only this
-# repository's lockfile, so the adopter triggers below stay unenforced.
+# repository's lockfile, not a fresh install of the published packages.
 # `ignoreUntil` is the only re-check trigger in this file that anything
 # enforces. Every other trigger below is a note for whoever next bumps a
 # dependency (not enforced): nothing notices when a parent package catches up.
 #
 # History of real fixes:
 #   * `vibe-agent-toolkit` bumped 0.1.33 -> ^0.1.42 (removed the
-#     @xenova/transformers -> protobufjs@6 subtree, 11 advisories incl. a 9.8).
+#     @xenova/transformers -> protobufjs@6 subtree, 11 advisories incl. a 9.8),
+#     then made a build-only devDependency at 0.2.0-rc.21, which brings neither
+#     the tar 7 nor the domutils 3 that 0.1.42 brought (28 advisories).
 #   * `turbo` 2.7.3 -> ^2.10.5 and `vitest` 2.1.9/3.2.4 -> ^3.2.6 in the
 #     declared devDependencies (both had a 9.8 advisory).
 #
@@ -65,75 +65,31 @@
 # How a pin's version was chosen. This is the one statement of the rule; the
 # CHANGELOG and the PR description refer here. A pin is the oldest release that
 # fixes every advisory listed for it (checked against osv.dev and the npm
-# registry on 2026-11-13, and on 2026-12-27 for css-what, glob, hono, minimatch,
-# parse5, semver, tar and vite: every pin below is that release except the two
-# cases that follow). A newer release is pinned only where the pin matches the
-# overrides on vibe-agent-toolkit's main (glob 14.0.6 -> 14.0.9, minimatch
-# 11.0.10 -> 11.0.13), or where the entry says so (tar). A package whose parents'
+# registry on 2026-11-13, and on 2026-12-27 for glob, minimatch, semver and
+# vite: every pin below is that release except the case that follows). A
+# newer release is pinned only where the pin matches the overrides on
+# vibe-agent-toolkit's main (glob 14.0.6 -> 14.0.9, minimatch 11.0.10 ->
+# 11.0.13). A package whose parents'
 # ranges already admit the fix gets no pin, only a re-resolved lockfile entry
 # (cross-spawn 7.1.2, protobufjs 7.6.6 and semver 6.3.2 on 2026-12-27). No pin
 # is held back by a deprecated release today: the deprecation check exists so
 # that one never is. The rule
 # does not keep a pin current: a release after the pin can fix advisories
-# published later (hono, @hono/node-server and basic-ftp each had some by
-# 2026-11-13, which is why their pins sit above their first fixed release),
+# published later (basic-ftp had some by 2026-11-13, which is why its pin sits
+# above its first fixed release),
 # which the weekly audit reports and the pin then moves for. Delete a pin when
 # the lockfile re-resolved without it (`pnpm update <pkg>`) still scans clean
 # (not enforced: nothing notices when a parent catches up).
 #
 # What pins can and cannot do. Root `pnpm.overrides` are never published:
-# `npm i vibe-validate` resolves each dependency's own ranges. A fresh resolve
-# of vibe-validate 0.20.2 (npm, lockfile-only, 2026-12-27) leaves 36 advisories
-# on seven packages: all through vibe-agent-toolkit 0.1.42 except zod, which VAT
-# (^3.24.1) and five vibe-validate packages (^3.25.76) declare directly:
-#     tar 7.5.24        the 22 under "Open advisories" below (VAT cli declares
-#                       tar ^7)
-#     domutils 3.2.2    the 6 under "Open advisories" below (resources ->
-#                       markdown-link-check -> html-link-extractor -> cheerio)
-#     css-what 6.2.2    GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4,
-#                       GHSA-9j36-46c5-8qff (the same path)
-#     parse5 7.3.0      GHSA-wp8c-jm64-5g84  (resources, and the same path)
-#     glob 10.5.0       GHSA-3g3m-2fjr-6pw4  (agent-skills declares glob ^10.3.10)
-#     minimatch 9.0.9   GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249
-#                       (glob 10 declares minimatch ^9.0.4)
-#     zod 3.25.76       GHSA-mrhx-c7xc-m3w5  (see its register entry)
-# VAT 0.1.42's caret ranges already float everything else it brings (the MCP
-# sdk, hono, @hono/node-server, adm-zip, basic-ftp, undici, handlebars, ...) to
-# patched versions on a fresh install, so for adopters those pins change nothing.
-# A fresh resolve of VAT 0.2.0-rc.20 (`next`, 2026-12-27, node >=22.16) leaves
-# only the zod advisory. Re-check triggers for adopters (not enforced: nothing
-# re-resolves the published package; repeat the fresh resolve above at each VAT
-# bump):
-#   * tar, domutils, css-what, parse5, glob, minimatch: vibe-validate releases on
-#     VAT 0.2.0, or on a 0.1.x release that drops or updates them;
-#   * zod: vibe-validate releases on a VAT version on zod 4 (or a VAT 0.1.x
-#     release moves to zod 4), and vibe-validate's own packages move too.
+# `npm i vibe-validate` resolves each dependency's own ranges. The published
+# packages do not depend on vibe-agent-toolkit, so what it brings stays in this
+# repository. A fresh npm install of the CLI (2026-12-28) leaves one advisory,
+# in zod 3.25.76: GHSA-mrhx-c7xc-m3w5, see its register entry.
 #
 # BEGIN overrides ledger
-#   Via vibe-agent-toolkit 0.1.42 (a runtime dependency of the published
-#   `vibe-validate` package; its postinstall runs `vat claude plugin install`).
-#   These fix this repo's lockfile only. Re-check each at the next VAT bump:
-#     @modelcontextprotocol/sdk 1.32.0  (GHSA-22jm-h49p-29qw, -46jr-4wx8-v453,
-#                                        -6prh-2h8m-c8cw, -6qxp-vccf-f47h,
-#                                        -f897-62hf-6gxq, -rvq5-wwqv-78pq;
-#                                        via gateway-mcp)
-#     @hono/node-server 2.1.6           (GHSA-rmxm-3fg6-px4f, serveStatic
-#                                        double decode, -jpvv-r467-5p4w,
-#                                        -qv5m-9pm6-hqp3; the sdk declares
-#                                        ^1.19.9 || ^2.0.5)
-#     hono 4.13.26, body-parser 2.4.0, proxy-addr 2.0.8, qs 6.16.1
-#                                       (the sdk's HTTP server stack. hono:
-#                                        GHSA-5r4p-p66f-jhc7, -crvj-82cr-hjcx,
-#                                        -g6gw-c38x-mqfc, -gqvv-2mrq-wpjv,
-#                                        -hxh3-vqpv-xpqv, -3gg2-335m-rxc6,
-#                                        -46wx-v44x-9hh2, -4h7h-rv7c-7m2v,
-#                                        -4m76-xfj5-7975, -h7mg-cq63-vhpq,
-#                                        -fchq-xxfc-3c5m;
-#                                        body-parser:
-#                                        GHSA-27r3-jxmh-p828; proxy-addr:
-#                                        GHSA-jqcg-44mw-7w3h; qs:
-#                                        GHSA-4mjr-xmp4-gh2g, -6pq8-jhm2-2vcw,
-#                                        -x5fp-wj9c-mxmx)
+#   Via vibe-agent-toolkit 0.2.0-rc.21 (a devDependency that builds, checks and
+#   publishes the Claude plugin). Re-check each at the next VAT bump:
 #     adm-zip 0.6.1                     (GHSA-7q85-xj36-vmfc, -8238-w5pm-2374,
 #                                        -c6fg-446q-cg94, -j5f4-cc29-5x44,
 #                                        -p634-w6r4-rjp2, -rcw4-f5rp-g42v,
@@ -159,48 +115,15 @@
 #                                        naming another host is refused.)
 #     handlebars 4.7.10                 (GHSA-8r5x-fm3f-whwj, -p8wg-vrv2-v86f,
 #                                        -xw65-4hp5-5hc7; VAT utils templates)
-#     undici 7.30.1                     (GHSA-2gqq-gqf2-x968, -2jfj-6hjv-fm6j,
-#                                        -2m5v-pch6-74hx, -3wwx-pv8p-q78v,
-#                                        -3xpg-4rpp-hhhm, -4qv8-2p9j-2685,
-#                                        -4w7w-5xrc-9h26, -55wc-3pg8-jfw6,
-#                                        -8436-99hf-9mmv, -9fm3-97px-rjf6,
-#                                        -f72v-6w45-q472, -pmjh-fq2x-6v4x,
-#                                        -qrxm-fqhp-jwvm, -r53p-7pc4-xj5r,
-#                                        -rfgv-xxqx-mfg5, -rx4f-c7p8-82vq,
-#                                        -w293-vg96-wgc3, -xjj6-f33q-929c;
-#                                        markdown-link-check, cheerio)
 #     ip-address 10.7.4                 (GHSA-2vr4-cq9g-pvrc, -h3mg-xc3c-68pw,
 #                                        -j6r3-76f7-8jcv, -rpw4-54j3-4h4q,
-#                                        -rxp7-6hxx-x8q5; the proxy-agent path
-#                                        and the sdk's express-rate-limit)
-#     tar 7.5.24                        (GHSA-w8wr-v893-vjvp, -8x88-c5mf-7j5w,
-#                                        -23hp-3jrh-7fpw, -r292-9mhp-454m,
-#                                        -ph3c-p786-j4rp (7.5.24); VAT cli. The
-#                                        last tar 7 release. It does not clear
-#                                        the advisories fixed only in tar 8:
-#                                        see "Open advisories")
-#     css-what 8.1.0                    (GHSA-2xp8-p559-r942, -4x64-245j-54h4,
-#                                        -9j36-46c5-8qff; cheerio-select and
-#                                        css-select 5, which declare ^6.1.0. No
-#                                        6.x or 7.x fix. 8 is ESM-only
-#                                        and drops no export; both parents are
-#                                        CommonJS and load it through
-#                                        require(esm), Node 20.19+ or 22.12+)
-#     parse5 8.1.1                      (GHSA-wp8c-jm64-5g84; VAT resources,
-#                                        cheerio, parse5-parser-stream and
-#                                        parse5-htmlparser2-tree-adapter, which
-#                                        declare 7.x. No 7.x fix. 8 is ESM-only
-#                                        and drops no export; cheerio's CommonJS
-#                                        build loads it as above. With css-what 8
-#                                        and parse5 8, VAT's parseHtml, cheerio
-#                                        selection, manipulation, serialization
-#                                        and streaming, and markdown-link-check
-#                                        return the same results as before)
+#                                        -rxp7-6hxx-x8q5; the proxy-agent
+#                                        path, through socks)
 #     picomatch@2 2.3.2, picomatch@4 4.0.4
 #                                       (GHSA-3v7f-55p6-f55p, -c2c7-rcm5-vvqj;
 #                                        VAT packages, micromatch, fdir)
-#     ajv@6 6.14.0, ajv@8 8.18.0        (GHSA-2g4f-4pwh-qvx6; ESLint, the MCP
-#                                        sdk, secretlint, VAT resources,
+#     ajv@6 6.14.0, ajv@8 8.18.0        (GHSA-2g4f-4pwh-qvx6; ESLint,
+#                                        secretlint, VAT resources,
 #                                        packages/extractors)
 #     fast-uri 3.1.9                    (GHSA-333x-w4r6-6crp, -5jgf-p345-68v8,
 #                                        -f65p-4m7j-42xc, -fph4-wmhf-6fwf,
@@ -305,26 +228,6 @@
 #   adopters see the triggers above.
 # END overrides ledger
 #
-# Open advisories: in the lockfile, not fixed and not accepted. Both come
-# through VAT 0.1.42, and both fixed majors break the parent when forced:
-#   * tar 7.5.24, 22 advisories fixed only in tar 8 (8.0.2 clears them all):
-#     GHSA-25mm-r35j-6hgm, -343g-5v7x-x325, -3wwj-8j6r-q339, -4pf9-5fpx-xmr6,
-#     -5qxq-cgm8-6j7r, -6wwr-g865-f46r, -72fp-85cc-g945, -7c32-79xj-j3jp,
-#     -9239-v992-p74f, -98v3-7xjr-fg83, -9hmx-4f52-v64x, -ffhw-4r4q-5cwv,
-#     -gvrf-jx37-rjv5, -hqgx-p3r3-2cfg, -jmj2-9c5q-vw73, -mhqm-9wj8-w7r4,
-#     -mpg7-vg3p-wc3m, -p96f-8xj2-g85p, -qv2w-fc3h-pm27, -rgjp-p5j7-w36x,
-#     -wpwg-r92p-fjjh, -xm6h-2993-3ch9. tar 8 removed the `sync` option. VAT's
-#     downloadNpmPackage calls tar.extract with `sync: true` and reads the
-#     result at once, so `vat claude plugin install npm:<package>` fails with
-#     "npm tarball extracted but package/ directory not found".
-#   * domutils 3.2.2, 6 advisories fixed only in 4.1.0: GHSA-42h4-gpjh-8xhf,
-#     -5pwf-qwq7-cwxj, -67qx-9g9r-35qr, -f3vc-4w2g-4762, -pvqx-4ghw-x6gp,
-#     -qx47-vpjg-465w. domutils 4 removed the deprecated isTag export, which
-#     cheerio-select 2.1.0 (the latest) and css-select 5 call, so every cheerio
-#     selector throws "adapter.isTag is not a function".
-# Both clear when vibe-validate moves to a VAT release without these ranges
-# (0.2.0-rc.20 is one).
-#
 # Keep it empty if you can. An entry here is a debt, not a resolution.
 # ---------------------------------------------------------------------------
 
@@ -335,7 +238,7 @@
 [[IgnoredVulns]]
 id = "GHSA-mrhx-c7xc-m3w5"
 ignoreUntil = 2027-01-31T00:00:00Z
-reason = """zod 3.25.76: validating an oversized constrained collection can exhaust memory. Fixed only in zod 4.6.6, with no 3.x backport. zod is a runtime dependency (declared ^3.25.76) of config, core, cli, extractors and history, and of vibe-agent-toolkit 0.1.42, whose packages declare zod ^3.24.1, so migrating vibe-validate alone would not remove it from the tree; forcing zod 4 into VAT with an override risks breaking VAT's runtime. Published consumers get zod 3.25.76 either way. Reachability: vibe-validate's zod schemas validate the project's own config file and validation results stored in git notes. Notes are local by default, but `vv history` documents fetching refs/notes/vibe-validate/validate from a shared remote, and reader.ts validates every fetched run with safeValidateResult, so anyone who can push to that notes ref supplies input. The impact stays a local memory denial of service in the process that reads the notes. Re-check trigger: a VAT release on zod 4 that vibe-validate can release on (or a VAT 0.1.x release on zod 4); then migrate vibe-validate to zod 4 (its JSON-schema exports move off zod-to-json-schema) and delete this entry."""
+reason = """zod 3.25.76: validating an oversized constrained collection can exhaust memory. Fixed only in zod 4.6.6, with no 3.x backport. zod is a runtime dependency (declared ^3.25.76) of config, core, cli, extractors and history; vibe-agent-toolkit 0.2.0-rc.21, a build-only devDependency, is on zod 3 too. Published consumers get zod 3.25.76. Reachability: vibe-validate's zod schemas validate the project's own config file, extractor results, and validation results in refs/vibe-validate/ledger, a git ref that git push, fetch and clone do not transfer by default. The impact is a local memory denial of service in the process that reads them. Re-check trigger: migrate vibe-validate to zod 4 (its JSON-schema exports move off zod-to-json-schema), move to a vibe-agent-toolkit release on zod 4, and delete this entry."""
 
 # The vitest 3 toolchain. Both fixes are only in vitest 4 (4.1.11 and 4.1.12),
 # with no 3.x backport, and an override cannot move vitest and its mocker to

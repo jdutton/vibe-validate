@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Locks and saved command output are in a private folder per user.** On a machine with several users the old folders in the shared temp folder could be read, or prepared, by somebody else. The new one is readable only by you, and links planted in its place are not followed.
 
+- **Installing `vibe-validate` no longer installs vibe-agent-toolkit.** It brought hundreds of packages, and all known advisories except one in `zod`, for an install hook that did not work (see Fixed). Only the packages of vibe-validate and their own dependencies are installed now.
+
 - **Found secrets are no longer printed.** The commit hook runs gitleaks with `--redact` and secretlint with `--maskSecrets`, so terminals, CI logs and assistants see the file and the line only. A `scanCommand` of your own runs as you wrote it.
 
 ### Added
@@ -98,6 +100,8 @@ False passes:
 - **Secret scanning missed staged files**: those above a configuration in a subfolder, those not on disk (sparse checkout), and types such as svg. A commit is refused when no scanner can read a staged file.
 
 Other fixes:
+
+- **`npm install -g vibe-validate` no longer adds a plugin of another project to Claude Code.** It added the one of vibe-agent-toolkit and not the one of vibe-validate, although the README said so. The [README](https://github.com/jdutton/vibe-validate#claude-code-plugin) shows how to install the plugin.
 
 - **Breaking: `failFast: false`, `continueOnError` and `timeout` (in milliseconds) take effect.** They were accepted and ignored.
 

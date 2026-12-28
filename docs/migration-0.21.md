@@ -213,6 +213,11 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 - Locks and saved output moved to a folder of your own, `vibe-validate-<user id>` in the system's temp folder, which other users cannot read. You can delete the old folders `vibe-validate` and `.vibe-validate` there. See [output files](vv-temp-dir-env-var.md).
 - Results are stored in the git ref `refs/vibe-validate/ledger`, in your clone only. The refs of older versions are deleted automatically once nothing has written to them for 14 days. See [where results are stored](git-validation-tracking.md).
 
+### Installing
+
+- The npm package has no install hook any more and no longer brings vibe-agent-toolkit. In 0.20.2 the hook did not install the plugin of vibe-validate. A global install with npm added the plugin `vibe-agent-toolkit@vat-skills` to Claude Code instead. Remove that one with `claude plugin uninstall vibe-agent-toolkit@vat-skills` if you do not use it. The plugin of vibe-validate comes from [its marketplace](../README.md#claude-code-plugin).
+- If your project runs `vat` and has it only through vibe-validate, add `vibe-agent-toolkit` to its own dependencies.
+
 ### Commands
 
 - `vibe-validate run` caches a pass only when the command left the working tree unchanged, and never caches a command that itself starts vibe-validate.

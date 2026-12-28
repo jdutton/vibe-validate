@@ -1,5 +1,3 @@
-version: 1
-
 skills:
   include:
     - "docs/skills/*/SKILL.md"

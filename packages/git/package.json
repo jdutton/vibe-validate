@@ -43,8 +43,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@vibe-validate/utils": "workspace:*",
-    "yaml": "^2.8.3"
+    "@vibe-validate/utils": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.19.2",

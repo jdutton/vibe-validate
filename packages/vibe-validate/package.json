@@ -62,18 +62,17 @@
   },
   "dependencies": {
     "@vibe-validate/cli": "workspace:*",
-    "@vibe-validate/utils": "workspace:*",
-    "vibe-agent-toolkit": "^0.1.42"
+    "@vibe-validate/utils": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^20.19.26",
     "typescript": "^5.9.3",
+    "vibe-agent-toolkit": "0.2.0-rc.21",
     "vitest": "^3.2.6"
   },
   "scripts": {
     "test": "vitest run",
     "lint": "echo 'No linting needed for delegation wrappers'",
-    "prepare": "cd ../.. && vat build",
-    "postinstall": "vat claude plugin install --npm-postinstall || exit 0"
+    "prepare": "cd ../.. && vat build"
   }
 }
