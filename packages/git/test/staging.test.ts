@@ -23,9 +23,10 @@ const UNKNOWN = { ...THE_SAME, isWhatWasChecked: undefined };
 
 let repos: HookRepos;
 
+// The first one builds the repositories with many git processes: on Windows that needs as long as a test may take
 beforeEach(() => {
   repos = createHookRepos();
-});
+}, 60_000);
 
 afterEach(() => {
   repos.cleanup();
