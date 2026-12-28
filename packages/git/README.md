@@ -1,12 +1,12 @@
 # @vibe-validate/git
 
-Git utilities for vibe-validate - deterministic tree hash calculation, branch synchronization, and post-merge cleanup.
+Git utilities for vibe-validate - deterministic tree hash calculation, branch synchronization, and branch cleanup.
 
 ## Features
 
 - **Deterministic Git Tree Hash with Automatic Work Protection**: Content-based hashing using `git write-tree` (no timestamps) - automatically creates recoverable snapshots of all files
 - **Branch Sync Checking**: Safe branch synchronization verification without auto-merging
-- **Post-Merge Cleanup**: Automated cleanup of merged branches after PR completion
+- **Branch Cleanup**: Deletes merged local branches, and lists those that need a decision
 
 ## Installation
 
@@ -44,17 +44,18 @@ if (!result.isUpToDate) {
 }
 ```
 
-### Post-Merge Cleanup
+### Branch Cleanup
 
-Clean up local branches after PR merge:
+Delete the merged local branches. It asks nothing, so preview first:
 
 ```typescript
-import { PostPRMergeCleanup } from '@vibe-validate/git';
+import { cleanupBranches } from '@vibe-validate/git';
 
-const cleanup = new PostPRMergeCleanup();
-const result = await cleanup.runCleanup();
+const preview = await cleanupBranches({ dryRun: true });
+console.log(preview.wouldDelete, preview.needsReview);
 
-console.log(`Deleted ${result.branchesDeleted.length} merged branches`);
+const result = await cleanupBranches();
+console.log(`Deleted ${result.autoDeleted.length} merged branches`);
 ```
 
 ## API Reference
@@ -111,16 +112,25 @@ Class for checking branch synchronization status.
 - `printStatus(result)`: Display formatted status information
 - `getExitCode(result)`: Get appropriate exit code (0=ok, 1=needs merge, 2=error)
 
-### `PostPRMergeCleanup`
+### `cleanupBranches({ dryRun })`
 
-Class for post-merge cleanup operations.
+Cleans up the local branches of the repository in the current directory, as
+`vv cleanup` does:
 
-**Methods:**
-- `runCleanup()`: Execute complete cleanup workflow
-  1. Switch to main branch
-  2. Sync main with origin/main
-  3. Delete merged branches
-  4. Prune remote references
+1. Finds the default branch, from `origin/HEAD` when it is set
+2. Switches to it if the current branch is merged or needs review
+3. Deletes every branch git lists as merged into it, unless the branch has
+   commits its upstream lacks
+4. Lists under `needsReview` the old unmerged branches whose remote branch is
+   gone or never existed, and merged ones it failed to delete, each with an
+   assessment and a `deleteCommand`
+
+With `dryRun: true` it switches and deletes nothing, and lists under
+`wouldDelete` what it would delete. It does not fetch, pull or prune, and never
+touches the remote.
+
+**Returns:** `Promise<BranchCleanupResult>`. Throws without the GitHub CLI
+(`gh`), which it uses to look up merged pull requests.
 
 ## Design Decisions
 
@@ -170,12 +180,14 @@ collapsed entry is not read, and keeps the ID the index records.
 - Prevents accidental code overwrites
 - Explicit developer control over merges
 
-### Post-Merge Cleanup
+### Branch Cleanup
 
 **Safety Features:**
-- Only deletes branches confirmed merged into main
-- Never deletes main branch
-- Provides clear feedback on all operations
+- Deletes only branches git lists as merged into the default branch. A squash-
+  or rebase-merged branch is not, so it is listed for review instead
+- Never deletes `main`, `master`, `develop` or the default branch
+- Returns a `recoveryCommand` with each branch. The reflog can restore a branch
+  only if it was once checked out in this clone
 
 ## Automatic Work Protection
 

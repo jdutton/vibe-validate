@@ -542,8 +542,8 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     it('spec: vv state prints one coverage line per declared suite, inside its one YAML document', () => {
       expect(state.exitCode).toBe(0);
       expect(state.stdout).toContain('commit: covered (run ');
-      expect(state.stdout).toContain('default: uncovered, 1 step never ran\n');
-      expect(yaml.parse(state.stdout)).toMatchObject({ suite: 'default', suites: { default: 'uncovered, 1 step never ran' } });
+      expect(state.stdout).toContain('default: "uncovered, 1 step: never ran"\n');
+      expect(yaml.parse(state.stdout)).toMatchObject({ suite: 'default', suites: { default: 'uncovered, 1 step: never ran' } });
     });
   });
 

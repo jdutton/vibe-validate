@@ -4,15 +4,11 @@
  * message tells the user to run a suite.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { DEFAULT_SUITE, resolveSuite, UnknownSuiteError, type SuiteCommand, type VibeValidateConfig } from '@vibe-validate/config';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
 import { getCommandName } from './command-name.js';
-import { detectPackageManager, getValidateCommand } from './package-manager-commands.js';
 
 /** Add `--suite <name>` to a command. */
 export function addSuiteOption(cmd: Command): Command {
@@ -70,18 +66,6 @@ export function resolveSuiteOrExit(config: VibeValidateConfig | null, requested:
   }
 }
 
-/** Whether package.json defines a `validate` script for a package manager to run. */
-function hasValidateScript(projectDir: string): boolean {
-  const packageJsonPath = join(projectDir, 'package.json');
-  if (!existsSync(packageJsonPath)) return false;
-  try {
-    const { scripts } = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { scripts?: { validate?: unknown } };
-    return typeof scripts?.validate === 'string';
-  } catch {
-    return false;
-  }
-}
-
 function withSuite(command: string, suite: string): string {
   return suite === DEFAULT_SUITE ? command : `${command} --suite ${suite}`;
 }
@@ -92,16 +76,9 @@ export function stateCommandFor(suite: string): string {
 }
 
 /**
- * The command that validates `suite` in this project: its package manager's
- * form when there is a `validate` script to run, else vv itself (vv also runs
- * in projects with no package.json).
+ * The command that validates `suite`, or with `force` runs every step of it again. vv itself, which finds
+ * the project from any folder below it; the project's own `validate` script may be something else.
  */
-export function validateCommandFor(suite: string, projectDir: string = process.cwd()): string {
-  if (hasValidateScript(projectDir)) return getValidateCommand(detectPackageManager(projectDir), suite);
-  return withSuite(`${getCommandName()} validate`, suite);
-}
-
-/** The command that runs every step of `suite` again. vv itself: npm would keep a `--force` meant for the script. */
-export function forceCommandFor(suite: string): string {
-  return withSuite(`${getCommandName()} validate --force`, suite);
+export function validateCommandFor(suite: string, { force = false }: { force?: boolean } = {}): string {
+  return withSuite(`${getCommandName()} validate${force ? ' --force' : ''}`, suite);
 }

@@ -42,6 +42,7 @@ function scanWith(mode: string): (cmd: Parameters<ConfigBuilder>[0]) => Record<s
   return (cmd) => ({ secretScanning: { enabled: true, scanCommand: cmd('scan', mode).replaceAll('"', '') } });
 }
 
+const SAFE = 'Safe to commit.';
 const OUTSIDE = '1 step outside suite commit was not part of this check';
 
 afterAll(removeFixtures);
@@ -55,6 +56,7 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     expect(configured).toMatchObject({ steps: ['c'], deps: true });
     expectVerdict(configured, 'PASSED', 'commit', { executed: 1, cached: 0 });
     expect(configured.stdout).toContain(OUTSIDE);
+    expect(configured.stdout).toContain(SAFE);
 
     const covered = await fx.vv(['pre-commit']);
     expect(covered.exitCode, covered.output).toBe(0);
@@ -67,6 +69,30 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     expect(everything.steps).toEqual(['d']);
     expectVerdict(everything, 'PASSED', 'default', { executed: 1, cached: 1 });
     expect(everything.output).not.toContain('not part of this check');
+    expect(everything.stdout).toContain(SAFE);
+  });
+
+  it('does not call a commit safe that another suite, or files the commit leaves out, passed for', async () => {
+    const fx = createPreCommitFixture((cmd) => ({
+      ...tiers()(cmd),
+      validation: {
+        suites: { ...TWO_TIER_SUITES, docs: { optIn: true } },
+        phases: [phase('Checks', [step('c', cmd('c'), { suites: ['commit'] }), step('links', cmd('links'), { suites: ['docs'] }), step('d', cmd('d'))])],
+      },
+    }), { 'a.txt': 'a\n', 'b.txt': 'b\n' });
+
+    const docs = await fx.vv(['pre-commit', '--suite', 'docs']);
+    expect(docs, docs.output).toMatchObject({ exitCode: 0, steps: ['links'] });
+    expect(docs.stdout).toMatch(/A commit also needs suite commit: \S+ validate --suite commit$/m);
+    expect(docs.stdout).not.toContain(SAFE);
+
+    writeFiles(fx.dir, { 'a.txt': 'changed\n', 'b.txt': 'changed\n', 'new.txt': 'new\n' });
+    fx.git('add', 'b.txt');
+    const unstaged = await fx.vv(['pre-commit']);
+    expect(unstaged, unstaged.output).toMatchObject({ exitCode: 0, steps: ['c'] });
+    expect(unstaged.stdout).toMatch(/The checks tested changes that are not staged, so the commit will not contain them: a\.txt$/m);
+    expect(unstaged.stdout).toMatch(/could see untracked files, but the commit will not contain them\. Add them if it needs them: new\.txt$/m);
+    expect(unstaged.stdout).not.toContain(SAFE);
   });
 
   it('runs a failed commit step again every time, and advises commands for the commit suite', async () => {
@@ -137,6 +163,8 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     const run = await fx.vv(['pre-commit']);
     expect(run.exitCode, run.output).toBe(0);
     expect(run.steps).toEqual(['scan', 'c']);
+    expect(run.stdout).toContain('Files changed during the run');
+    expect(run.stdout).not.toContain(SAFE);
     expect(new Set(readLedgerRecords(fx.dir).map(({ tree }) => tree as string)).size).toBe(2);
   });
 
@@ -146,6 +174,8 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     expect(run.exitCode, run.output).toBe(0);
     expectVerdict(run, 'PASSED', 'commit', { executed: 1, cached: 0 });
     expect(run.output).toContain('(not recorded: the tree changed during the run: README.md)');
+    expect(run.stdout).toContain('Files changed during the run, so what is staged is not what passed. Stage them and run again: README.md');
+    expect(run.stdout).not.toContain(SAFE);
     expect(readLedgerRecords(fx.dir)).toEqual([]);
   });
 });

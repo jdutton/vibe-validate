@@ -2,7 +2,7 @@
  * @vibe-validate/git
  *
  * Git utilities for vibe-validate - deterministic tree hash calculation,
- * branch synchronization, and post-merge cleanup.
+ * branch synchronization, and branch cleanup.
  *
  * @packageDocumentation
  */
@@ -42,14 +42,6 @@ export {
   type SyncCheckResult,
   type SyncCheckOptions
 } from './branch-sync.js';
-
-// Post-merge cleanup (delete merged branches)
-export {
-  PostPRMergeCleanup,
-  cleanupMergedBranches,
-  type CleanupResult,
-  type CleanupOptions
-} from './post-merge-cleanup.js';
 
 // Cache key encoding for run command
 export {
@@ -198,7 +190,6 @@ export {
   type CleanupContext
 } from './branch-cleanup.js';
 
-// Re-export CleanupResult from new branch-cleanup as BranchCleanupResult to avoid conflict
 export type { CleanupResult as BranchCleanupResult } from './branch-cleanup.js';
 
 // Test helpers (centralized git operations for test setup and verification)

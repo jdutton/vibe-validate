@@ -35,6 +35,7 @@ export interface Coverage {
 /** Why a fingerprint is not covered. */
 export type UncoveredReason =
   | { code: 'unreadable-note'; hint: string }
+  | { code: 'ledger-not-read' }
   | { code: 'blocked-by-line'; line: number }
   | {
       code: 'failed';
@@ -69,10 +70,10 @@ const COVERING: ReadonlySet<string> = new Set(COVERING_OUTCOMES);
  * that bears on it decides (the 2.4 table, row by row).
  *
  * @param request - The tree, submodule map, runtime and required fingerprints
- * @param note - The note read for `request.tree`
+ * @param note - The note read for `request.tree`; `not-read` when git could not read it
  * @param maxNoteBytes - Size cap for the note; defaults to {@link MAX_NOTE_BYTES} (tests lower it)
  */
-export function decide(request: DecisionRequest, note: NoteRead, maxNoteBytes: number = MAX_NOTE_BYTES): Decision {
+export function decide(request: DecisionRequest, note: NoteRead | { kind: 'not-read' }, maxNoteBytes: number = MAX_NOTE_BYTES): Decision {
   const fingerprints = [...new Set(request.required.map((step) => step.fingerprint))];
 
   if (request.submodules === 'unknown') {
@@ -80,6 +81,9 @@ export function decide(request: DecisionRequest, note: NoteRead, maxNoteBytes: n
   }
   if (note.kind === 'missing') {
     return uncoverAll(fingerprints, { code: 'never-ran' });
+  }
+  if (note.kind === 'not-read') {
+    return uncoverAll(fingerprints, { code: 'ledger-not-read' });
   }
   const unreadable: UncoveredReason = { code: 'unreadable-note', hint: `vv history prune --tree ${request.tree}` };
   if (note.kind === 'oversize') {

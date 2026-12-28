@@ -88,7 +88,7 @@ const { mockConfig } = setupTestEnvironment({ phases: [] });
 
 **Real examples from codebase:**
 - `setupSuccessfulPreCommit()` - [`packages/cli/test/commands/pre-commit.test.ts`](../../packages/cli/test/commands/pre-commit.test.ts)
-- `setupPostMergeTest()` - [`packages/git/test/post-merge-cleanup.test.ts`](../../packages/git/test/post-merge-cleanup.test.ts)
+- `setupLedgerRepo()` - [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts)
 - `setupRunnerTest()` - [`packages/cli/test/runner-adapter.test.ts`](../../packages/cli/test/runner-adapter.test.ts)
 
 ### 3. Assertion Helpers - `expect*()`
@@ -119,7 +119,7 @@ expectValidationResult(result, { passed: false, errorCount: 2 });
 ```
 
 **Real examples from codebase:**
-- `expectCleanupBehavior()` - [`packages/git/test/post-merge-cleanup.test.ts`](../../packages/git/test/post-merge-cleanup.test.ts)
+- `expectUncovered()` - [`packages/history/test/decide.test.ts`](../../packages/history/test/decide.test.ts)
 - `expectYamlOutput()` - [`packages/cli/test/commands/validate-test-helpers.ts`](../../packages/cli/test/commands/validate-test-helpers.ts)
 - `expectSingleError()` - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts)
 

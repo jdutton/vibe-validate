@@ -3,11 +3,7 @@
  * and what the user is told when it does not.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import type { VibeValidateConfig } from '@vibe-validate/config';
-import { normalizedTmpdir } from '@vibe-validate/utils';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -105,26 +101,11 @@ describe('resolveSuiteOrExit', () => {
 });
 
 describe('validateCommandFor', () => {
-  let projectDir: string;
-
-  beforeEach(() => {
-    projectDir = mkdtempSync(join(normalizedTmpdir(), 'vv-suite-option-'));
-  });
-
-  afterEach(() => {
-    rmSync(projectDir, { recursive: true, force: true });
-  });
-
   it.each([
-    ['pnpm@9.15.0', 'pnpm validate --suite ci'],
-    ['npm@10.0.0', 'npm run validate -- --suite ci'],
-  ])('uses the %s form when the project has a validate script', (packageManager, expected) => {
-    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({ packageManager, scripts: { validate: 'vv validate' } }));
-    expect(validateCommandFor('ci', projectDir)).toBe(expected);
-  });
-
-  it('names vv itself when the project has no validate script to run', () => {
-    expect(validateCommandFor('ci', projectDir)).toBe('vibe-validate validate --suite ci');
-    expect(validateCommandFor('default', projectDir)).toBe('vibe-validate validate');
+    ['default', undefined, 'vibe-validate validate'],
+    ['ci', undefined, 'vibe-validate validate --suite ci'],
+    ['ci', { force: true }, 'vibe-validate validate --force --suite ci'],
+  ])('suite %s with %j', (suite, options, expected) => {
+    expect(validateCommandFor(suite, options)).toBe(expected);
   });
 });

@@ -130,11 +130,17 @@ What it does:
 
 - **Deletes every local branch that git lists as merged** (`git branch --merged <default branch>`), unless the branch has commits its upstream lacks. PR state does not matter: a merged branch goes even if its PR is open, and so does a new branch without commits of its own.
 - **Can delete the branch you are on.** If that branch is merged, or needs review, `vv cleanup` first switches to the default branch, and stays there.
-- **Never deletes `main`, `master`, `develop` or the default branch**, which it reads from `origin/HEAD`. If `origin/HEAD` names a branch the remote no longer has, it stops: run `git remote set-head origin --auto`, then try again.
-- **Lists squash- and rebase-merged branches under `needsReview`, and does not delete them.** Git does not count those as merged. Only branches without a commit for 30 days are listed. The PR data from `gh` is there to help you decide; each entry has its `deleteCommand`.
+- **Never deletes `main`, `master`, `develop` or the default branch**, which it reads from `origin/HEAD`. Without `origin/HEAD` it guesses the default branch: check `defaultBranch` in the preview. If `origin/HEAD` names a branch the remote no longer has, it stops: run `git remote set-head origin --auto`, then try again.
+- **Skips a merged branch that another worktree has checked out.**
+- **Lists under `needsReview` what it cannot judge, and does not delete it:**
+  - Unmerged branches whose remote branch is gone, without a commit for 30 days. Many were squash- or rebase-merged, which git does not count as merged; the PR data from `gh` helps you decide.
+  - Unmerged branches that were never pushed, without a commit for 90 days. This clone may hold the only copy.
+  - Merged branches that it failed to delete, with the reason.
 - **Works from what this clone knows.** It does not fetch, pull or prune, and never touches the remote. Update the default branch and run `git fetch --prune` first, or branches merged since are missed.
 
-It needs the `gh` CLI. A deleted branch can be restored from `git reflog`.
+**Before you run any `deleteCommand`:** it is `git branch -D`, which deletes unmerged work without asking. Run `git log <default>..<branch>` to see the commits the default branch lacks, show them to the user, and ask.
+
+It needs the `gh` CLI. The reflog can restore a deleted branch only if it was once checked out in this clone.
 
 ### When `vv cleanup` is the wrong tool
 

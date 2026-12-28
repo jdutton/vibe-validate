@@ -164,7 +164,8 @@ export async function stopProcessGroup(
 }
 
 /**
- * Wait for every stop under way, so that the lock is not freed, and nothing more is started, beside a step being stopped
+ * Wait for every stop under way: called at the end of a phase, so that neither the next phase nor the release of
+ * the lock comes beside a step being stopped. Within a phase, other steps can still start beside one.
  *
  * Once vv is being ended this waits for ever: nothing more is started or recorded.
  */
@@ -176,7 +177,7 @@ export async function stopsFinished(): Promise<void> {
 /**
  * Do something that runs commands, so that vv stops them before it ends early
  *
- * On SIGINT, SIGTERM or SIGHUP every running command is stopped with its
+ * On SIGINT, SIGQUIT, SIGTERM or SIGHUP every running command is stopped with its
  * children, then the process exits with 128 + the signal's number. The same
  * happens, with exit code 1, when stdout or stderr cannot be written, as after
  * `| head`. What was going on does not continue, so nothing is reported or
@@ -201,7 +202,7 @@ export async function stoppingOnSignals<T>(work: () => Promise<T>): Promise<T> {
     if (interruptedAt === undefined) stopAndExit(`Cannot write the output (${message})`, 1);
   };
 
-  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  const signals = ['SIGINT', 'SIGQUIT', 'SIGTERM', 'SIGHUP'] as const;
   const outputs = [process.stdout, process.stderr];
   for (const signal of signals) process.on(signal, onSignal);
   for (const output of outputs) output.on('error', onOutputError);

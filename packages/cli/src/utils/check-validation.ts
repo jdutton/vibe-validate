@@ -45,7 +45,7 @@ export async function checkValidationStatus(
       console.log(chalk.blue('📋 View error details:'), chalk.white(stateCommandFor(suite)));
     }
     if (!document.passed) {
-      console.log(chalk.blue('\n💡 Run validation:'), chalk.white(validateCommandFor(suite, configDir)));
+      console.log(chalk.blue('\n💡 Run validation:'), chalk.white(validateCommandFor(suite)));
     }
   }
   return checkExitCodeFor(outcome);

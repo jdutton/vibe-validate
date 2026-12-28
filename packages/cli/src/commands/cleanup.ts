@@ -193,7 +193,7 @@ The \`cleanup\` command provides LLM-optimized branch cleanup with comprehensive
    - Merged by whom and when
 5. Categorizes branches:
    - **autoDeleted**: Merged + no unpushed work
-   - **needsReview**: Squash merged, old abandoned, etc. (no commit for 30 days)
+   - **needsReview**: Not merged as far as git can tell, and the remote branch is gone (no commit for 30 days) or never existed (90 days), or a deletion that failed
 6. Deletes the merged ones, without asking (not with \`--dry-run\`)
 7. Returns structured YAML with complete verification context
 
@@ -225,14 +225,15 @@ needsReview:
       mergedToMain: false
       remoteStatus: deleted
       unpushedCommitCount: 0
+      commitsNotInDefault: 3
       prNumber: 92
       prState: merged
       mergeMethod: squash
     assessment: |
-      Remote deleted by GitHub
-      PR #92 merged 2 days ago by jdutton
-      squash merge explains why git branch --merged returned false
-      No unpushed commits (safe to delete)
+      The remote branch is gone, so git cannot tell which commits were never pushed
+      PR #92 merged on 2026-11-13 by jdutton
+      A squash or rebase merge would explain why git does not count the branch as merged
+      The default branch lacks 3 commits of it: check that they were merged before you delete it
     deleteCommand: "git branch -D feature/squash-merged"
     recoveryCommand: "git reflog | grep 'feature/squash-merged'"
 
@@ -242,7 +243,7 @@ summary:
   totalBranchesAnalyzed: 15
 
 recoveryInfo: |
-  Deleted branches are recoverable for 30 days via git reflog:
+  A deleted branch that was once checked out in this clone can be restored for 30 days via git reflog:
     git reflog
     git checkout -b <branch-name> <SHA>
 \`\`\`
@@ -283,7 +284,8 @@ vibe-validate cleanup
 #     prState: merged
 #     mergeMethod: squash
 
-# Verify and delete
+# Check that the PR contains these commits, then delete
+git log main..feature/my-pr
 git branch -D feature/my-pr
 \`\`\`
 
@@ -293,7 +295,8 @@ git branch -D feature/my-pr
 # See all branches flagged for review
 vibe-validate cleanup | yq '.needsReview'
 
-# Delete specific branch
+# It may be the only copy: look at what the default branch lacks, then delete
+git log main..feature/old-branch
 git branch -D feature/old-branch
 
 # Recover if needed (within 30 days)
@@ -305,7 +308,7 @@ git checkout -b feature/old-branch <SHA>
 
 1. **NEVER deletes branches with unpushed work** (non-negotiable)
 2. **Deletes only merged branches** (merged + no unpushed commits)
-3. **All deletions recoverable** via git reflog for 30 days
+3. **Recoverable** via git reflog for 30 days, if the branch was once checked out in this clone
 4. **Complete context upfront** (no follow-up questions needed)
 5. **Never deletes** main, master, develop or the default branch
 

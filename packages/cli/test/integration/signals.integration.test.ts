@@ -110,7 +110,7 @@ afterEach(() => {
 
 // Windows has no SIGTERM, and a test cannot press Ctrl-C there: kill() ends vv without telling it
 describe.skipIf(process.platform === 'win32')('a signal while steps run', { timeout: SCENARIO_TIMEOUT_MS }, () => {
-  it.each([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const)('validate --yaml stops on %s, prints no document and exits %i', async (signal, exitCode) => {
+  it.each([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGQUIT', 131]] as const)('validate --yaml stops on %s, prints no document and exits %i', async (signal, exitCode) => {
     const run = await interrupt(createStubborn(oneStep), ['validate', '--yaml'], signal);
     expect(run.exitCode).toBe(exitCode);
     expect(run.stdout).toBe('');

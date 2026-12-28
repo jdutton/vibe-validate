@@ -34,11 +34,12 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 **Exit codes:**
 
 - `0` - Validation passed (or cached pass)
-- `1` - Validation failed, or a configuration or usage error
+- `1` - Validation failed, a configuration or usage error, or nobody reads the output any more: then the running steps were stopped, and nothing was recorded
 - `2` - With --check only: no recorded result for this tree
 - `3` - With --no-wait only: nothing ran, because another run holds the lock and this tree is not covered
 - `129` - Terminal closed: the running steps were stopped, and nothing was recorded
 - `130` - Ctrl-C: the same
+- `131` - Ctrl-\: the same
 - `143` - SIGTERM: the same
 
 **Creates/modifies:**
@@ -126,8 +127,12 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 
 **Exit codes:**
 
-- `0` - The commit suite passed (and no sync guard set to `block` was violated)
-- `1` - The commit suite failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, or `--suite` was given after `--`
+- `0` - The suite passed (and no sync guard set to `block` was violated). The last lines say whether the commit is safe
+- `1` - The suite failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, `--suite` was given after `--`, or nobody reads the output any more while steps run: then they were stopped, and nothing was recorded
+- `129` - Terminal closed: the running steps were stopped, and nothing was recorded
+- `130` - Ctrl-C: the same
+- `131` - Ctrl-\: the same
+- `143` - SIGTERM: the same
 
 **When to use:** Run before every commit to ensure code is validated and in sync
 
@@ -182,8 +187,8 @@ Shows for every declared suite whether it is covered
 
 **Exit codes:**
 
-- `0` - It reported, whatever the verdict, also when nothing is recorded
-- `1` - It could not report: a configuration, usage or git error
+- `0` - It reported, whatever the verdict, also when nothing is recorded. When the config or the ledger could not be used, `error` in the document says so
+- `1` - It could not report: a usage or git error, or --suite with a config that cannot be used
 
 **When to use:** Debug why validation is cached/not cached, or see errors without re-running
 
@@ -264,7 +269,7 @@ Comprehensive branch cleanup with GitHub integration
 1. Finds the default branch (from origin/HEAD)
 2. Switches to it if the current branch is merged or needs review
 3. Deletes, without asking, every local branch merged into it that has no unpushed commits
-4. Lists old branches that may be squash-merged for review; it does not delete those
+4. Lists old unmerged branches whose remote branch is gone or never existed, for review; it does not delete those
 5. Reports what it did. With --dry-run it only reports: it switches and deletes nothing
 
 **Exit codes:**
@@ -489,6 +494,10 @@ Run a command and extract LLM-friendly errors (with smart caching). Spawned step
 
 - `0` - Command succeeded
 - `1` - Command failed (same code as original command)
+- `129` - Terminal closed: the command was stopped, and no result was printed or cached
+- `130` - Ctrl-C: the same
+- `131` - Ctrl-\: the same
+- `143` - SIGTERM: the same
 
 **When to use:** Run individual tests or validation steps with LLM-friendly error extraction
 

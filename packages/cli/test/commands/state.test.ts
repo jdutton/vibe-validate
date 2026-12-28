@@ -3,7 +3,7 @@
  * repository with a real ledger.
  */
 
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 
 import { validateConfig } from '@vibe-validate/config';
 import * as git from '@vibe-validate/git';
@@ -49,6 +49,13 @@ function writeConfig(written: unknown = config): void {
   writeFileSync(CONFIG_FILE, yaml.stringify(written));
 }
 
+/** A committed config, so that nothing in the working tree is missing from the next commit. */
+function commitConfig(written?: unknown): void {
+  writeConfig(written);
+  git.executeGitCommand(['add', CONFIG_FILE]);
+  git.executeGitCommand(['commit', '-q', '-m', 'config']);
+}
+
 async function state(env: CommanderTestEnv, ...args: string[]): Promise<number> {
   return executeCommandAndGetExitCode(env.program, ['state', ...args]);
 }
@@ -89,13 +96,13 @@ describe('state command', () => {
     expect(shown()).toEqual({
       exists: false,
       treeHash: (await git.getGitTreeHash()).hash,
-      suites: { commit: 'uncovered, 1 step never ran', default: 'uncovered, 2 steps never ran' },
+      suites: { commit: 'uncovered, 1 step: never ran', default: 'uncovered, 2 steps: never ran' },
     });
     expect(printed('log')).toContain('No validation or run cache found');
   });
 
   it('shows a pass', async () => {
-    writeConfig();
+    commitConfig();
     await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
     await state(env, '--verbose');
     expect(shown()).toMatchObject({ passed: true, verdict: 'passed', checkExitCode: 0, exists: true, suite: 'default' });
@@ -151,11 +158,11 @@ describe('state command', () => {
     const RAN = `in run ${RUN_ID}`;
 
     it.each<[string, Record<string, string>, Record<string, unknown>]>([
-      ['nothing recorded', {}, { commit: 'uncovered, 1 step never ran', docs: 'uncovered, 1 step never ran', default: 'uncovered, 2 steps never ran' }],
-      ['the commit suite passed', { lint: 'passed' }, { commit: expect.stringContaining(`covered (run ${RUN_ID}, `), default: 'uncovered, 1 step never ran' }],
-      ['a step outside the commit suite failed', { lint: 'passed', unit: 'failed' }, { commit: expect.stringMatching(/^covered/), default: `failed, 1 step failed ${RAN}` }],
-      ['the included suite failed', { lint: 'failed', unit: 'passed' }, { commit: `failed, 1 step failed ${RAN}`, default: `failed, 1 step failed ${RAN}` }],
-      ['a step was stopped', { lint: 'stopped', links: 'passed' }, { commit: `failed, 1 step stopped ${RAN}`, docs: expect.stringMatching(/^covered/) }],
+      ['nothing recorded', {}, { commit: 'uncovered, 1 step: never ran', docs: 'uncovered, 1 step: never ran', default: 'uncovered, 2 steps: never ran' }],
+      ['the commit suite passed', { lint: 'passed' }, { commit: expect.stringContaining(`covered (run ${RUN_ID}, `), default: 'uncovered, 1 step: never ran' }],
+      ['a step outside the commit suite failed', { lint: 'passed', unit: 'failed' }, { commit: expect.stringMatching(/^covered/), default: `failed, 1 step: recorded failure ${RAN}` }],
+      ['the included suite failed', { lint: 'failed', unit: 'passed' }, { commit: `failed, 1 step: recorded failure ${RAN}`, default: `failed, 1 step: recorded failure ${RAN}` }],
+      ['a step was stopped', { lint: 'stopped', links: 'passed' }, { commit: `failed, 1 step: stopped ${RAN}`, docs: expect.stringMatching(/^covered/) }],
       ['an outcome this version does not know', { lint: 'vacuous' }, { commit: expect.stringMatching(/^uncovered/) }],
       ['every suite passed', { lint: 'passed', links: 'passed', unit: 'passed' }, { commit: expect.stringMatching(/^covered/), docs: expect.stringMatching(/^covered/), default: expect.stringMatching(/^covered/) }],
     ])('%s: each line agrees with --check of that suite', async (_name, outcomes, expected) => {
@@ -178,7 +185,9 @@ describe('state command', () => {
         expect(line.split(/[ ,]/)[0], suite).toBe(WORD_BY_CHECK_CODE[code]);
         vi.mocked(console.log).mockClear();
         await state(env, '--suite', suite);
-        expect(shown().checkExitCode ?? 2, suite).toBe(code);
+        // Only a tree with nothing recorded has no result to carry the code
+        const shownCode = shown().exists === false && Object.keys(outcomes).length === 0 ? 2 : shown().checkExitCode;
+        expect(shownCode, suite).toBe(code);
       }
     });
 
@@ -195,15 +204,15 @@ describe('state command', () => {
       writeConfig();
       await recordOutcomes(config, { lint: 'stopped', unit: 'failed' });
       await state(env);
-      expect(printed('log')).toContain(`  default: failed, 1 step stopped ${RAN}, 1 step failed ${RAN}\n`);
+      expect(printed('log')).toContain(`  default: "failed, 1 step: stopped ${RAN}, 1 step: recorded failure ${RAN}"\n`);
     });
 
     it('calls a commit safe only when the suite pre-commit runs is covered', async () => {
-      writeConfig();
+      commitConfig();
       await recordOutcomes(config, { lint: 'passed' });
       await state(env, '--suite', 'commit', '--verbose');
       expect(printed('log')).toContain('Suite commit passed. Safe to commit.');
-      expect(printed('log')).toMatch(/^ {2}default: uncovered, 1 step never ran$/m);
+      expect(printed('log')).toMatch(/^ {2}default: uncovered, 1 step: never ran$/m);
       expect(printed('log')).not.toContain('Validation passed!');
     });
 
@@ -232,7 +241,7 @@ describe('state command', () => {
     it('is shown with --all, and not with --runs', async () => {
       writeConfig();
       await state(env, '--all');
-      expect(shown()).toMatchObject({ suites: { commit: 'uncovered, 1 step never ran' } });
+      expect(shown()).toMatchObject({ suites: { commit: 'uncovered, 1 step: never ran' } });
       vi.mocked(console.log).mockClear();
       await state(env, '--runs');
       expect(shown()).not.toHaveProperty('suites');
@@ -240,7 +249,7 @@ describe('state command', () => {
   });
 
   it('shows no suites when the config declares none', async () => {
-    writeConfig(PLAIN_CONFIG);
+    commitConfig(PLAIN_CONFIG);
     await state(env);
     expect(shown()).toEqual({ exists: false, treeHash: (await git.getGitTreeHash()).hash });
     await recordOutcomes(PLAIN_CONFIG, { unit: 'passed' });
@@ -258,11 +267,68 @@ describe('state command', () => {
     expect(printed('error')).toContain('No validation or run cache found');
   });
 
-  it('reports without a verdict when the config cannot be used, and says why on stderr', async () => {
+  it('reports without a verdict when the config cannot be used, and says so in the document too', async () => {
     writeConfig({ validation: { suites: { commit: {} }, phases: [] } });
-    expect(await state(env)).toBe(0);
-    expect(shown()).toEqual({ exists: false, treeHash: (await git.getGitTreeHash()).hash });
+    const error = `Configuration cannot be used: ${CONFIG_FILE}`;
+    expect(await state(env, '--verbose')).toBe(0);
+    expect(shown()).toEqual({ exists: false, treeHash: (await git.getGitTreeHash()).hash, error });
     expect(printed('error')).toContain('Configuration is invalid');
+    expect(printed('log')).not.toContain('No validation or run cache found');
+  });
+
+  it('says that the ledger could not be read, not that the steps never ran, and agrees with --check', async () => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'failed' });
+    const refuse = (): never => { throw new Error('bad object'); };
+    vi.mocked(git.readLedgerNote).mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    expect(await state(env, '--verbose')).toBe(0);
+    expect(shown()).toEqual({
+      exists: false,
+      treeHash: (await git.getGitTreeHash()).hash,
+      error: 'Could not read the validation ledger: bad object',
+      suites: { commit: 'uncovered, 1 step: the ledger could not be read', default: 'uncovered, 2 steps: the ledger could not be read' },
+    });
+    expect(await checkValidationStatus(config, { configDir: process.cwd(), suite: 'default' })).toBe(2);
+    expect(printed('log')).not.toMatch(/never ran|No validation or run cache found/);
+  });
+
+  it('suggests vv itself, whatever the validate script of the project is', async () => {
+    writeFileSync('package.json', JSON.stringify({ scripts: { validate: 'something else' } }));
+    writeConfig();
+    await recordOutcomes(config, { lint: 'failed' });
+    await state(env, '--verbose');
+    expect(printed('log')).toMatch(/Re-run: vibe-validate validate$/m);
+    expect(printed('log')).toMatch(/force re-validation: vibe-validate validate --force$/m);
+    await checkValidationStatus(config, { configDir: process.cwd(), suite: 'commit' });
+    expect(printed('log')).toMatch(/Run validation:.* vibe-validate validate --suite commit$/m);
+  });
+
+  it.each([['wholly unstaged', false], ['partly staged', true]])('does not call a commit safe with changes that are %s', async (_name, stageFirst) => {
+    commitConfig();
+    if (stageFirst) {
+      appendFileSync('check.cjs', '// staged\n');
+      git.executeGitCommand(['add', 'check.cjs']);
+    }
+    appendFileSync('check.cjs', '// not staged\n');
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, '--verbose');
+    expect(printed('log')).toContain('Suite default passed. The checks tested changes that are not staged, so the commit will not contain them: check.cjs');
+    expect(printed('log')).not.toContain('Safe to commit');
+  });
+
+  it('does not call a commit safe with untracked files, unless they are ignored', async () => {
+    commitConfig();
+    writeFileSync('new.txt', 'new\n');
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, '--verbose');
+    expect(printed('log')).toContain('Suite default passed. The checks could see untracked files, but the commit will not contain them. Add them if it needs them: new.txt');
+    expect(printed('log')).not.toContain('Safe to commit');
+
+    vi.mocked(console.log).mockClear();
+    appendFileSync('.git/info/exclude', 'new.txt\n');
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, '--verbose');
+    expect(printed('log')).toContain('Safe to commit.');
   });
 
   it('lets a later run answer for an earlier one', async () => {

@@ -38,6 +38,20 @@ function localBranches(): string[] {
   return git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads').split('\n').map((ref) => ref.trim().replace('refs/heads/', ''));
 }
 
+/** A branch with two commits that main lacks, the last one from 2020. */
+function createOldBranch(): void {
+  commitOnNew('old');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'last', '--date=2020-01-01T00:00:00Z');
+  git(repo, 'checkout', '-q', 'main');
+}
+
+async function assessOldBranch(): Promise<string> {
+  const { needsReview, autoDeleted } = await cleanupBranches();
+  expect(autoDeleted).toEqual([]);
+  expect(needsReview.map(({ name, verification }) => [name, verification.commitsNotInDefault])).toEqual([['old', 2]]);
+  return needsReview[0]?.assessment ?? '';
+}
+
 beforeEach(() => {
   for (const name of Object.keys(process.env).filter((key) => key.startsWith('GIT_'))) unsetEnv(name);
   repo = normalizePath(mkdtempSync(join(normalizedTmpdir(), 'vv-cleanup-')));
@@ -101,6 +115,25 @@ describe("cleanup with a remote default branch that is not 'main'", () => {
 
     await expect(cleanupBranches()).rejects.toThrow('git remote set-head origin --auto');
     expect(localBranches()).toContain('trunk');
+  });
+});
+
+describe('an old branch that is not merged', () => {
+  it('is not called safe to delete when it was never pushed: this may be the only copy', async () => {
+    createOldBranch();
+    const assessment = await assessOldBranch();
+    expect(assessment).toContain('exists only in this clone');
+    expect(assessment).toContain('The default branch lacks 2 commits of it');
+    expect(assessment).not.toContain('safe to delete');
+  });
+
+  it('is not called safe to delete when its remote branch is gone: later commits may be unpushed', async () => {
+    createOldBranch();
+    git(repo, 'config', 'branch.old.remote', 'origin');
+    git(repo, 'config', 'branch.old.merge', 'refs/heads/old');
+    const assessment = await assessOldBranch();
+    expect(assessment).toContain('The default branch lacks 2 commits of it');
+    expect(assessment).not.toMatch(/safe to delete|No unpushed commits|GitHub/);
   });
 });
 

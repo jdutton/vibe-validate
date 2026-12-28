@@ -17,6 +17,7 @@ import {
   type SyncGuardMode,
   type VibeValidateConfig
 } from '@vibe-validate/config';
+import type { ValidationResult } from '@vibe-validate/core';
 import {
   checkBranchSync,
   fetchRemoteRefs,
@@ -51,7 +52,7 @@ import {
 } from '../utils/secret-scanning.js';
 import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
-import { counted } from '../utils/verdict.js';
+import { counted, describeCommit, type CommitFacts } from '../utils/verdict.js';
 
 
 /**
@@ -275,10 +276,23 @@ function handleScanResult(
 
 const COMMAND_NAME = 'pre-commit';
 
-/** How many of the config's steps `suite` does not select. */
-function countStepsOutside(config: VibeValidateConfig, suite: string): number {
-  const count = (phases: ReadonlyArray<{ steps: readonly unknown[] }>): number => phases.reduce((sum, { steps }) => sum + steps.length, 0);
-  return count(config.validation.phases) - count(selectPhases(config, suite));
+/** The names of the steps `suite` selects. */
+function stepsOf(config: VibeValidateConfig, suite: string): Set<string> {
+  return new Set(selectPhases(config, suite).flatMap(({ steps }) => steps).map(({ name }) => name));
+}
+
+/** Reasons in `recording` that leave open whether files changed while the steps ran. */
+const CHANGES_UNKNOWN = new Set(['tree-not-hashed', 'submodule-state-unknown', 'not-a-git-repository']);
+
+/**
+ * The files that changed since `snapshot` was taken, whoever changed them; empty when none did.
+ * The secret scan and the wait for the lock come before the tree that was validated is hashed.
+ */
+function changedSince(snapshot: string | null, { treeHash, recording }: ValidationResult): Pick<CommitFacts, 'changed'> {
+  const reasons = recording?.reason?.split(',') ?? [];
+  if (reasons.includes('tree-changed')) return { changed: recording?.changedPaths ?? [] };
+  if (snapshot === null || reasons.some((reason) => CHANGES_UNKNOWN.has(reason))) return { changed: 'unknown' };
+  return treeHash === snapshot ? {} : { changed: [] };
 }
 
 /** What is being committed; without an answer from git, refuse the commit rather than assume it is nothing. */
@@ -509,9 +523,18 @@ export function preCommitCommand(program: Command): void {
         // Step 8: Report results
         if (result.passed) {
           console.log(chalk.green(`\n✅ Pre-commit checks passed!${suiteNote}`));
-          const outside = countStepsOutside(config, suite);
+          const passed = stepsOf(config, suite);
+          const outside = config.validation.phases.flatMap(({ steps }) => steps).length - passed.size;
           if (outside > 0) console.log(chalk.yellow(`   ${counted(outside, 'step')} outside suite ${suite} ${outside === 1 ? 'was' : 'were'} not part of this check`));
-          console.log(chalk.gray('   Safe to commit.'));
+          const commitSuite = resolveSuiteOrExit(config, undefined, COMMAND_NAME);
+          const { safe, text } = describeCommit({
+            commitSuite,
+            commitSuitePassed: [...stepsOf(config, commitSuite)].every((name) => passed.has(name)),
+            ...changedSince(treeHash, result),
+            unstagedFiles: commit.unstagedFiles,
+            untrackedFiles: commit.untrackedFiles,
+          });
+          console.log((safe ? chalk.gray : chalk.yellow)(text.replaceAll(/^/gm, '   ')));
           process.exit(0);
         } else {
           console.error(chalk.red(`\n❌ Pre-commit checks failed${suiteNote}`));
@@ -586,8 +609,9 @@ For hard enforcement, use \`vibe-validate sync-check\` in CI — it still exits 
 
 ## Exit Codes
 
-- \`0\` - The commit suite passed (and no sync guard set to \`block\` was violated)
-- \`1\` - The commit suite failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, or \`--suite\` was given after \`--\`
+- \`0\` - The suite passed (and no sync guard set to \`block\` was violated). The last lines say whether the commit is safe: not when another suite than \`hooks.preCommit.suite\` ran, files changed during the run, changes are not staged, or files are untracked
+- \`1\` - The suite failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, \`--suite\` was given after \`--\`, or nobody reads the output any more while steps run: then they were stopped, and nothing was recorded
+- \`129\`, \`130\`, \`131\`, \`143\` - Terminal closed, Ctrl-C, Ctrl-\\\\ or SIGTERM: the running steps were stopped, and nothing was recorded
 
 ## Examples
 
@@ -744,7 +768,10 @@ git commit -m "Merge origin/main into feature-branch"
 
 **Fix errors shown in output:**
 \`\`\`bash
-# View detailed error info (the failure output prints this command for the suite that ran)
+# View detailed error info
+vibe-validate state
+
+# When the config declares suites, name the one that failed (the failure output prints this command)
 vibe-validate state --suite commit
 
 # Fix the errors

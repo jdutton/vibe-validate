@@ -1012,6 +1012,7 @@ The \`command\` field shows the innermost command that actually executed, helpin
 The \`run\` command passes through the exit code from the executed command:
 - \`0\` - Command succeeded
 - \`1+\` - Command failed (same code as original command)
+- \`129\`, \`130\`, \`131\`, \`143\` - Terminal closed, Ctrl-C, Ctrl-\\\\ or SIGTERM: the command was stopped, and no result was printed or cached
 
 ## Examples
 

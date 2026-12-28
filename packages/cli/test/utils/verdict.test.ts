@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   checkExitCodeFor,
+  describeCommit,
   describeCoverage,
   describeUncovered,
   executedVerdict,
@@ -99,18 +100,44 @@ describe('describeCoverage', () => {
   });
 
   it('counts the steps nothing answers, by reason', () => {
-    expect(coverageLineFor()).toBe('uncovered, 4 steps never ran');
-    expect(coverageLineFor([{ typecheck: 'passed', lint: 'passed', build: 'passed' }])).toBe('uncovered, 1 step never ran');
+    expect(coverageLineFor()).toBe('uncovered, 4 steps: never ran');
+    expect(coverageLineFor([{ typecheck: 'passed', lint: 'passed', build: 'passed' }])).toBe('uncovered, 1 step: never ran');
   });
 
   it('says failed when a step is recorded as failed or stopped', () => {
     expect(coverageLineFor([{ typecheck: 'stopped', lint: 'failed' }])).toBe(
-      `failed, 1 step stopped in run ${RUN_ID}, 1 step failed in run ${RUN_ID}, 2 steps never ran`,
+      `failed, 1 step: stopped in run ${RUN_ID}, 1 step: recorded failure in run ${RUN_ID}, 2 steps: never ran`,
     );
   });
 
   it('is not failed by an outcome this version does not know', () => {
-    expect(coverageLineFor([{ ...ALL_PASSED, lint: 'vacuous' }])).toMatch(/^uncovered, 1 step /);
+    expect(coverageLineFor([{ ...ALL_PASSED, lint: 'vacuous' }])).toMatch(/^uncovered, 1 step: outcome /);
+  });
+});
+
+describe('describeCommit', () => {
+  const covered = { commitSuite: 'commit', commitSuitePassed: true, unstagedFiles: [], untrackedFiles: [] };
+
+  it('is safe when the commit suite passed on what is staged', () => {
+    expect(describeCommit(covered)).toEqual({ safe: true, text: 'Safe to commit.' });
+  });
+
+  it.each([
+    ['another suite passed', { commitSuitePassed: false }, 'A commit also needs suite commit: vibe-validate validate --suite commit'],
+    ['files changed', { changed: ['a.txt', 'b.txt'] }, 'Files changed during the run, so what is staged is not what passed. Stage them and run again: a.txt, b.txt'],
+    ['files changed, and git could not list them', { changed: [] }, 'Files changed during the run, so what is staged is not what passed. Stage them and run again'],
+    ['nobody knows whether files changed', { changed: 'unknown' as const }, 'It is not known whether files changed during the run'],
+    ['changes are not staged', { unstagedFiles: ['a.txt'] }, 'The checks tested changes that are not staged, so the commit will not contain them: a.txt'],
+    ['files are untracked', { untrackedFiles: ['new.txt'] }, 'The checks could see untracked files, but the commit will not contain them. Add them if it needs them: new.txt'],
+  ])('is not safe when %s', (_name, facts, text) => {
+    expect(describeCommit({ ...covered, ...facts })).toEqual({ safe: false, text });
+  });
+
+  it('says every reason, and shortens a long list of files', () => {
+    const files = Array.from({ length: 12 }, (_, index) => `f${index}`);
+    const { text } = describeCommit({ ...covered, commitSuitePassed: false, unstagedFiles: files, untrackedFiles: ['new.txt'] });
+    expect(text.split('\n')).toHaveLength(3);
+    expect(text).toContain('f4 and 7 more');
   });
 });
 
@@ -259,6 +286,7 @@ describe('describeUncovered', () => {
     [{ code: 'failed', runId: RUN_ID, outcome: 'vacuous' }, `outcome "vacuous" recorded in run ${RUN_ID} is not known to this version`],
     [{ code: 'runtime-mismatch', components: 'node differs' }, 'runtime-mismatch (node differs)'],
     [{ code: 'submodule-state-unknown' }, 'submodule-state-unknown'],
+    [{ code: 'ledger-not-read' }, 'the ledger could not be read'],
     [{ code: 'blocked-by-line', line: 3 }, 'blocked-by-line (ledger line 3 is not readable by this version)'],
     [{ code: 'unreadable-note', hint: 'vv history prune --tree abc' }, 'unreadable-note (to discard it: vv history prune --tree abc)'],
   ] as const)('%j', (reason, wording) => {

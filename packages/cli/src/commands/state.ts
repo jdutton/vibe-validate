@@ -5,9 +5,11 @@
  * how far it covers every declared suite.
  */
 
+import { basename } from 'node:path';
+
 import { resolveSuite, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationResult } from '@vibe-validate/core';
-import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
+import { getGitTreeHash, readCommit, type TreeHashResult } from '@vibe-validate/git';
 import {
   getAllRunCacheForTree,
   type RunCacheNote,
@@ -22,9 +24,9 @@ import { findConfigPath, loadConfigWithDir } from '../utils/config-loader.js';
 import { askLedgerForEverySuite, isHashed, type LedgerAnswer } from '../utils/ledger-answer.js';
 import { inProjectDir } from '../utils/project-dir.js';
 import { buildResultDocument } from '../utils/result-document.js';
-import { addSuiteOption, forceCommandFor, rejectPositionalArgs, resolveSuiteOrExit, validateCommandFor } from '../utils/suite-option.js';
+import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit, validateCommandFor } from '../utils/suite-option.js';
 import { formatTreeHashOutput, cleanRunCacheEntries } from '../utils/tree-hash-output.js';
-import { describeCoverage, outcomeOf } from '../utils/verdict.js';
+import { describeCommit, describeCoverage, outcomeOf } from '../utils/verdict.js';
 
 interface StateOptions {
   verbose?: boolean;
@@ -64,6 +66,8 @@ export function stateCommand(program: Command): void {
 interface RequestedSuite {
   loaded: { config: VibeValidateConfig; configDir: string } | null;
   suite: string;
+  /** Why the config cannot be used, if there is one that cannot */
+  configError?: string;
 }
 
 /**
@@ -72,13 +76,15 @@ interface RequestedSuite {
  * asked for by name.
  */
 async function loadRequestedSuite(requested: string | undefined): Promise<RequestedSuite> {
-  const hasConfig = findConfigPath() !== null;
-  const loaded = hasConfig ? await loadConfigWithDir() : null;
-  if (hasConfig && !loaded) {
+  const configPath = findConfigPath();
+  const loaded = configPath === null ? null : await loadConfigWithDir();
+  let configError: string | undefined;
+  if (configPath !== null && !loaded) {
     await reportUnusableConfig();
     if (requested !== undefined) process.exit(1);
+    configError = `Configuration cannot be used: ${basename(configPath)}`;
   }
-  return { loaded, suite: resolveSuiteOrExit(loaded?.config ?? null, requested, 'state') };
+  return { loaded, suite: resolveSuiteOrExit(loaded?.config ?? null, requested, 'state'), configError };
 }
 
 /** What the ledger holds for this tree. */
@@ -89,13 +95,15 @@ interface LedgerState {
   suites?: Record<string, string>;
   commitSuite: string;
   commitSuiteCovered: boolean;
+  /** Why the ledger could not be read, if it could not */
+  readError?: string;
 }
 
 function readLedgerState({ loaded, suite }: RequestedSuite, hash: TreeHashResult): LedgerState | null {
   if (!loaded) return null;
   const { config, configDir } = loaded;
   const answers = askLedgerForEverySuite(config, configDir, hash);
-  const { request, decision, exists } = answers.get(suite) as LedgerAnswer;
+  const { request, decision, exists, readError } = answers.get(suite) as LedgerAnswer;
   const outcome = outcomeOf(request.decision.required, decision);
   const commitSuite = resolveSuite(config, undefined, 'pre-commit');
   return {
@@ -105,6 +113,7 @@ function readLedgerState({ loaded, suite }: RequestedSuite, hash: TreeHashResult
       : {}),
     commitSuite,
     commitSuiteCovered: answers.get(commitSuite)?.decision.kind === 'hit',
+    readError,
   };
 }
 
@@ -122,12 +131,15 @@ async function executeStateCommand(options: StateOptions, requested: RequestedSu
 
   const output = inRepository ? determineOutput(hash.hash, state, runs, options) : null;
   const document: Record<string, unknown> = output ?? { exists: false, treeHash: hash.hash };
+  const error = options.runs ? undefined : (requested.configError ?? state?.readError);
+  if (error !== undefined) document.error = error;
   if (state?.suites) document.suites = state.suites;
   // Unfolded, so that each suite stays on its own line
   console.log(stringifyYaml(document, state?.suites ? { lineWidth: 0 } : {}));
 
   if (!options.verbose) return;
-  if (!output) displayNoData(requested.suite, write);
+  if (error !== undefined) write(chalk.yellow(`⚠️  ${error}`));
+  else if (!output) displayNoData(requested.suite, write);
   if (state) displayLedgerState(state, requested.suite, write);
   if (runs.length > 0 && (options.runs || options.all)) displayRunCacheSummary(runs, write);
 }
@@ -182,10 +194,16 @@ function handleStateError(error: unknown, verbose: boolean | undefined, write: W
 }
 
 /** What a pass of the suite shown means for a commit, which needs the suite `pre-commit` runs. */
-function describePass({ suites, commitSuite, commitSuiteCovered }: LedgerState, suite: string): string {
-  if (!suites) return 'Validation passed! Safe to commit.';
-  if (commitSuiteCovered) return `Suite ${suite} passed. Safe to commit.`;
-  return `Suite ${suite} passed. A commit also needs suite ${commitSuite}: ${validateCommandFor(commitSuite)}`;
+function displayPass({ suites, commitSuite, commitSuiteCovered }: LedgerState, suite: string, write: Write): void {
+  const { partiallyStagedFiles, unstagedFiles, untrackedFiles } = readCommit();
+  const { safe, text } = describeCommit({
+    commitSuite,
+    commitSuitePassed: commitSuiteCovered,
+    unstagedFiles: [...partiallyStagedFiles, ...unstagedFiles],
+    untrackedFiles,
+  });
+  const passed = suites ? `Suite ${suite} passed.` : 'Validation passed!';
+  write([chalk.green(`\n✅ ${passed}`), (safe ? chalk.green : chalk.yellow)(text)].join(' '));
 }
 
 /**
@@ -216,14 +234,14 @@ function displayVerboseSummary(document: ValidationResult, state: LedgerState, s
   write(chalk.gray('─'.repeat(50)));
 
   if (document.passed) {
-    write(chalk.green(`\n✅ ${describePass(state, suite)}`));
+    displayPass(state, suite, write);
   } else if (document.verdict === 'not-verified') {
     write(chalk.yellow(`\nTo verify: ${validateCommandFor(suite)}`));
   } else {
     write(chalk.yellow('\nNext Steps:'));
     write(chalk.gray('  1. Fix the failed step'));
     write(chalk.gray(`  2. Re-run: ${validateCommandFor(suite)}`));
-    write(chalk.gray(`  3. Or force re-validation: ${forceCommandFor(suite)}`));
+    write(chalk.gray(`  3. Or force re-validation: ${validateCommandFor(suite, { force: true })}`));
 
     // Suggest reporting extractor issues
     write(chalk.gray('\n💡 Error output unclear or missing details?'));
@@ -286,8 +304,8 @@ The \`state\` command shows what earlier runs recorded for a suite on the curren
 
 ## Exit Codes
 
-- \`0\` - It reported, whatever the verdict, also when nothing is recorded (\`exists: false\`)
-- \`1\` - It could not report: a configuration, usage or git error
+- \`0\` - It reported, whatever the verdict, also when nothing is recorded (\`exists: false\`). When the config or the ledger could not be used, \`error\` in the document says so
+- \`1\` - It could not report: a usage or git error, or \`--suite\` with a config that cannot be used
 
 To branch on the verdict, use \`vibe-validate validate --check\`: 0 passed, 1 a recorded failure, 2 no answer.
 
@@ -317,12 +335,14 @@ failedStep: unit
 phases:                  # every step, with the recorded errors of a failed one
 suites:                  # when the config declares suites: every one of them
   commit: covered (run 2026-11-13T10-22-05Z-4f2a9c, 2h ago)
-  default: failed, 1 step failed in run 2026-11-13T10-22-05Z-4f2a9c, 2 steps never ran
+  default: "failed, 1 step: recorded failure in run 2026-11-13T10-22-05Z-4f2a9c, 2 steps: never ran"
 \`\`\`
 
 A suite is \`covered\`, \`failed\` or \`uncovered\` where \`validate --check --suite <name>\` exits 0, 1 or 2. A commit needs only the suite in \`hooks.preCommit.suite\`.
 
-With nothing recorded for the tree it prints only \`exists: false\`, \`treeHash\` and \`suites\`.
+With nothing recorded for the tree it prints only \`exists: false\`, \`treeHash\` and \`suites\`. When the config or the ledger could not be used, \`error\` says why: nothing is known then, which is not the same as nothing recorded.
+
+With \`--verbose\`, a pass is called safe to commit only when that suite is covered, no tracked file has unstaged changes and no file is untracked.
 
 ## When to Use
 

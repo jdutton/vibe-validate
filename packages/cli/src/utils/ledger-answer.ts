@@ -13,11 +13,15 @@ import { buildRequest, type BuiltRequest } from './request.js';
 export interface LedgerAnswer {
   request: BuiltRequest;
   decision: Decision;
-  /** Whether the tree has a ledger note at all. */
+  /** Whether the tree is known to have a ledger note. */
   exists: boolean;
+  /** Why git could not read the note, if it could not. */
+  readError?: string;
 }
 
-const NO_NOTE: NoteRead = { kind: 'missing' };
+type Note = NoteRead | { kind: 'not-read'; error: string };
+
+const NO_NOTE: Note = { kind: 'missing' };
 
 /** The working tree a command answers for. */
 export type WorkingTree = TreeHashResult & {
@@ -44,18 +48,21 @@ export function isHashed(tree: Pick<WorkingTree, 'hash'>): boolean {
 }
 
 /** A note git cannot read answers nothing: the steps run, which is always safe. */
-function readNote(hash: TreeHashResult): NoteRead {
+function readNote(hash: TreeHashResult): Note {
   if (!isHashed(hash)) return NO_NOTE;
   try {
     return readLedgerNote(hash.hash);
   } catch (error) {
-    console.error(chalk.yellow(`⚠️  Could not read the validation ledger: ${messageOf(error)}`));
-    return NO_NOTE;
+    const readError = `Could not read the validation ledger: ${messageOf(error)}`;
+    console.error(chalk.yellow(`⚠️  ${readError}`));
+    return { kind: 'not-read', error: readError };
   }
 }
 
-function answerFrom(note: NoteRead, request: BuiltRequest): LedgerAnswer {
-  return { request, decision: decide(request.decision, note), exists: note.kind !== 'missing' };
+function answerFrom(note: Note, request: BuiltRequest): LedgerAnswer {
+  const decision = decide(request.decision, note);
+  if (note.kind === 'not-read') return { request, decision, exists: false, readError: note.error };
+  return { request, decision, exists: note.kind !== 'missing' };
 }
 
 /**

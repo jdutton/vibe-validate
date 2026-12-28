@@ -122,6 +122,12 @@ describe('decide: 2.4 table rows', () => {
     }
   });
 
+  it('a note that could not be read is no answer, and does not say that nothing ran', () => {
+    const decision = decide(createRequest([F1, F2]), { kind: 'not-read' });
+    for (const f of [F1, F2]) expectUncovered(decision, f, { code: 'ledger-not-read' });
+    expect(decision.covered.size).toBe(0);
+  });
+
   it('2.4 row: blocking line uncovers every f (blocked-by line <n>)', () => {
     const decision = decide(createRequest([F1, F2]), noteOf(passF1(), 'not json at all'));
     expectUncovered(decision, F1, { code: 'blocked-by-line', line: 2 });

@@ -35,8 +35,10 @@ export interface BranchGitFacts {
   mergedToMain: boolean;
   /** Remote tracking status */
   remoteStatus: RemoteStatus;
-  /** Number of unpushed commits */
+  /** Commits its remote branch lacks; 0 also when there is no remote branch to compare with */
   unpushedCommitCount: number;
+  /** Commits the default branch lacks; only for an unmerged branch without a remote branch */
+  commitsNotInDefault?: number;
   /** Last commit date (ISO 8601) */
   lastCommitDate: string;
   /** Last commit author */
@@ -207,13 +209,13 @@ export function getUnpushedCommitCount(branch: string, remoteRef: string | null)
  * Gather git facts about a branch
  *
  * @param branch - Branch name
- * @param _defaultBranch - Default branch name (reserved for future use)
+ * @param defaultBranch - Default branch name
  * @param mergedBranches - Set of branch names that are merged to main
  * @returns Git facts about the branch
  */
 export async function gatherBranchGitFacts(
   branch: string,
-  _defaultBranch: string,
+  defaultBranch: string,
   mergedBranches: Set<string>
 ): Promise<BranchGitFacts> {
   // Check if merged to main
@@ -246,6 +248,9 @@ export async function gatherBranchGitFacts(
 
   // Get unpushed commit count
   const unpushedCommitCount = getUnpushedCommitCount(branch, remoteRef);
+  const commitsNotInDefault = mergedToMain || remoteStatus === 'exists'
+    ? undefined
+    : Number.parseInt(execGitCommand(['rev-list', '--count', `${defaultBranch}..${branch}`]), 10);
 
   // Get commit info
   const commitInfo = execGitCommand([
@@ -269,6 +274,7 @@ export async function gatherBranchGitFacts(
     mergedToMain,
     remoteStatus,
     unpushedCommitCount,
+    ...(commitsNotInDefault === undefined ? {} : { commitsNotInDefault }),
     lastCommitDate,
     lastCommitAuthor,
     daysSinceActivity,
@@ -305,7 +311,7 @@ export function isAutoDeleteSafe(facts: BranchGitFacts): boolean {
  *
  * A branch needs review if:
  * - Not merged (could be squash/rebase merged)
- * - Zero unpushed commits (safe from data loss)
+ * - No commit is known to be unpushed; without a remote branch, nobody knows
  * - Remote deleted OR >30 days old
  * - NOT if has open PR (obviously keep)
  * - NOT if has unpushed work (obviously keep)
@@ -648,43 +654,39 @@ export async function setupCleanupContext({ dryRun = false }: { dryRun?: boolean
 }
 
 /**
- * Generate assessment text for a branch needing review
+ * Generate assessment text for a branch needing review: what is known about it,
+ * and what deleting it can lose. Never that it is safe, since git cannot tell.
  */
 export function generateAssessment(gitFacts: BranchGitFacts, githubFacts?: BranchGitHubFacts): string {
-  if (gitFacts.remoteStatus === 'deleted') {
-    return generateDeletedRemoteAssessment(gitFacts, githubFacts);
+  const { remoteStatus, daysSinceActivity, commitsNotInDefault } = gitFacts;
+  const count = commitsNotInDefault === 1 ? '1 commit' : `${commitsNotInDefault ?? 'an unknown number of'} commits`;
+  // 0 for a merged branch that another worktree has checked out: git marks it, and it is not counted as merged
+  const lacks = (advice: string): string =>
+    commitsNotInDefault === 0 ? 'The default branch has every commit of it' : `The default branch lacks ${count} of it: ${advice}`;
+  if (remoteStatus === 'never_pushed') {
+    return [
+      `No commit for ${daysSinceActivity} days`,
+      'It has no upstream: unless it was pushed without one, it exists only in this clone',
+      lacks('deleting it can lose them'),
+    ].join('\n');
   }
-
-  if (gitFacts.remoteStatus === 'never_pushed' && gitFacts.daysSinceActivity >= 90) {
-    return `Old abandoned branch (${gitFacts.daysSinceActivity} days)\nNever pushed to remote\nNo unpushed commits (safe to delete)`;
-  }
-
-  return 'Needs manual review';
+  return [
+    'The remote branch is gone, so git cannot tell which commits were never pushed',
+    ...describePullRequest(githubFacts),
+    lacks('check that they were merged before you delete it'),
+  ].join('\n');
 }
 
-/**
- * Generate assessment for branch with deleted remote
- */
-export function generateDeletedRemoteAssessment(
-  gitFacts: BranchGitFacts,
-  githubFacts?: BranchGitHubFacts
-): string {
-  let text = 'Remote deleted by GitHub\n';
-
-  if (githubFacts?.prNumber) {
-    text += `PR #${githubFacts.prNumber} ${githubFacts.prState ?? 'unknown'} ${gitFacts.daysSinceActivity} days ago`;
-    if (githubFacts.mergedBy) {
-      text += ` by ${githubFacts.mergedBy}`;
-    }
-    text += '\n';
-
-    if (githubFacts.mergeMethod) {
-      text += `${githubFacts.mergeMethod} merge explains why git branch --merged returned false\n`;
-    }
-  }
-
-  text += 'No unpushed commits (safe to delete)';
-  return text;
+function describePullRequest({ prNumber, prState, mergeMethod, mergedAt, mergedBy }: BranchGitHubFacts = {}): string[] {
+  if (prNumber === undefined) return [];
+  const when = mergedAt ? ` on ${mergedAt.slice(0, 10)}` : '';
+  const who = mergedBy ? ` by ${mergedBy}` : '';
+  return [
+    `PR #${prNumber} ${prState ?? 'unknown'}${when}${who}`,
+    ...(mergeMethod === 'squash' || mergeMethod === 'rebase'
+      ? ['A squash or rebase merge would explain why git does not count the branch as merged']
+      : []),
+  ];
 }
 
 /**
@@ -835,7 +837,7 @@ export async function cleanupBranches(
       totalBranchesAnalyzed: analyses.length,
     },
     recoveryInfo:
-      'Deleted branches are recoverable for 30 days via git reflog:\n' +
+      'A deleted branch that was once checked out in this clone can be restored for 30 days via git reflog:\n' +
       '  git reflog\n' +
       '  git checkout -b <branch-name> <SHA>',
   };

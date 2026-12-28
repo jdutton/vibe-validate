@@ -16,6 +16,7 @@ import type { Coverage, Decision, UncoveredReason, WithholdReason } from '@vibe-
 
 import type { LockInfo } from './pid-lock.js';
 import { cachedFrom } from './retry-plan.js';
+import { validateCommandFor } from './suite-option.js';
 
 const NOT_VERIFIED = 'not-verified';
 const NOT_A_REPOSITORY = 'not-a-git-repository';
@@ -237,30 +238,30 @@ export function verdictLineOf(document: ValidationResult, reasons: readonly stri
   });
 }
 
-function describeRecordedOutcome({ runId, outcome }: Extract<UncoveredReason, { code: 'failed' }>, afterCount: boolean): string {
+function describeRecordedOutcome({ runId, outcome }: Extract<UncoveredReason, { code: 'failed' }>): string {
   if (outcome === STOPPED) return `stopped in run ${runId}`;
-  if (OWN_FAILURES.has(outcome)) return `${afterCount ? 'failed' : 'recorded failure'} in run ${runId}`;
+  if (OWN_FAILURES.has(outcome)) return `recorded failure in run ${runId}`;
   return `outcome "${outcome}" recorded in run ${runId} is not known to this version`;
 }
 
 export interface UncoveredWording {
   /** Set by the read-only commands: a recorded outcome then adds that this command executed nothing */
   nothingExecuted?: boolean;
-  /** The wording follows a count of steps, as in "2 steps never ran" */
-  afterCount?: boolean;
 }
 
 /** Why the ledger does not answer a step. */
-export function describeUncovered(reason: UncoveredReason, { nothingExecuted = false, afterCount = false }: UncoveredWording = {}): string {
+export function describeUncovered(reason: UncoveredReason, { nothingExecuted = false }: UncoveredWording = {}): string {
   switch (reason.code) {
     case 'failed':
-      return describeRecordedOutcome(reason, afterCount) + (nothingExecuted ? ', nothing executed' : '');
+      return describeRecordedOutcome(reason) + (nothingExecuted ? ', nothing executed' : '');
     case 'never-ran':
       return 'never ran';
     case 'runtime-mismatch':
       return `runtime-mismatch (${reason.components})`;
     case 'submodule-state-unknown':
       return reason.code;
+    case 'ledger-not-read':
+      return 'the ledger could not be read';
     case 'blocked-by-line':
       return `blocked-by-line (ledger line ${reason.line} is not readable by this version)`;
     case 'unreadable-note':
@@ -291,8 +292,8 @@ const COVERAGE_WORDS = { passed: 'covered', failed: 'failed', [NOT_VERIFIED]: 'u
 export function describeCoverage(required: RequiredSteps, decision: Decision, now?: number): string {
   const word = COVERAGE_WORDS[verdictOf(outcomeOf(required, decision))];
   if (decision.kind === 'miss') {
-    const reasons = [...uncoveredByReason(required, decision, { afterCount: true })];
-    return [word, ...reasons.map(([why, names]) => `${counted(names.length, 'step')} ${why}`)].join(', ');
+    const reasons = [...uncoveredByReason(required, decision)];
+    return [word, ...reasons.map(([why, names]) => `${counted(names.length, 'step')}: ${why}`)].join(', ');
   }
   const coverages = [...decision.covered.values()];
   const finished = ({ finishedAt }: Coverage): number => (finishedAt === undefined ? 0 : Date.parse(finishedAt));
@@ -301,4 +302,37 @@ export function describeCoverage(required: RequiredSteps, decision: Decision, no
   const runs = new Set(coverages.map((coverage) => coverage.runId)).size;
   const which = runs === 1 ? 'run' : `${runs} runs, last`;
   return `${word} (${which} ${runId}, ${age} ago)`;
+}
+
+/** What `vv` knows about a commit after a suite passed. */
+export interface CommitFacts {
+  /** The suite a commit needs */
+  commitSuite: string;
+  /** Whether every step of it passed */
+  commitSuitePassed: boolean;
+  /** The files that changed since the run began, if any did; empty when git could not list them */
+  changed?: readonly string[] | 'unknown';
+  /** Files with changes that are not staged */
+  unstagedFiles: readonly string[];
+  /** Files git neither tracks nor ignores */
+  untrackedFiles: readonly string[];
+}
+
+/** What a passed suite means for a commit: safe, or each reason it is not, one per line. */
+export function describeCommit({ commitSuite, commitSuitePassed, changed, unstagedFiles, untrackedFiles }: CommitFacts): { safe: boolean; text: string } {
+  const reasons: string[] = [];
+  if (!commitSuitePassed) reasons.push(`A commit also needs suite ${commitSuite}: ${validateCommandFor(commitSuite)}`);
+  if (changed === 'unknown') {
+    reasons.push('It is not known whether files changed during the run');
+  } else if (changed) {
+    const which = changed.length > 0 ? `: ${describePaths(changed)}` : '';
+    reasons.push(`Files changed during the run, so what is staged is not what passed. Stage them and run again${which}`);
+  }
+  if (unstagedFiles.length > 0) {
+    reasons.push(`The checks tested changes that are not staged, so the commit will not contain them: ${describePaths(unstagedFiles)}`);
+  }
+  if (untrackedFiles.length > 0) {
+    reasons.push(`The checks could see untracked files, but the commit will not contain them. Add them if it needs them: ${describePaths(untrackedFiles)}`);
+  }
+  return reasons.length === 0 ? { safe: true, text: 'Safe to commit.' } : { safe: false, text: reasons.join('\n') };
 }

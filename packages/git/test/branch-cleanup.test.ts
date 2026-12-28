@@ -25,7 +25,6 @@ import {
   gatherBranchGitFacts,
   shouldShowBranch,
   generateAssessment,
-  generateDeletedRemoteAssessment,
   tryDeleteBranch,
   categorizeBranches,
   type BranchGitFacts,
@@ -809,64 +808,36 @@ describe('Branch Cleanup - Setup Context', () => {
 });
 
 describe('Branch Cleanup - Assessment Generation', () => {
-  it('should generate assessment for deleted remote with PR info', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'deleted',
-      daysSinceActivity: 2,
-    });
-
-    const githubFacts = createGitHubFacts({
-      prNumber: 42,
-      prState: 'merged',
-      mergeMethod: 'squash',
-      mergedBy: 'test-user',
-    });
-
-    const assessment = generateDeletedRemoteAssessment(gitFacts, githubFacts);
-
-    expect(assessment).toContain('Remote deleted by GitHub');
-    expect(assessment).toContain('PR #42');
-    expect(assessment).toContain('merged');
-    expect(assessment).toContain('by test-user');
-    expect(assessment).toContain('squash merge explains why git branch --merged returned false');
-    expect(assessment).toContain('No unpushed commits (safe to delete)');
+  it('names the merged PR of a branch whose remote is gone, and by when it was merged', () => {
+    const gitFacts = createBranchFacts({ remoteStatus: 'deleted', commitsNotInDefault: 1 });
+    const assessment = generateAssessment(gitFacts, createGitHubFacts({ mergedAt: '2023-02-03T10:00:00Z' }));
+    expect(assessment).toBe([
+      'The remote branch is gone, so git cannot tell which commits were never pushed',
+      'PR #42 merged on 2023-02-03 by test-user',
+      'A squash or rebase merge would explain why git does not count the branch as merged',
+      'The default branch lacks 1 commit of it: check that they were merged before you delete it',
+    ].join('\n'));
   });
 
-  it('should generate assessment for deleted remote without PR info', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'deleted',
-      daysSinceActivity: 5,
-    });
-
-    const assessment = generateDeletedRemoteAssessment(gitFacts);
-
-    expect(assessment).toContain('Remote deleted by GitHub');
-    expect(assessment).toContain('No unpushed commits (safe to delete)');
-    expect(assessment).not.toContain('PR #');
+  it('names no PR when there is none', () => {
+    const assessment = generateAssessment(createBranchFacts({ remoteStatus: 'deleted', commitsNotInDefault: 3 }));
+    expect(assessment).not.toMatch(/PR #|squash/);
+    expect(assessment).toContain('lacks 3 commits');
   });
 
-  it('should generate assessment for old never-pushed branch', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'never_pushed',
-      daysSinceActivity: 95,
-    });
-
-    const assessment = generateAssessment(gitFacts);
-
-    expect(assessment).toContain('Old abandoned branch');
-    expect(assessment).toContain('95 days');
-    expect(assessment).toContain('Never pushed to remote');
-    expect(assessment).toContain('No unpushed commits (safe to delete)');
+  it('warns of no lost commits when the default branch has them all', () => {
+    const assessment = generateAssessment(createBranchFacts({ remoteStatus: 'never_pushed', commitsNotInDefault: 0 }));
+    expect(assessment).toContain('The default branch has every commit of it');
+    expect(assessment).not.toContain('can lose');
   });
 
-  it('should delegate to generateDeletedRemoteAssessment for deleted remote', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'deleted',
-    });
-
-    const assessment = generateAssessment(gitFacts);
-
-    expect(assessment).toContain('Remote deleted by GitHub');
+  it('says that a never-pushed branch can be the only copy', () => {
+    const assessment = generateAssessment(createBranchFacts({ remoteStatus: 'never_pushed', daysSinceActivity: 95, commitsNotInDefault: 2 }));
+    expect(assessment).toBe([
+      'No commit for 95 days',
+      'It has no upstream: unless it was pushed without one, it exists only in this clone',
+      'The default branch lacks 2 commits of it: deleting it can lose them',
+    ].join('\n'));
   });
 });
 
