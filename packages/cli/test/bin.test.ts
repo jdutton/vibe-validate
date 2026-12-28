@@ -249,6 +249,7 @@ describe('bin.ts - CLI entry point', () => {
         'COMMON WORKFLOWS section': ['## Common Workflows', '### First-time setup', 'vibe-validate init --template typescript-nodejs --setup-workflow', '### Before every commit (recommended)', 'vibe-validate pre-commit', '### After PR merge', 'vibe-validate cleanup', '### Check validation state', 'vibe-validate state --verbose', '### Force re-validation', 'vibe-validate validate --force'],
         'EXIT CODES section': ['## Exit Codes', '| `0` | Success |', '| `1` | Failure (validation failed, sync check failed, invalid config) |', '| `2` | Error (git command failed, file system error) |'],
         'CACHING section': ['## Caching', '**Cache key**: Git tree hash of your tracked + untracked files', '**Cache hit**: Validation skipped (sub-second)', '**Cache miss**: Full validation runs (~60-90s)', '**Invalidation**: Any change to a file the key covers', '**Not covered**: ignored paths'],
+        'the default of an option, once': ['record no pass (default: 300)\n', 'Delete output older than N days (default: 7)\n', 'Maximum polling time in seconds (default: 600)\n', '- `--no-lock` - Run without the lock, even while another run holds it; no pass is recorded\n'],
         'repository link': ['For more details: https://github.com/jdutton/vibe-validate'],
       };
 

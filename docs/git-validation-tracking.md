@@ -4,9 +4,9 @@ vibe-validate records which steps passed or failed for which content. This page 
 
 ## The ledger
 
-Every run that executes a step appends one record to the git ref `refs/vibe-validate/ledger`. A record belongs to a **tree hash**: git's hash of all files in the working tree as they were when the run started, untracked files included and ignored files left out. It holds, for each step, how the step ended and what identifies it, and the runtime, suite, branch, commit and time of the run.
+Every run that executes a step appends one record to the git ref `refs/vibe-validate/ledger`. A record belongs to a **tree hash**: git's hash of all files in the working tree as they were when the run started, untracked files included and ignored files left out. When only line endings change and git normalises them (`core.autocrlf`, or `text` in `.gitattributes`), the hash stays the same. It holds, for each step, how the step ended and what identifies it, and the runtime, suite, branch, commit and time of the run.
 
-- **It is local.** `git push`, `git fetch` and `git clone` do not transfer it. Every clone and every CI job builds its own.
+- **It is local.** `git push`, `git fetch` and `git clone` do not transfer it. Every clone and every CI job builds its own. The exception is `git push --mirror`: it pushes every ref, this one with the extracted errors and branch names in it.
 - **All worktrees of a clone share it.** A step that passed in one worktree counts in another one with the same content.
 - **Records are only appended.** Several runs can write at the same time without losing each other's records.
 - **Errors are included.** The errors extracted from a failed step are stored with it. Variable names from `validation.cacheEnv` are stored, their values never.

@@ -459,8 +459,10 @@ function showComprehensiveHelp(program: Command): void {
     const options = cmd.options.filter(opt => !opt.flags.includes('--help'));
     if (options.length > 0) {
       console.log('**Options:**\n');
-      for (const opt of options) {
-        console.log(`- \`${opt.flags}\` - ${opt.description}`);
+      for (const { flags, description, defaultValue } of options) {
+        // As Commander's own help does; it gives a --no-x option the default true
+        const suffix = defaultValue === undefined || typeof defaultValue === 'boolean' ? '' : ` (default: ${String(defaultValue)})`;
+        console.log(`- \`${flags}\` - ${description}${suffix}`);
       }
       console.log('');
     }

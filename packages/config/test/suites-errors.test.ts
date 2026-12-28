@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 
 import { loadConfigFromFile } from '../src/loader.js';
-import { RUNSCOPE_RECIPES } from '../src/recipes.js';
+import { RUNSCOPE_RECIPE_CI, RUNSCOPE_RECIPE_LOCAL } from '../src/recipes.js';
 import { generateJsonSchema } from '../src/schema-export.js';
 import { safeValidateConfig, type VibeValidateConfig } from '../src/schema.js';
 import {
@@ -190,18 +190,6 @@ describe('spec 2.16 startup errors through the real loader', () => {
     });
   });
 
-  it('includes cycle', async () => {
-    await expectLoadError(
-      createSuitesConfig({ suites: { commit: { includes: ['default'] }, default: { includes: ['commit'] } } }),
-      'includes cycle: commit -> default -> commit',
-    );
-    await expectLoadError(
-      createSuitesConfig({ suites: { commit: { includes: ['commit'] }, default: { includes: ['commit'] } } }),
-      'includes cycle: commit -> commit',
-    );
-    await expectLoads(createSuitesConfig());
-  });
-
   it('suites: [] says "omit `suites` to place the step in `default`" exactly once', async () => {
     const phases = [createPhase('Checks', [createStep('lint', { suites: [] }), createStep('unit', { suites: ['commit'] })])];
     const message = await expectLoadError(createSuitesConfig({ phases }), 'omit `suites` to place the step in `default`');
@@ -271,9 +259,10 @@ describe('spec 2.16 startup errors through the real loader', () => {
       await expectLoads({ validation: { phases: [createPhase('Build', [steps[0]]), createPhase('Checks', [steps[1]], true)] } });
     });
 
-    it('cycle', async () => {
-      await expectLoadError(createPlainConfig([createStep('a', { needs: ['b'] }), createStep('b', { needs: ['a'] })]), 'needs cycle: a -> b -> a');
-      await expectLoadError(createPlainConfig([createStep('a', { needs: ['a'] })]), 'needs cycle: a -> a');
+    it('itself, or a step that needs it', async () => {
+      await expectLoadError(createPlainConfig([createStep('a', { needs: ['a'] })]), 'step "a" needs itself');
+      await expectLoadError({ validation: { phases: [createPhase('Checks', [createStep('a', { needs: ['a'] })], true)] } }, 'step "a" needs itself');
+      await expectLoadError(createPlainConfig([createStep('a', { needs: ['b'] }), createStep('b', { needs: ['a'] })]), 'step "a" needs "b", which runs later');
       await expectLoads(createPlainConfig([createStep('a'), createStep('b', { needs: ['a'] })]));
     });
 
@@ -352,14 +341,14 @@ describe('runScope, which suites replace', () => {
   /** A plain config whose `audit` step has the given extra keys, beside a `lint` step without them. */
   const auditConfig = (extra: Raw): Raw => createPlainConfig([createStep('audit', extra), createStep('lint')]);
 
-  it('is one error that names the steps, with the three recipes and a docs link', async () => {
+  it('is one error that names the steps, with the two recipes that replace it and a docs link', async () => {
     const message = await expectLoadError(
       createPlainConfig([createStep('audit', { runScope: 'ci' }), createStep('lint'), createStep('e2e', { runScope: 'local' })]),
       'validation.phases.0.steps.0.runScope: runScope (steps "audit", "e2e") is replaced by suites',
       'https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md',
     );
-    expect(RUNSCOPE_RECIPES).toHaveLength(3);
-    for (const recipe of RUNSCOPE_RECIPES) expect(countOccurrences(message, recipe)).toBe(1);
+    for (const recipe of [RUNSCOPE_RECIPE_CI, RUNSCOPE_RECIPE_LOCAL]) expect(countOccurrences(message, recipe)).toBe(1);
+    expect(message).not.toContain('Recipe 3');
     expect(countOccurrences(message, 'is replaced by suites')).toBe(1);
     expect(message).not.toContain('Unrecognized key');
     await expectLoads(auditConfig({}));
@@ -449,16 +438,6 @@ describe('cacheEnv (spec 2.2, 3.4)', () => {
     expect(effectiveCacheEnv(custom)).toEqual(['NET_AVAILABLE']);
     const empty = await expectLoads({ validation: { cacheEnv: [], phases: [createPhase('Checks', [createStep('lint')])] } });
     expect(effectiveCacheEnv(empty)).toEqual([]);
-  });
-});
-
-describe('2.19 recipes', () => {
-  it('each recipe loads cleanly through the real loader', async () => {
-    for (const recipe of RUNSCOPE_RECIPES) {
-      const path = await writeConfig({});
-      await writeFile(path, recipe);
-      await expect(loadConfigFromFile(path)).resolves.toBeDefined();
-    }
   });
 });
 

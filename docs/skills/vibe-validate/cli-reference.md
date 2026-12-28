@@ -92,12 +92,11 @@ Optionally creates GitHub Actions workflow
 
 **Options:**
 
-- `-t, --template <name>` - Template to use (minimal|typescript-library|typescript-nodejs|typescript-react)
+- `-t, --template <name>` - Template to use (minimal|typescript-library|typescript-nodejs|typescript-react) (default: minimal)
 - `-f, --force` - Overwrite existing configuration
 - `--dry-run` - Preview changes without writing files
 - `--setup-hooks` - Install pre-commit hook
 - `--setup-workflow` - Create GitHub Actions workflow
-- `--fix-gitignore` - No effect: vibe-validate writes no state file
 
 **Examples:**
 
@@ -432,7 +431,7 @@ Monitor PR checks with auto-polling, error extraction, and flaky test detection 
 - `--repo <owner/repo>` - Repository (default: auto-detect from git remote)
 - `--history` - Show historical runs for the PR with pass/fail summary
 - `--run-id <id>` - Watch specific run ID instead of latest (useful for testing failed runs)
-- `--timeout <seconds>` - Maximum polling time in seconds (default: 600 = 10 min)
+- `--timeout <seconds>` - Maximum polling time in seconds (default: 600)
 - `--poll-interval <seconds>` - Polling frequency in seconds (default: 10)
 - `--fail-fast` - Exit immediately on first check failure after extraction (no polling)
 
@@ -529,7 +528,7 @@ Create a new extractor plugin from template
 - `--description <desc>` - Plugin description
 - `--author <author>` - Author name and email
 - `--detection-pattern <pattern>` - Detection keyword or pattern
-- `--priority <number>` - Detection priority (higher = check first)
+- `--priority <number>` - Detection priority (higher = check first) (default: 70)
 - `-f, --force` - Overwrite existing plugin directory
 - `--dry-run` - Show which files would be created without writing anything
 

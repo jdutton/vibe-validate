@@ -53,7 +53,7 @@ PASSED suite=default tree=dac2d86c0b49 node=v24.21.0 (1 executed, 2 cached)
 |-----------|---------|
 | 0 | Passed |
 | 1 | Failed, or could not run (such as a config error) |
-| 2 | Only with `--check`: no answer yet. On 0.20: 1 |
+| 2 | Only with `--check`: no answer yet |
 | 3 | Only with `--no-wait`: another run is busy, not verified. On 0.20: 0 |
 
 ## `vv state`

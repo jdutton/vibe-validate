@@ -20,6 +20,8 @@ import {
   getTempFilename,
   readParentContext,
   buildChildContext,
+  classifyStepExit,
+  explainStepExit,
   serializeForEnv,
   PARENT_CONTEXT_ENV,
   warnOutputSkipped,
@@ -613,7 +615,9 @@ async function executeAndExtract(commandString: string, treeHash: string, explic
         stderr,
         combined: combinedOutput,
       }, exitCode);
-      const extraction = (exitCode !== 0 || rawExtraction.totalErrors > 0) ? rawExtraction : undefined;
+      // A failure without error lines, for example of a command that a signal ended, says how it ended
+      const exit = classifyStepExit({ exitCode: code, signal, stoppedBy: null, hasOutput: combinedOutput.trim() !== '', platform: process.platform });
+      const extraction = exitCode !== 0 || rawExtraction.totalErrors > 0 ? explainStepExit(exit, rawExtraction) : undefined;
 
       writeRunOutputFiles(treeHash, stdout, stderr, combinedLines)
         .then((outputFiles) => {

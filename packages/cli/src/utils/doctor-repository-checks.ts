@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import { LEDGER_REF } from '@vibe-validate/git';
-import { checkLedgerHealth, listOldRefs } from '@vibe-validate/history';
+import { checkLedgerHealth, listOldRefs, OLD_REF_IDLE_DAYS } from '@vibe-validate/history';
 
 import type { DoctorCheckResult } from '../commands/doctor.js';
 
@@ -52,8 +52,8 @@ export function checkOldHistory(): DoctorCheckResult {
     if (recent.length === 0) return { ...result, message: 'None written recently' };
     return {
       ...result,
-      message: recent.map(({ ref, ageDays }) => `a worktree or clone on 0.20.x wrote ${ref} ${ageDays} days ago`).join(LIST_ITEM),
-      suggestion: 'Upgrade vibe-validate there: this version neither reads nor writes that history, and removes it once it is idle',
+      message: recent.map(({ ref, ageDays }) => `0.20 or older wrote ${ref} ${ageDays} days ago; this version does not use it`).join(LIST_ITEM),
+      suggestion: `Nothing to do if you upgraded after that: it is deleted once nothing has written to it for ${OLD_REF_IDLE_DAYS} days. Otherwise a worktree of this clone, or a global installation, still runs the old version: upgrade it`,
     };
   } catch (error) {
     return skipped(CHECK_OLD_HISTORY, messageOf(error));

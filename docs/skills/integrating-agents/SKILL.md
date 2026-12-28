@@ -107,7 +107,7 @@ For any tool that can run shell commands and read their stdout — Codeium, Wind
 For adopters building their own orchestration (scripts, CI glue, bespoke agents), the raw contract is:
 
 - `vv validate` - exit 0 = passed, 1 = failed or not usable (for example a config error), 3 = not verified because another run is busy (only with `--no-wait`). Add `--yaml` to get the result document on stdout.
-- `vv validate --check` - runs nothing: 0 = already passed for this content, 1 = a failure is recorded, 2 = no answer yet. On 0.20 it is 0 or 1.
+- `vv validate --check` - runs nothing: 0 = already passed for this content, 1 = a failure is recorded, 2 = no answer yet.
 - `vv state` - YAML to stdout: the recorded answer for the current files. It exits 0 whenever it can report, also for a failure, so read `passed` or `verdict`, not the exit code.
 - `vv run <cmd>` — runs the wrapped command and emits the same extraction envelope.
 

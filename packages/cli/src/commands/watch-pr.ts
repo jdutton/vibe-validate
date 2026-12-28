@@ -30,8 +30,8 @@ export function registerWatchPRCommand(program: Command): void {
     .option('--repo <owner/repo>', 'Repository (default: auto-detect from git remote)')
     .option('--history', 'Show historical runs for the PR with pass/fail summary')
     .option('--run-id <id>', 'Watch specific run ID instead of latest (useful for testing failed runs)')
-    .option('--timeout <seconds>', 'Maximum polling time in seconds (default: 600 = 10 min)', parseWholeNumber, 600)
-    .option('--poll-interval <seconds>', 'Polling frequency in seconds (default: 10)', parseWholeNumber, 10)
+    .option('--timeout <seconds>', 'Maximum polling time in seconds', parseWholeNumber, 600)
+    .option('--poll-interval <seconds>', 'Polling frequency in seconds', parseWholeNumber, 10)
     .option('--fail-fast', 'Exit immediately on first check failure after extraction (no polling)')
     .action(async (prNumber: string | undefined, options: WatchPROptions) => {
       try {

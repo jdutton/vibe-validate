@@ -99,7 +99,7 @@ describe.skipIf(process.platform === 'win32')('a command that a signal kills', (
     repo.breakUnit();
     const killed = await vvRun('--force', command);
     expect(killed.exitCode).toBe(137);
-    expect(killed.result).toMatchObject({ exitCode: 137, extraction: expect.anything() });
+    expect(killed.result).toMatchObject({ exitCode: 137, extraction: { summary: expect.stringContaining('SIGKILL') } });
     expect(storedPasses()).toEqual([]);
   });
 

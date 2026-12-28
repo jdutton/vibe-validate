@@ -26,8 +26,6 @@ describe('readNoteForDisplay', () => {
 
   it('reports a note unreadable as a whole', () => {
     expect(readNoteForDisplay(Buffer.from([0xc3, 0x28]))).toEqual({ unreadable: 'not-utf8', records: [] });
-    const bytes = createNoteOf(createFullRecord());
-    expect(readNoteForDisplay(bytes, undefined, bytes.length - 1)).toEqual({ unreadable: 'too-large', records: [] });
   });
 });
 

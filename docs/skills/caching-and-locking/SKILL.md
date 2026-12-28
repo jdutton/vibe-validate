@@ -15,7 +15,7 @@ description: Use when a vibe-validate step ran again or was skipped unexpectedly
 
 For the daily validate and fix loop, see `vibe-validate:vv-validate-dev-loop`. For the configuration keys, see `vibe-validate:setting-up-projects`.
 
-This page describes 0.21. On 0.20 the unit is the whole run instead of the step: results are git notes, there are no suites, and `--check` and `--no-wait` have other exit codes (noted below). `vv --version` tells you which one you have.
+This page describes 0.21. On 0.20 the unit is the whole run instead of the step: results are git notes, there are no suites, and `--no-wait` has another exit code (noted below). `vv --version` tells you which one you have.
 
 ## How results are reused
 
@@ -25,7 +25,7 @@ A recorded pass counts when all three match:
 
 | Part | What it is |
 |------|------------|
-| Content | The git tree hash of the working tree: tracked files plus untracked files that are not ignored. Timestamps and branch names do not matter. Submodule contents count. |
+| Content | The git tree hash of the working tree: tracked files plus untracked files that are not ignored. Timestamps and branch names do not matter, nor do line endings where git normalises them (`core.autocrlf` or `text` in `.gitattributes`). Submodule contents count. |
 | Step | Its name, command, working directory, `env` and `continueOnError`. Changing `timeout`, `description`, `needs`, `suites` or the phase does not make a recorded pass useless, but editing the config file changes the content. |
 | Runtime | Node and bun versions, operating system, CPU architecture, C library, and the value of each variable in `validation.cacheEnv` (default `CI` and `NODE_ENV`). |
 
@@ -37,7 +37,7 @@ What follows from this:
 - **Going back to earlier content is free.** Switch branches, revert or commit: if the files are the same, the passes still count.
 - **A step that did not run is never reported as passed.** A run ends as `PASSED`, `FAILED` or `NOT VERIFIED`. The last one means that vv has no answer.
 
-Results live in one git ref, `refs/vibe-validate/ledger`. It is local to the clone and shared by its worktrees. It is not pushed or fetched, so CI and your colleagues have their own.
+Results live in one git ref, `refs/vibe-validate/ledger`. It is local to the clone and shared by its worktrees. It is not pushed or fetched, so CI and your colleagues have their own. Only `git push --mirror` sends it along, with the extracted errors and branch names in it.
 
 ## Read what happened
 
@@ -54,7 +54,7 @@ The verdict line sums it up:
 PASSED suite=default tree=dac2d86c0b49 node=v24.21.0 (1 executed, 2 cached)
 ```
 
-`vv validate --check` exits 0 when every step of the suite has a recorded pass, 1 when a failure is recorded, and 2 when there is no answer yet. On 0.20 it exits 1 for both of the last two.
+`vv validate --check` exits 0 when every step of the suite has a recorded pass, 1 when a failure is recorded, and 2 when there is no answer yet.
 
 ## A step ran again
 
@@ -111,10 +111,10 @@ To switch locking off for a project whose steps never disturb each other, set `l
 A hook that must never make somebody wait uses `--no-wait`. Exit code 3 then means "another run is busy, nothing was verified". Let that through only where the check is a convenience:
 
 ```bash
-npx vibe-validate validate --no-wait
-status=$?
-[ "$status" -eq 3 ] && exit 0   # busy: not verified, do not block
-exit "$status"
+rc=0
+npx vibe-validate validate --no-wait || rc=$?
+[ "$rc" -eq 3 ] && exit 0   # busy: not verified, do not block
+exit "$rc"
 ```
 
 Do not do this in a gate that others rely on, such as CI.

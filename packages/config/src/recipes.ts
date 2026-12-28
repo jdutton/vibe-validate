@@ -1,8 +1,8 @@
 /**
- * The three recipes that replace `runScope`
+ * The recipes of the migration page
  *
- * The `runScope` startup error prints them, and tests load each through the
- * real loader and check the selection its comment states.
+ * The `runScope` startup error prints the two that replace it, and tests load
+ * each through the real loader and check the selection its comment states.
  */
 
 /** Recipe 1, replaces `runScope: ci`. */
@@ -40,7 +40,7 @@ hooks: { preCommit: { suite: default } }
 ci: { suite: full }
 `;
 
-/** Recipe 3, two tiers: a commit set and everything else in `default`. */
+/** Recipe 3, two tiers: a commit set and everything else in `default`. It replaces no `runScope`, so only the migration page shows it. */
 export const RUNSCOPE_RECIPE_TWO_TIERS = `# Recipe 3, two tiers: the commit set is tagged commit; the rest runs in default, locally and in CI.
 # Selects commit = build, typecheck, lint, duplication, unit tests; default = all eight.
 validation:
@@ -63,11 +63,10 @@ hooks: { preCommit: { suite: commit } }
 ci: { suite: default }
 `;
 
-/** All three recipes. */
+/** The recipes that replace `runScope`. */
 export const RUNSCOPE_RECIPES: readonly string[] = [
   RUNSCOPE_RECIPE_CI,
   RUNSCOPE_RECIPE_LOCAL,
-  RUNSCOPE_RECIPE_TWO_TIERS,
 ];
 
 /** Where the migration guide lives. */

@@ -43,20 +43,6 @@ function expectRoundTrip(input: Record<string, unknown>): void {
   expect(expectRecord(serializeRecord(input as LedgerRecord))).toEqual(input);
 }
 
-/** A backslash, built from its code point so no source text holds an escape an editor could decode. */
-const BACKSLASH = String.fromCodePoint(92);
-
-/** A JSON key token spelling every character of `key` as a \uXXXX escape. */
-function unicodeEscapedKey(key: string): string {
-  const escaped = [...key].map(c => `${BACKSLASH}u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`);
-  return `"${escaped.join('')}"`;
-}
-
-/** Replaces the closing brace of a record's JSON with extra raw members. */
-function jsonWithRawMembers(raw: string, record: Record<string, unknown> = createFullRecord()): string {
-  return `${JSON.stringify(record).slice(0, -1)},${raw}}`;
-}
-
 describe('parseNoteForDecision: schema parity round trips (3.4)', () => {
   it.each(KNOWN_OUTCOMES)('round-trips a step with outcome %s', (outcome) => {
     expectRoundTrip(createFullRecord({ steps: [createStepEntry({ outcome })] }));
@@ -108,62 +94,10 @@ describe('parseNoteForDecision: blocking lines (2.3)', () => {
   });
 });
 
-describe('parseNoteForDecision: duplicate keys', () => {
-  it('blocks a duplicate top-level key (JSON.parse would keep the last)', () => {
-    expectBlocking(jsonWithRawMembers('"v":1'), 'duplicate-key');
-  });
-
-  it('blocks a duplicate v spelled with a unicode escape', () => {
-    const member = `${unicodeEscapedKey('v')}:1`;
-    expect(member).toBe(`"${BACKSLASH}u0076":1`);
-    expectBlocking(jsonWithRawMembers(member), 'duplicate-key: v');
-  });
-
-  it('blocks a duplicate runId spelled with unicode escapes', () => {
-    const member = `${unicodeEscapedKey('runId')}:"other"`;
-    expect(member.startsWith(`"${BACKSLASH}u0072${BACKSLASH}u0075`)).toBe(true);
-    expectBlocking(jsonWithRawMembers(member), 'duplicate-key: runId');
-  });
-
-  it('blocks a duplicate key inside a nested object', () => {
-    const step = JSON.stringify(createStepEntry()).slice(0, -1) + ',"outcome":"passed"}';
-    const record = JSON.stringify(createFullRecord({ steps: [] })).replace('"steps":[]', `"steps":[${step}]`);
-    expectBlocking(record, 'duplicate-key');
-  });
-
-  it('blocks a duplicate key in an object nested in an array in an object', () => {
-    expectBlocking(jsonWithRawMembers('"futureField":{"list":[{"a":1,"a":2}]}'), 'duplicate-key');
-  });
-
-  it('accepts the same key in sibling objects', () => {
-    const record = createFullRecord({ steps: [createStepEntry(), createStepEntry({ name: 'lint' })] });
-    expect(expectRecord(JSON.stringify(record)).steps).toHaveLength(2);
-  });
-
-  it('ignores key-like text inside string values', () => {
-    const record = createFullRecord({ writerVersion: String.raw`"v":1, "runId": "x" \" , {"tree":1}` });
-    expectRecord(JSON.stringify(record));
-  });
-
-  it('ignores a string value equal to an earlier key', () => {
-    expectRecord(JSON.stringify(createFullRecord({ futureField: 'runId', other: ['v', 'tree'] })));
-  });
-
-  it('blocks a __proto__ key', () => {
-    expectBlocking(jsonWithRawMembers('"futureField":{"__proto__":{"x":1}}'), 'forbidden-key');
-  });
-});
-
 describe('parseNoteForDecision: whole-note and line handling', () => {
   it('reports a non-UTF-8 note as unreadable', () => {
     const bytes = Buffer.concat([createNoteOf(createFullRecord()), Buffer.from([0x0a, 0xff, 0xfe, 0x0a])]);
     expect(parseNoteForDecision(bytes, TREE)).toEqual({ kind: 'unreadable', cause: 'not-utf8' });
-  });
-
-  it('reports a note one byte over a lowered limit as unreadable, and one at the limit as readable', () => {
-    const bytes = createNoteOf(createFullRecord());
-    expect(parseNoteForDecision(bytes, TREE, bytes.length - 1)).toEqual({ kind: 'unreadable', cause: 'too-large' });
-    expect(parseNoteForDecision(bytes, TREE, bytes.length).kind).toBe('lines');
   });
 
   it(String.raw`reads a CRLF line {"v":1,...}\r as a record`, () => {

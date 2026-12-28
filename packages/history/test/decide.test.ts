@@ -181,20 +181,14 @@ describe('decide: 2.4 table rows', () => {
     });
   });
 
-  it('2.4 row: step entry for f, passed, scope full covers f by runId', () => {
+  it('2.4 row: step entry for f, passed, covers f by runId', () => {
     const decision = expectHit(decide(createRequest(), noteOf(passF1('run-pass'))));
     expect(decision.covered.get(F1)).toEqual({ runId: 'run-pass', finishedAt: '2026-11-13T10:23:12Z', outcome: 'passed' });
   });
 
-  it('2.4 row: step entry for f, failed-advisory, scope full covers f', () => {
+  it('2.4 row: step entry for f, failed-advisory, covers f', () => {
     const decision = expectHit(decide(createRequest(), noteOf(createRun('run-adv', [createStep(F1, 'failed-advisory')]))));
     expect(decision.covered.get(F1)?.outcome).toBe('failed-advisory');
-  });
-
-  it('2.4 row: same, other scope is skipped', () => {
-    const scoped = createRun('run-scoped', [createStep(F1, 'passed', { scope: 'affected(main)' })]);
-    const decision = decide(createRequest(), noteOf(passF1('run-full'), scoped));
-    expectCoveredBy(expectHit(decision), F1, 'run-full');
   });
 
   it('2.4 row: exhausted with a skipped other-key record for f gives runtime-mismatch (<components>)', () => {
@@ -216,7 +210,7 @@ describe('decide: 2.4 table rows', () => {
     const minimal = createMinimalRecord({
       runtimeKey: KEY_B,
       runtime,
-      steps: [{ fingerprint: F1, name: 'unit tests', phase: 'Checks', outcome: 'failed', scope: 42, extraction: null }],
+      steps: [{ fingerprint: F1, name: 'unit tests', phase: 'Checks', outcome: 'failed', without: 42, extraction: null }],
     });
     const decision = decide(createRequest(), noteOf(minimal));
     expectUncovered(decision, F1, { code: 'runtime-mismatch', components: 'no runtime recorded' });
@@ -226,7 +220,7 @@ describe('decide: 2.4 table rows', () => {
     const minimal = createMinimalRecord({
       runtime: null,
       submodules: MAP_M1,
-      steps: [{ fingerprint: F1, name: 'unit tests', phase: 'Checks', outcome: 'passed', scope: { full: true }, extraction: 7 }],
+      steps: [{ fingerprint: F1, name: 'unit tests', phase: 'Checks', outcome: 'passed', without: { build: true }, extraction: 7 }],
     });
     const decision = decide(createRequest(), noteOf(minimal));
     expectUncovered(decision, F1, { code: 'never-ran' });
@@ -354,20 +348,14 @@ describe('decide: 3.1 mutants', () => {
 
   it('3.1 mutant: decide() treats an unreadable note as never-ran plus older lines', () => {
     const lines = [redF1('run-1'), passF1('run-2'), passF1('run-3')].map(serializeLine);
-    const bytes = createNote(...lines);
-    const decision = decide(createRequest(), { kind: 'bytes', bytes }, bytes.length - 1);
+    const bytes = Buffer.concat([createNote(...lines), Buffer.from([0xff])]);
+    const decision = decide(createRequest(), { kind: 'bytes', bytes });
     expectUncovered(decision, F1, { code: 'unreadable-note', hint: `vv history prune --tree ${TREE}` });
   });
 
   it('3.1 mutant: unknown outcome treated as a pass', () => {
     const decision = decide(createRequest(), noteOf(createRun('run-odd', [createStep(F1, 'vacuous-zx81')])));
     expectUncovered(decision, F1, { code: 'failed', runId: 'run-odd', outcome: 'vacuous-zx81' });
-  });
-
-  it('3.1 mutant: a scoped pass covers', () => {
-    const scoped = createRun('run-scoped', [createStep(F1, 'passed', { scope: 'affected(x)' })]);
-    const decision = decide(createRequest(), noteOf(scoped));
-    expectUncovered(decision, F1, { code: 'never-ran' });
   });
 
   it('3.1 mutant: reader orders by startedAt', () => {

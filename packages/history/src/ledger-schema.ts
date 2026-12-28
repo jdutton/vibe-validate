@@ -3,21 +3,14 @@
  *
  * Each note under `refs/vibe-validate/ledger` holds one record per line, each
  * a JSON object. This one schema serves the writer and both readers. Bump
- * `v` (and add a new schema) only when an older reader could misread a pass.
+ * `v` (and add a new schema) only when an older reader could misread a pass,
+ * for example one that holds for a part of the step only.
  *
  * @packageDocumentation
  */
 
 import { CommandExecutionSchema, OutputFilesSchema, RuntimeSchema } from '@vibe-validate/core';
 import { z } from 'zod';
-
-/**
- * The largest note read as a whole (8 MiB), re-exported from the git
- * plumbing so there is one source of truth; readers accept a lower limit for
- * tests. A live re-export rather than a copy read at load time, so callers
- * that mock `@vibe-validate/git` without this constant still load the module.
- */
-export { LEDGER_NOTE_MAX_BYTES as MAX_NOTE_BYTES } from '@vibe-validate/git';
 
 /** The record version this reader and writer understand. A higher `v` is blocking. */
 export const LEDGER_RECORD_VERSION = 1;
@@ -53,10 +46,6 @@ const MinimalStepEntrySchema = z
 /** One executed step in a full record. */
 export const LedgerStepEntrySchema = MinimalStepEntrySchema.extend({
   durationSecs: z.number().nonnegative(),
-  /** `full`; `affected(<base>)` reserved. */
-  scope: z.string(),
-  /** `executed`; `tool-replayed` reserved. */
-  provenance: z.string(),
   /** Earlier steps the suite left out although this one may read their output: a pass does not count where one of them is requested. */
   without: z.array(z.string()).optional(),
   /** Failed steps only: core's step fields. */

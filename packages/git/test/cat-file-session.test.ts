@@ -1,5 +1,5 @@
 /**
- * Unit tests for the `cat-file --batch` session and its response parser, with
+ * Unit tests for the `cat-file --batch` session, with
  * `spawn` stubbed by an in-memory cat-file. Real-git behaviour is pinned in
  * ledger-plumbing.integration.test.ts.
  */
@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { openCatFileSession, parseBatchResponse } from '../src/cat-file-session.js';
+import { openCatFileSession } from '../src/cat-file-session.js';
 import { GIT_TIMEOUT } from '../src/git-executor.js';
 
 import { stubNextSpawn, type FakeObject } from './helpers/fake-cat-file.js';
@@ -28,43 +28,6 @@ function blob(text: string, oid = OID): FakeObject {
 
 beforeEach(() => {
   vi.mocked(spawn).mockReset();
-});
-
-describe('parseBatchResponse', () => {
-  it('returns null until the header line is complete', () => {
-    expect(parseBatchResponse(Buffer.from(`${OID} blob 3`))).toBeNull();
-  });
-
-  it('returns null until the content and its trailing newline have arrived', () => {
-    expect(parseBatchResponse(Buffer.from(`${OID} blob 3\nab`))).toBeNull();
-    expect(parseBatchResponse(Buffer.from(`${OID} blob 3\nabc`))).toBeNull();
-  });
-
-  it('parses a missing response and reports the bytes consumed', () => {
-    const buf = Buffer.from('refs/x:ab/cd missing\nrest');
-    expect(parseBatchResponse(buf)).toEqual({
-      response: { kind: 'missing', name: 'refs/x:ab/cd' },
-      consumed: 'refs/x:ab/cd missing\n'.length,
-    });
-  });
-
-  it('parses an object with binary content exactly', () => {
-    const content = Buffer.from([0x0a, 0xff, 0x0d, 0x00]);
-    const buf = Buffer.concat([Buffer.from(`${OID} blob 4\n`), content, Buffer.from('\nnext')]);
-    const parsed = parseBatchResponse(buf);
-    expect(parsed?.consumed).toBe(buf.length - 'next'.length);
-    expect(parsed?.response).toMatchObject({ kind: 'object', oid: OID, type: 'blob' });
-    expect(parsed?.response.kind === 'object' && parsed.response.content.equals(content)).toBe(true);
-  });
-
-  it('rejects a header it does not understand', () => {
-    expect(() => parseBatchResponse(Buffer.from('what is this\n'))).toThrow(/unexpected cat-file response/);
-    expect(() => parseBatchResponse(Buffer.from(`${OID} blob -1\n`))).toThrow(/unexpected cat-file response/);
-  });
-
-  it('rejects an object not followed by a newline', () => {
-    expect(() => parseBatchResponse(Buffer.from(`${OID} blob 1\naX`))).toThrow(/unexpected cat-file response/);
-  });
 });
 
 describe('openCatFileSession', () => {

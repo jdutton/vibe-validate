@@ -6,21 +6,31 @@ That closes several cases in which older versions reported a pass for code that 
 
 ## What to do
 
-Work through these in order. Most projects need only the first.
+Work through these in order. Many projects need only the first.
 
-### 1. Update, and expect one full run
+### 1. Update, and check the configuration
 
-If no step in your configuration has `runScope`, it keeps working as it is. Results of older versions are not read, so every step runs once more in each clone.
-
-Update everyone who shares a clone, and any global installation, at about the same time. 0.20 and 0.21 use different lock files, so they do not wait for each other.
-
-Then run:
+Update vibe-validate, then run:
 
 ```bash
-npx vibe-validate doctor
+npx vibe-validate config --validate
 ```
 
-Consider declaring `needs` on your steps. Only steps without a pass run now, but vibe-validate stores results and not build output, so a step must not run on a `dist/` that other content left there. As long as steps do not say what they need, the steps before and after one that has to run also run again. That is safe and slow. `needs: [build]` runs only the build again, and `needs: []`, for example on lint, nothing. See [`needs`](skills/setting-up-projects/configuration-reference.md#needs).
+This lists what 0.21 refuses:
+
+- `runScope` on a step: continue with step 2.
+- Two steps with the same name, also in different phases, and step names that start with `vv:`. Rename them.
+- A shell operator such as `&&` in `ci.dependencyLockCheck.command`, which runs without a shell. Put the commands in a script.
+
+Three settings were accepted before but did nothing, and now act. Look for them yourself:
+
+- `timeout` on a step or phase, in milliseconds. A step that takes longer is stopped and fails.
+- `failFast: false`. The steps after a failed one still run.
+- `continueOnError: true` on a step. Its failure no longer fails the run.
+
+If you have none of these, the configuration works as it is.
+
+Update everyone who shares a clone, and any global installation, at about the same time: 0.20 and 0.21 use different lock files and do not wait for each other. Results of older versions are not read, so every step runs once more in each clone.
 
 ### 2. Replace `runScope` with suites
 
@@ -35,9 +45,9 @@ npm run validate -- --suite full   # npm needs the --
 pnpm validate --suite full         # pnpm, yarn and bun do not
 ```
 
-If `generate-workflow` made your workflow, set `ci.suite` and run `npx vibe-validate generate-workflow` again.
+If `generate-workflow` made your workflow, set `ci.suite` and run `npx vibe-validate generate-workflow` again. `npx vibe-validate doctor` names CI lines that validate without the suite in `ci.suite`.
 
-`CI` still matters in one way: a pass is valid only for the values of `CI` and `NODE_ENV` it was recorded with. A script that runs `CI=1 vibe-validate validate` to change how a test runner behaves therefore records passes that a plain local run cannot use. Set the variable on the step instead:
+`CI` still matters in one way: a pass counts only where `CI` and `NODE_ENV` have the same values. A script that runs `CI=1 vibe-validate validate` to change how a test runner behaves therefore records passes that a plain local run cannot use. Set the variable on the step instead:
 
 <!-- config:partial -->
 ```yaml
@@ -73,19 +83,42 @@ exit "$rc"
 
 | Your script | Before | Now |
 |---|---|---|
-| Reads the exit code of `validate --check` | `1` when nothing was recorded | `2` when nothing answers for this content, `1` only for a recorded failure |
 | Runs `validate --no-wait` | `0` when another run held the lock | `3`, see above |
 | Starts a command with `vibe-validate run` | `0` when a signal ended the command, for example when it ran out of memory | `128` plus the signal number |
-| Reads the steps in `--yaml` output | Every step has `command`, `exitCode` and `passed` | Only steps that ran have them. Read `provenance` (`executed`, `cached`, `not-run`, `uncovered`) and `outcome` |
-| Looks for failed steps with `passed: false` | Also matched steps that fail-fast had stopped | Take steps whose `outcome` is `failed`, `killed` or `timed-out` |
-| Decides from `passed` in the result | Passed or failed | Also read `verdict`: `passed`, `failed` or `not-verified` |
-| Reads `state --yaml --verbose` | Summary and YAML both on stdout | YAML on stdout, summary on stderr |
-| Reads `result.summary` in `history list --yaml` | Present | Gone; read `verdict` |
+| Passes `vibe-validate run` an unknown option before the command, or a command with `--version` | `0`, and the command did not run | An unknown option is an error with exit code `1`. Options after the command belong to the command |
 | Reads the exit code of `doctor --yaml` | `0` even when a check failed | `1` when a check failed, as without `--yaml` |
-| Passes an unknown option to `vibe-validate run`, or no command | Usage and `0`, nothing ran | An error and `1`. Options after the command still belong to the command |
-| Reads `doctor --yaml` | A skipped check had `passed: true` | `passed: false` and `skipped: true` |
+| Reads the checks in `doctor --yaml` | A skipped check had `passed: true` | `passed: false` and `skipped: true` |
+| Decides from `passed` in the result | Passed or failed | Also read `verdict`: `passed`, `failed` or `not-verified` |
+| Reads the steps in the output of `validate --yaml` or `state` | Every step had `command`, `exitCode` and `passed` | Only steps that ran in this run have them. Read `provenance` (`executed`, `cached`, `not-run`, `uncovered`) and `outcome` |
+| Reads the steps in `history list --yaml` or `history show --yaml` | Every step had `command` and `exitCode` | Only the steps that ran are listed, without these two. Read `passed` and `outcome` |
+| Looks for failed steps with `passed: false` | Also matched steps that fail-fast had stopped | Take steps whose `outcome` is `failed`, `killed` or `timed-out` |
 | Calls `history prune --older-than 90d` | Accepted | Refused; write `90` |
-| Reads `refs/notes/vibe-validate/validate` | Holds the history | Not written any more; use `vibe-validate history` or `state --yaml` |
+| Calls `history prune --older-than 90` with `--all` or `--run` | The number was ignored and everything deleted | Refused |
+| Calls `init --fix-gitignore` | Accepted; vibe-validate has no state file to ignore | Refused; remove the option |
+| Reads `refs/notes/vibe-validate/validate` | Holds the history | Not written any more; use `vibe-validate history` or `state` |
+
+In `validate --yaml`, `recording.recorded` is new. It says whether the results of this run were stored: `all`, `some` (not the passes of steps that depend on a step that did not pass), `failures-only` or `none`.
+
+### 6. Optional: declare `needs`, to run less
+
+vibe-validate stores results, not build output, and a step must not run on a `dist/` that other content left there. So when a step has to run, the steps it depends on run again too. As long as a step does not say what it needs, that is every step before it.
+
+<!-- config:partial -->
+```yaml
+validation:
+  phases:
+    - name: Checks
+      parallel: true
+      steps:
+        - { name: lint, command: npm run lint }
+        - { name: build, command: npm run build }
+    - name: Tests
+      steps:
+        - { name: unit tests, command: npm run test:unit, needs: [build] }
+        - { name: integration tests, command: npm run test:integration, needs: [build] }
+```
+
+If only the integration tests failed, the next run repeats `build` and `integration tests`. Without the two `needs`, it repeats all four steps. `needs: []` means that a step reads no output of another one. Do not leave out a step that is needed: vibe-validate cannot find out. See [`needs`](skills/setting-up-projects/configuration-reference.md#needs).
 
 ## Replacing `runScope`
 
@@ -130,7 +163,7 @@ hooks: { preCommit: { suite: default } }
 ci: { suite: full }
 ```
 
-The third recipe is not a replacement. It shows what suites add: a small set of checks for each commit, and everything else in `default`. Steps that passed for the commit are not run again, except those that a step still to run depends on, here `build`.
+The third recipe is an example of what suites add, not a replacement: a small set of checks for each commit, and everything else in `default`. Steps that passed for the commit are not run again, except those that a step still to run depends on, here `build`.
 
 <!-- config:example -->
 ```yaml
@@ -160,16 +193,9 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 
 ## Other changes you may notice
 
-### Configuration
-
-- `validation.failFast: false`, `continueOnError` and `timeout` now do what they say. A step that exceeds its `timeout`, or that of its phase, is stopped and fails. There is no default timeout.
-- Two steps with the same name are an error, and so is a step name that starts with `vv:`.
-- All mistakes in a configuration are reported at once.
-- `validation.cacheEnv` lists the environment variables whose values a pass depends on. The default is `[CI, NODE_ENV]`, and a list of your own replaces it. Only the names are stored, never the values.
-
 ### Validating
 
-- A pass is valid only for the exact Node.js version, Bun version, platform and architecture it was recorded with. After a Node.js update, everything runs once more.
+- A pass is valid only for the exact Node.js version, Bun version, platform and architecture it was recorded with, and for the values of the environment variables in `validation.cacheEnv` (default `CI` and `NODE_ENV`). After a Node.js update, everything runs once more.
 - A step that did not run is never reported as passed. The last line of a run says `PASSED`, `FAILED` or `NOT VERIFIED`, and why passes were not recorded.
 - No pass is recorded when files changed during the run, with `--no-lock`, when the wait for another run took too long, or for a step when one it depends on did not pass. Failures are recorded.
 - Commands refuse options and arguments they do not know. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it. In npm scripts, options need the `--` shown above.
@@ -192,8 +218,6 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 - `vibe-validate run` caches a pass only when the command left the working tree unchanged, and never caches a command that itself starts vibe-validate.
 - `vibe-validate cleanup-temp` also deletes the output of `validate` and `pre-commit`, and works below `VV_TEMP_DIR` when that is set. An empty `VV_TEMP_DIR` counts as not set.
 - `vibe-validate cleanup` uses the default branch of the remote, whatever its name. Branches merged into a default branch that is not `main` are now deleted, and that default branch itself never is.
-- `history prune` refuses `--older-than` together with `--all` or `--run`. It used to ignore the number and delete everything.
-- `doctor` fails when the recorded results cannot be read, and names CI lines that validate without the suite in `ci.suite`.
 
 ## Changes to the packages
 

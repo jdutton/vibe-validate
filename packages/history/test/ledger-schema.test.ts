@@ -1,4 +1,3 @@
-import { LEDGER_NOTE_MAX_BYTES } from '@vibe-validate/git';
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -7,7 +6,6 @@ import {
   LEDGER_RECORD_VERSION,
   LedgerRecordSchema,
   LedgerStepEntrySchema,
-  MAX_NOTE_BYTES,
   serializeRecord,
   type LedgerRecord,
 } from '../src/ledger-schema.js';
@@ -27,13 +25,8 @@ function expectRejected(input: unknown): void {
 describe('ledger schema constants', () => {
   it('pins the spec values', () => {
     expect(LEDGER_RECORD_VERSION).toBe(1);
-    expect(MAX_NOTE_BYTES).toBe(8 * 1024 * 1024);
     expect(KNOWN_OUTCOMES).toEqual(['passed', 'failed-advisory', 'failed', 'stopped', 'killed', 'timed-out']);
     expect(COVERING_OUTCOMES).toEqual(['passed', 'failed-advisory']);
-  });
-
-  it('shares one size cap with the git plumbing', () => {
-    expect(MAX_NOTE_BYTES).toBe(LEDGER_NOTE_MAX_BYTES);
   });
 });
 

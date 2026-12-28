@@ -63,8 +63,8 @@ describe('doctor checks of the repository', () => {
       await writeOldRef(repo.dir, 3);
       const { passed, message, suggestion } = checkOldHistory();
       expect(passed).toBe(true);
-      expect(message).toBe(`a worktree or clone on 0.20.x wrote ${OLD_REF} 3 days ago`);
-      expect(suggestion).toMatch(/upgrade/i);
+      expect(message).toBe(`0.20 or older wrote ${OLD_REF} 3 days ago; this version does not use it`);
+      expect(suggestion).toMatch(/^Nothing to do if you upgraded after that/);
       expect(gitIn(repo.dir, 'for-each-ref', OLD_REF)).not.toBe('');
     });
 

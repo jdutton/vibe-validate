@@ -61,6 +61,23 @@ describe('selectPhases', () => {
     expect(stepNames(selectPhases(config, 'default'))).toEqual([['build'], ['typecheck', 'links', 'integration']]);
   });
 
+  it('suites that include each other select the same steps', async () => {
+    const config = await load(`
+validation:
+  suites: { a: { includes: [default] }, default: { includes: [a] }, self: { includes: [self], optIn: true } }
+  phases:
+    - name: P
+      steps:
+        - { name: in-a, command: echo, suites: [a] }
+        - { name: loose, command: echo }
+        - { name: in-self, command: echo, suites: [self] }
+hooks: { preCommit: { suite: default } }
+`);
+    expect(stepNames(selectPhases(config, 'a'))).toEqual([['in-a', 'loose']]);
+    expect(stepNames(selectPhases(config, 'default'))).toEqual([['in-a', 'loose']]);
+    expect(stepNames(selectPhases(config, 'self'))).toEqual([['in-self']]);
+  });
+
   it('includes is transitive set union', async () => {
     const config = await load(`
 validation:

@@ -47,10 +47,6 @@ const LEDGER_IDENTITY = {
 const TREE_HASH = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 const OBJECT_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 
-/** The empty tree's id in each object format; git knows it without storing it. */
-const EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const EMPTY_TREE_SHA256 = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
-
 const TREE_MODE = '040000';
 /** Raw tree modes to their ls-tree form and object type. Gitlinks have no place in a ledger. */
 const RAW_MODES: Readonly<Record<string, { mode: string; type: TreeEntry['type'] }>> = {
@@ -86,8 +82,6 @@ export interface TreeEntry {
 export interface LedgerTipRead {
   /** The ledger commit, or `null` when the ref does not exist yet. */
   tip: string | null;
-  /** Object id length in hex: 40 for SHA-1 repositories, 64 for SHA-256. */
-  hashLength: 40 | 64;
   /** The tip's top tree entries (the fanout directories). */
   top: TreeEntry[];
   /** Entries of the note's fanout directory `T[0:2]`; empty when it is absent. */
@@ -114,8 +108,6 @@ export class LedgerObjectMissingError extends Error {
 export interface LedgerSession {
   /** The ledger commit the session is pinned to, or `null` with no ledger. */
   readonly tip: string | null;
-  /** Object id length in hex for this repository. */
-  readonly hashLength: 40 | 64;
   /** The tip's top tree entries; empty with no ledger. */
   readonly top: TreeEntry[];
   /**
@@ -213,9 +205,10 @@ function ledgerExists(): boolean {
  *
  * @throws Error for a malformed tree or an entry mode a ledger never holds
  */
-function parseTree(content: Buffer, hashLength: 40 | 64, oid: string): TreeEntry[] {
+function parseTree(content: Buffer, oid: string): TreeEntry[] {
   const entries: TreeEntry[] = [];
-  const idBytes = hashLength / 2;
+  // A tree names its entries by ids as long as its own, in SHA-1 and SHA-256 repositories
+  const idBytes = oid.length / 2;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let offset = 0;
   while (offset < content.length) {
@@ -259,18 +252,11 @@ async function requestTree(session: CatFileSession, oid: string, what: string): 
   return read.bytes;
 }
 
-/** The hash length of a repository with no ledger, from which empty tree it knows. */
-async function probeHashLength(session: CatFileSession): Promise<40 | 64> {
-  if ((await session.request(EMPTY_TREE_SHA1)).kind === 'object') return 40;
-  if ((await session.request(EMPTY_TREE_SHA256)).kind === 'object') return 64;
-  throw new Error('cannot determine the repository object format: neither empty tree id is known');
-}
-
 /** Resolve the ledger tip and its top tree in an open session. */
-async function readTip(session: CatFileSession): Promise<{ tip: string | null; hashLength: 40 | 64; top: TreeEntry[] }> {
+async function readTip(session: CatFileSession): Promise<{ tip: string | null; top: TreeEntry[] }> {
   let head = await session.request(LEDGER_REF);
   if (head.kind === 'missing') {
-    if (!ledgerExists()) return { tip: null, hashLength: await probeHashLength(session), top: [] };
+    if (!ledgerExists()) return { tip: null, top: [] };
     // The first run to record anything may have made the ledger just now
     head = await session.request(LEDGER_REF);
     if (head.kind === 'missing') throw new Error(`${LEDGER_REF} cannot be read: objects it names are missing`);
@@ -278,20 +264,18 @@ async function readTip(session: CatFileSession): Promise<{ tip: string | null; h
   // Requested without a cap, so a commit is never `oversize`.
   if (head.kind !== 'object' || head.type !== 'commit') throw new Error(`${LEDGER_REF} is not a commit (${head.type})`);
   const tip = head.oid;
-  const hashLength = tip.length === 64 ? 64 : 40;
   const treeLine = /^tree ([0-9a-f]+)\n/.exec(head.content.toString('latin1'));
   if (!treeLine?.[1]) throw new Error(`ledger commit ${tip} names no tree`);
   const topOid = treeLine[1];
-  const top = parseTree(await requestTree(session, topOid, 'top tree'), hashLength, topOid);
-  return { tip, hashLength, top };
+  const top = parseTree(await requestTree(session, topOid, 'top tree'), topOid);
+  return { tip, top };
 }
 
 /**
  * Open a `cat-file --batch` session pinned to the current ledger tip: one
  * request resolves `refs/vibe-validate/ledger`, then everything else is read by
  * the object ids that commit names, so a ref moved meanwhile changes nothing
- * the session returns. With no ledger, `tip` is `null`, `top` is empty and the
- * hash length comes from which empty tree id the repository knows.
+ * the session returns. With no ledger, `tip` is `null` and `top` is empty.
  *
  * @returns The session; callers must `close()` it
  * @throws Error when the ledger's commit is missing
@@ -306,16 +290,15 @@ export async function openLedgerSession(): Promise<LedgerSession> {
     await session.close();
     throw error;
   }
-  const { tip, hashLength, top } = tipRead;
+  const { tip, top } = tipRead;
   return {
     tip,
-    hashLength,
     top,
     async readSubtree(dir: string): Promise<TreeEntry[]> {
       const entry = top.find((candidate) => candidate.name === dir);
       if (!entry) return [];
       if (entry.type !== 'tree') throw new Error(`ledger entry ${dir} is not a tree`);
-      return parseTree(await requestTree(session, entry.oid, `subtree ${dir}`), hashLength, entry.oid);
+      return parseTree(await requestTree(session, entry.oid, `subtree ${dir}`), entry.oid);
     },
     readBlob(oid: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): Promise<BlobRead> {
       return requestObject(session, oid, 'blob', 'blob', maxBytes);
@@ -370,7 +353,7 @@ export async function readLedgerObjects(tree: string): Promise<LedgerTipRead> {
     // Unreachable with an infinite cap; thrown rather than read as "no note".
     if (read?.kind === 'oversize') throw new Error(`ledger note ${path.dir}/${path.file} reported oversize without a cap`);
     const noteBytes = read ? read.bytes : null;
-    return { tip: session.tip, hashLength: session.hashLength, top: session.top, sub, noteBytes };
+    return { tip: session.tip, top: session.top, sub, noteBytes };
   } finally {
     await session.close();
   }

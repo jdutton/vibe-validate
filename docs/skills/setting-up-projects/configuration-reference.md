@@ -147,7 +147,7 @@ A step that passed in one suite is skipped in another for the same content. Afte
 - `default` must be declared.
 - `hooks.preCommit.suite` must be set, also when you do not use the hook. This makes it a decision, not an accident, what a commit is checked against.
 - Every other suite must be included by `default`, directly or indirectly, or have `optIn: true`. `optIn` says that you know a plain `vibe-validate validate` does not cover the suite.
-- Each suite must select at least one step, and `includes` must not go in a circle.
+- Each suite must select at least one step.
 - Names consist of letters, digits, `-` and `_`, and start with a letter or digit.
 
 **Who uses which suite**
@@ -170,7 +170,24 @@ When a step has to run, the steps it depends on run first, and the steps that de
 
 A step with `continueOnError` may fail: later steps then run and their passes are recorded all the same.
 
-So declare `needs` to make a run after a failure, or after a smaller suite, as short as possible: `needs: []` on steps such as lint, `needs: [build]` on steps that read build output. The output of a run names the steps where it would help. Do not leave out a step that is needed: vv cannot find out.
+So declare `needs` to make a run after a failure, or after a smaller suite, as short as possible: `[build]` on steps that read build output, `[]` on steps that read none. The output of a run names the steps where it would help. Do not leave out a step that is needed: vv cannot find out.
+
+<!-- config:partial -->
+```yaml
+validation:
+  phases:
+    - name: Checks
+      parallel: true
+      steps:
+        - { name: lint, command: npm run lint }
+        - { name: build, command: npm run build }
+    - name: Tests
+      steps:
+        - { name: unit tests, command: npm run test:unit, needs: [build] }
+        - { name: integration tests, command: npm run test:integration, needs: [build] }
+```
+
+If only the integration tests failed, the next run repeats `build` and `integration tests`. Without the two `needs`, it repeats all four steps.
 
 "Before it" counts only the steps of the suite that runs. If a step reads the output of a step that is not in its suite, name that step in `needs`; it is then added. Otherwise the step reads whatever is there, and its pass counts only in suites that leave the other step out too.
 

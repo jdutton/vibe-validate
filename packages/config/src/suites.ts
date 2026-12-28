@@ -269,7 +269,6 @@ function findSuiteDeclarationIssues(view: RawConfigView): ConfigIssue[] {
     ...findHookSuiteMissingIssues(view),
     ...findDefaultSuiteIssues(view, suites),
     ...findEmptySuiteIssues(view, suites),
-    ...findIncludesCycleIssues(suites),
   ];
 }
 
@@ -333,48 +332,13 @@ function findEmptySuiteIssues(view: RawConfigView, suites: DeclaredSuites): Conf
   });
 }
 
-function findIncludesCycleIssues(suites: DeclaredSuites): ConfigIssue[] {
-  const edges = (name: string): string[] => (suites.get(name)?.includes ?? []).filter((included) => suites.has(included));
-  return findCycles([...suites.keys()], edges).map((cycle) => ({
-    path: [...SUITES_PATH, cycle[0], 'includes'],
-    message: `validation.suites includes cycle: ${cycle.join(' -> ')}`,
-  }));
-}
-
-/** A cycle as found on the walk's stack, rotated to start at its earliest node in `nodes` order, then closed. */
-function canonicalCycle(loop: string[], nodes: string[]): string[] {
-  const rank = (node: string): number => nodes.indexOf(node);
-  const startIndex = loop.reduce((best, node, index) => (rank(node) < rank(loop[best]) ? index : best), 0);
-  const rotated = [...loop.slice(startIndex), ...loop.slice(0, startIndex)];
-  return [...rotated, rotated[0]];
-}
-
-/**
- * Cycles found by a depth-first walk, each reported once; every strongly
- * connected group with a cycle yields at least one.
- */
-function findCycles(nodes: string[], edges: (node: string) => string[]): string[][] {
-  const cycles = new Map<string, string[]>();
-  const done = new Set<string>();
-  const visit = (node: string, stack: string[]): void => {
-    const at = stack.indexOf(node);
-    if (at >= 0) {
-      const cycle = canonicalCycle(stack.slice(at), nodes);
-      cycles.set(cycle.join('\u0000'), cycle);
-      return;
-    }
-    if (done.has(node)) return;
-    for (const next of edges(node)) visit(next, [...stack, node]);
-    done.add(node);
-  };
-  for (const node of nodes) visit(node, []);
-  return [...cycles.values()];
-}
-
-/** The ordering error for one `needs` entry naming a known step other than itself, if any. */
+/** The ordering error for one `needs` entry naming a known step, if any; it also rules out every cycle. */
 function needsOrderIssue(view: RawConfigView, step: RawStep, target: RawStep, path: Path): ConfigIssue | undefined {
   const label = stepLabel(step);
   const needed = stepLabel(target);
+  if (target === step) {
+    return { path, message: `step "${label}" needs itself; a step may only need an earlier step` };
+  }
   const phase = view.phases[step.phaseIndex];
   if (target.phaseIndex === step.phaseIndex && phase?.parallel) {
     return {
@@ -403,7 +367,6 @@ function findStepNeedsIssues(
       issues.push({ path, message: `step "${stepLabel(step)}" needs unknown step "${needed}"` });
       continue;
     }
-    if (target === step) continue; // a self-need is reported as a cycle
     const orderIssue = needsOrderIssue(view, step, target, path);
     if (orderIssue) issues.push(orderIssue);
     if (target.continueOnError === true && !flaggedAdvisory.has(target)) {
@@ -417,21 +380,14 @@ function findStepNeedsIssues(
   return issues;
 }
 
-/** `needs` naming an unknown, later or same-parallel-phase step, cycles, and needed advisory steps. */
+/** `needs` naming an unknown, later or same-parallel-phase step or the step itself, and needed advisory steps. */
 function findNeedsIssues(view: RawConfigView): ConfigIssue[] {
   const byName = new Map<string, RawStep>();
   for (const step of view.steps) {
     if (step.name !== undefined && !byName.has(step.name)) byName.set(step.name, step);
   }
   const flaggedAdvisory = new Set<RawStep>();
-  const issues = view.steps.flatMap((step) => findStepNeedsIssues(view, byName, step, flaggedAdvisory));
-
-  const edges = (name: string): string[] => strings(byName.get(name)?.needs).filter((needed) => byName.has(needed));
-  for (const cycle of findCycles([...byName.keys()], edges)) {
-    const first = byName.get(cycle[0]);
-    issues.push({ path: [...(first?.path ?? []), 'needs'], message: `needs cycle: ${cycle.join(' -> ')}` });
-  }
-  return issues;
+  return view.steps.flatMap((step) => findStepNeedsIssues(view, byName, step, flaggedAdvisory));
 }
 
 /** One `runScope` error naming every step that sets it, with the recipes that replace it. */
@@ -441,7 +397,7 @@ function findRunScopeIssues(view: RawConfigView): ConfigIssue[] {
   const names = scoped.map((step) => `"${stepLabel(step)}"`).join(', ');
   const message = [
     `runScope (${scoped.length === 1 ? 'step' : 'steps'} ${names}) is replaced by suites in vibe-validate 0.21; nothing selects on CI any more.`,
-    'Tag steps with suites instead. Three recipes:',
+    'Tag steps with suites instead. Two recipes:',
     '',
     ...RUNSCOPE_RECIPES,
     `Migration guide: ${MIGRATION_DOCS_URL}`,

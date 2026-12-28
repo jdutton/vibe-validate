@@ -82,7 +82,6 @@ function createSession(ledger: FakeLedger, closed: { count: number }): LedgerSes
   }
   return {
     tip: ledger.tip === undefined ? TIP : ledger.tip,
-    hashLength: 40,
     top: [...subs.keys()].map((dir) => ({ mode: '040000', type: 'tree', oid: oidFor(`t${dir}`), name: dir })),
     readSubtree: vi.fn(async (dir: string) => subs.get(dir) ?? []),
     readBlob: vi.fn(async (oid: string) => {

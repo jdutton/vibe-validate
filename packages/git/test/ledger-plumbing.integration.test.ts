@@ -155,10 +155,10 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     expect(await readLedgerNote(TREE_A)).toEqual({ kind: 'missing' });
   });
 
-  it('readLedgerObjects with no ref reports no tip and the repository hash length', async () => {
+  it('readLedgerObjects with no ref reports no tip', async () => {
     setupRepo(refFormat);
     const read = await readLedgerObjects(TREE_A);
-    expect(read).toEqual({ tip: null, hashLength: 40, top: [], sub: [], noteBytes: null });
+    expect(read).toEqual({ tip: null, top: [], sub: [], noteBytes: null });
   });
 
   it('round trip: write a note via hashObject/mkTree/commitTree/updateRefCas and read the same bytes', async () => {
@@ -171,7 +171,6 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
 
     const read = await readLedgerObjects(TREE_A);
     expect(read.tip).toBe(commit);
-    expect(read.hashLength).toBe(40);
     expect(read.top.map((entry) => entry.name)).toEqual(['ab']);
     expect(read.top[0]).toMatchObject({ mode: '040000', type: 'tree' });
     expect(read.sub).toEqual([expect.objectContaining({ mode: '100644', type: 'blob', name: '1'.repeat(38) })]);
@@ -305,15 +304,13 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     expect(await readLedgerNote(TREE_A)).toEqual({ kind: 'missing' });
   });
 
-  it('SHA-256 repository: hashLength 64', async () => {
+  it('SHA-256 repository: a note is written and read back', async () => {
     setupRepo(refFormat, 'sha256');
     const tree = 'ef'.padEnd(64, '3');
-    expect((await readLedgerObjects(tree)).hashLength).toBe(64);
     const bytes = Buffer.from('sha256 note\n');
     const commit = await setupNote(tree, bytes);
     expect(commit).toMatch(/^[0-9a-f]{64}$/);
     const read = await readLedgerObjects(tree);
-    expect(read.hashLength).toBe(64);
     expect(read.noteBytes?.equals(bytes)).toBe(true);
     expectBytes(await readLedgerNote(tree), bytes);
   });

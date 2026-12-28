@@ -22,8 +22,8 @@ export interface LedgerNote {
   note: DisplayNote;
 }
 
-function displayNote(read: StoredNote, tree: string, maxBytes: number): DisplayNote {
-  return read.kind === 'oversize' ? { unreadable: 'too-large', records: [] } : readNoteForDisplay(read.bytes, tree, maxBytes);
+function displayNote(read: StoredNote, tree: string): DisplayNote {
+  return read.kind === 'oversize' ? { unreadable: 'too-large', records: [] } : readNoteForDisplay(read.bytes, tree);
 }
 
 /** Run `read` against a session pinned to the current tip, closing it whatever happens. */
@@ -38,7 +38,7 @@ export async function withSession<T>(read: (session: LedgerSession) => Promise<T
 
 /** The note `entry` holds for `tree`, read in an open session. */
 export async function readSessionNote(session: LedgerSession, entry: TreeEntry, tree: string, maxBytes: number): Promise<DisplayNote> {
-  return displayNote(await session.readBlob(entry.oid, maxBytes), tree, maxBytes);
+  return displayNote(await session.readBlob(entry.oid, maxBytes), tree);
 }
 
 /**
@@ -66,5 +66,5 @@ export async function listLedgerNotes(maxBytes: number = LEDGER_NOTE_MAX_BYTES):
  */
 export async function readLedgerNoteForDisplay(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): Promise<DisplayNote | null> {
   const read = await readLedgerNote(tree, maxBytes);
-  return read.kind === 'missing' ? null : displayNote(read, tree, maxBytes);
+  return read.kind === 'missing' ? null : displayNote(read, tree);
 }

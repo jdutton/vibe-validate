@@ -25,7 +25,7 @@ export const OLD_REF_IDLE_DAYS = 14;
 
 const DAY_MS = 86_400_000;
 
-/** One old ref as listed, for cleanup and for doctor's "a clone on 0.20.x wrote <ref> N days ago". */
+/** One old ref as listed, for cleanup and for doctor's "0.20 or older wrote <ref> N days ago". */
 export interface OldRef {
   ref: string;
   oid: string;

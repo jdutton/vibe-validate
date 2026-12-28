@@ -51,7 +51,7 @@ const OTHER_NOTE: TreeEntry = { mode: '100644', type: 'blob', oid: 'f'.repeat(40
 
 /** A ledger read as step 1 would return it. */
 function createTipRead(overrides: Partial<LedgerTipRead> = {}): LedgerTipRead {
-  return { tip: TIP, hashLength: 40, top: [OTHER_TOP], sub: [OTHER_NOTE], noteBytes: null, ...overrides };
+  return { tip: TIP, top: [OTHER_TOP], sub: [OTHER_NOTE], noteBytes: null, ...overrides };
 }
 
 /** A clock that only moves when the writer sleeps (or a test advances it). */
@@ -126,16 +126,16 @@ describe('withholdPasses', () => {
         ],
       }),
     );
-    const withheld = withholdPasses(record, ['nested']);
+    const withheld = withholdPasses(record, ['lock-lost']);
     expect(withheld?.steps.map((step) => step.name)).toEqual(['c', 'd', 'e', 'f', 'g']);
-    expect(withheld?.passesWithheld).toBe('nested');
+    expect(withheld?.passesWithheld).toBe('lock-lost');
     expect(record.steps).toHaveLength(7);
   });
 
   it('joins several reasons with a comma in event-table order, once each', () => {
     const record = asRecord(createFullRecord({ steps: [failedStep('lint')] }));
-    const withheld = withholdPasses(record, ['nested', 'no-lock', 'tree-changed', 'lock-lost', 'unlocked', 'submodule-state-unknown', 'nested']);
-    expect(withheld?.passesWithheld).toBe('tree-changed,submodule-state-unknown,unlocked,no-lock,lock-lost,nested');
+    const withheld = withholdPasses(record, ['lock-lost', 'no-lock', 'tree-changed', 'unlocked', 'submodule-state-unknown', 'lock-lost']);
+    expect(withheld?.passesWithheld).toBe('tree-changed,submodule-state-unknown,unlocked,no-lock,lock-lost');
   });
 
   it('returns null when every step passed', () => {
@@ -365,7 +365,7 @@ describe('writeLedgerRecord', () => {
   });
 
   it('writes nothing for a null record (an all-pass record withheld)', async () => {
-    const outcome = await writeLedgerRecord(TREE, () => withholdPasses(asRecord(createFullRecord()), ['nested']), createFakeClock());
+    const outcome = await writeLedgerRecord(TREE, () => withholdPasses(asRecord(createFullRecord()), ['tree-changed']), createFakeClock());
     expect(outcome).toEqual({ kind: 'skipped-empty' });
     expect(hashObject).not.toHaveBeenCalled();
     expect(updateRefCas).not.toHaveBeenCalled();

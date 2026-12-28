@@ -48,6 +48,8 @@ hooks:
       #    scanCommand: "gitleaks protect --staged --verbose --redact"
 
 # Validation configuration
+# Add `needs` to a step to name the earlier steps it depends on ([] for none), and less runs again after a failure:
+# https://github.com/jdutton/vibe-validate/blob/main/docs/skills/setting-up-projects/configuration-reference.md#needs
 validation:
   phases:
     - name: Pre-Qualification

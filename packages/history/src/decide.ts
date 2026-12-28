@@ -12,7 +12,7 @@
 import type { NoteRead, SubmoduleMap } from '@vibe-validate/git';
 
 import { parseNoteForDecision, type NoteLine } from './ledger-note.js';
-import { COVERING_OUTCOMES, MAX_NOTE_BYTES, type LedgerRecord } from './ledger-schema.js';
+import { COVERING_OUTCOMES, type LedgerRecord } from './ledger-schema.js';
 import { describeRuntimeMismatch, type RuntimeComponents } from './runtime-key.js';
 
 /** What a request asks: the tree, its submodule map and runtime, and S(R). */
@@ -75,9 +75,8 @@ const COVERING: ReadonlySet<string> = new Set(COVERING_OUTCOMES);
  *
  * @param request - The tree, submodule map, runtime and required fingerprints
  * @param note - The note read for `request.tree`; `not-read` when git could not read it
- * @param maxNoteBytes - Size cap for the note; defaults to {@link MAX_NOTE_BYTES} (tests lower it)
  */
-export function decide(request: DecisionRequest, note: NoteRead | { kind: 'not-read' }, maxNoteBytes: number = MAX_NOTE_BYTES): Decision {
+export function decide(request: DecisionRequest, note: NoteRead | { kind: 'not-read' }): Decision {
   const fingerprints = [...new Set(request.required.map((step) => step.fingerprint))];
 
   if (request.submodules === 'unknown') {
@@ -93,7 +92,7 @@ export function decide(request: DecisionRequest, note: NoteRead | { kind: 'not-r
   if (note.kind === 'oversize') {
     return uncoverAll(fingerprints, unreadable);
   }
-  const parsed = parseNoteForDecision(note.bytes, request.tree, maxNoteBytes);
+  const parsed = parseNoteForDecision(note.bytes, request.tree);
   if (parsed.kind === 'unreadable') {
     return uncoverAll(fingerprints, unreadable);
   }
@@ -177,18 +176,18 @@ function recordEffect(
   if (red) {
     return failedEffect(record, red);
   }
-  // Only a scope `full` entry covers; `affected(<base>)` and other scopes are skipped.
-  const fullEntry = entries.find((step) => step['scope'] === 'full');
-  if (fullEntry === undefined) {
+  // A minimal record holds failures only
+  if (typeof record.writeError === 'string') {
     return undefined;
   }
-  const missed = missedSteps(fullEntry, request);
+  const [pass] = entries;
+  const missed = missedSteps(pass, request);
   if (missed.length > 0) {
     if (!undecided.has(f)) undecided.set(f, { code: 'ran-without', steps: missed });
     return undefined;
   }
   return {
-    covered: { runId: record.runId, finishedAt: record.finishedAt, outcome: fullEntry.outcome as Coverage['outcome'] },
+    covered: { runId: record.runId, finishedAt: record.finishedAt, outcome: pass.outcome as Coverage['outcome'] },
   };
 }
 

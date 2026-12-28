@@ -7,7 +7,6 @@
  * - --dry-run: Preview changes without writing files
  * - --setup-hooks: Install pre-commit hook only
  * - --setup-workflow: Create GitHub Actions workflow only
- * - --fix-gitignore: Add state file to .gitignore only
  */
 
 import { existsSync } from 'node:fs';
@@ -163,33 +162,6 @@ describe('init command - focused modes', () => {
     });
   });
 
-  describe('--fix-gitignore (deprecated)', () => {
-    it('should not create .gitignore (deprecated in v0.12.0)', async () => {
-      safeExecFromString(`node ${cliPath} init --fix-gitignore`, {
-        cwd: testDir,
-      });
-
-      // Should not create .gitignore (deprecated operation)
-      const gitignorePath = join(testDir, '.gitignore');
-      expect(existsSync(gitignorePath)).toBe(false);
-    });
-
-    it('should not modify existing .gitignore (deprecated in v0.12.0)', async () => {
-      const gitignorePath = join(testDir, '.gitignore');
-      const originalContent = 'node_modules/\n.env\n';
-      await writeFile(gitignorePath, originalContent);
-
-      safeExecFromString(`node ${cliPath} init --fix-gitignore`, {
-        cwd: testDir,
-      });
-
-      // Content should remain unchanged
-      const content = await readFile(gitignorePath, 'utf-8');
-      expect(content).toBe(originalContent);
-      expect(content).not.toContain('.vibe-validate-state.yaml');
-    });
-  });
-
   describe('with --template', () => {
     const TARGETS = ['vibe-validate.config.yaml', '.husky/pre-commit', '.github/workflows/validate.yml'];
     const written = () => TARGETS.filter((file) => existsSync(join(testDir, file)));
@@ -245,18 +217,6 @@ describe('init command - focused modes', () => {
   });
 
   describe('combined flags', () => {
-    it('should support multiple focused modes together', async () => {
-      safeExecFromString(`node ${cliPath} init --setup-hooks --fix-gitignore`, {
-        cwd: testDir,
-      });
-
-      // Hooks should be created
-      expect(existsSync(join(testDir, '.husky', 'pre-commit'))).toBe(true);
-
-      // .gitignore should NOT be created (--fix-gitignore deprecated in v0.12.0)
-      expect(existsSync(join(testDir, '.gitignore'))).toBe(false);
-    });
-
     it('should support dry-run with focused modes', () => {
       const result = safeExecFromString(`node ${cliPath} init --setup-hooks --dry-run`, {
         cwd: testDir,

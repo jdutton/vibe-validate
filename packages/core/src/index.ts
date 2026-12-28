@@ -87,6 +87,9 @@ export {
   stripGitEnv,
 } from './process-utils.js';
 
+// How a finished process ended, in words
+export { classifyStepExit, explainStepExit } from './step-exit.js';
+
 // Export filesystem utilities
 export {
   ensureDir,

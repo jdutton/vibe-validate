@@ -54,8 +54,6 @@ const OID_A = 'a'.repeat(40);
 const OID_B = 'b'.repeat(40);
 const OID_C = 'c'.repeat(40);
 const OID_D = 'd'.repeat(40);
-const SHA1_EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const SHA256_EMPTY_TREE = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
 
 /** Stub the next git spawn's result. */
 function stubGit(stdout: string | Buffer, exitCode = 0): void {
@@ -137,7 +135,7 @@ describe('readLedgerNote', () => {
 
   it('throws when git was stopped before it said whether there is a ledger', async () => {
     stubGit('', 1);
-    stubNextSpawn({ [SHA1_EMPTY_TREE]: { type: 'tree', content: Buffer.alloc(0) } });
+    stubNextSpawn({});
     await expect(readLedgerNote(TREE)).rejects.toThrow(/exit code 1/);
   });
 
@@ -339,7 +337,6 @@ describe('openLedgerSession', () => {
     const read = await readLedgerObjects(TREE);
     expect(read).toEqual({
       tip: OID_A,
-      hashLength: 40,
       top: [{ mode: '040000', type: 'tree', oid: OID_C, name: 'ab' }],
       sub: [{ mode: '100644', type: 'blob', oid: OID_D, name: '1'.repeat(38) }],
       noteBytes: Buffer.from('note\n'),
@@ -355,25 +352,11 @@ describe('openLedgerSession', () => {
     expect(child.requests).toEqual([LEDGER_REF, OID_B]);
   });
 
-  it('with no ledger, the hash length comes from the SHA-1 empty tree probe', async () => {
+  it('with no ledger, reads no tip and nothing under it', async () => {
     stubGit('', 128);
-    stubNextSpawn({ [SHA1_EMPTY_TREE]: { type: 'tree', content: Buffer.alloc(0) } });
-    expect(await readLedgerObjects(TREE)).toEqual({ tip: null, hashLength: 40, top: [], sub: [], noteBytes: null });
-  });
-
-  it('with no ledger in a SHA-256 repository, the hash length is 64', async () => {
-    stubGit('', 128);
-    stubNextSpawn({ [SHA256_EMPTY_TREE]: { type: 'tree', content: Buffer.alloc(0) } });
-    const session = await openLedgerSession();
-    expect(session.hashLength).toBe(64);
-    expect(await session.readSubtree('ab')).toEqual([]);
-    await session.close();
-  });
-
-  it('with no ledger and neither empty tree known, opening fails', async () => {
-    stubGit('', 128);
-    stubNextSpawn({});
-    await expect(openLedgerSession()).rejects.toThrow(/object format/);
+    const child = stubNextSpawn({});
+    expect(await readLedgerObjects(TREE)).toEqual({ tip: null, top: [], sub: [], noteBytes: null });
+    expect(child.requests).toEqual([LEDGER_REF]);
   });
 
   it.each([

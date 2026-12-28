@@ -24,7 +24,6 @@ import {
   LEDGER_REF,
   mkTree,
   notePath,
-  refLockFiles,
   updateRefCas,
   verifyRef,
   verifyRefOrThrow,
@@ -33,7 +32,7 @@ import {
 } from '@vibe-validate/git';
 
 import { readSessionNote, withSession } from './ledger-list.js';
-import { RETRY_POLICY, withCasRetry, type WriteOutcome, type WriterDeps } from './ledger-writer.js';
+import { RETRY_POLICY, withCasRetry, writeFailed, type WriteOutcome, type WriterDeps } from './ledger-writer.js';
 
 /** `--older-than`: digits only (2.12); main's `parseInt` took `-1` and removed every note. */
 const OLDER_THAN = /^\d+$/;
@@ -89,20 +88,6 @@ export function parsePruneTree(raw: string): string {
     throw new Error(`--tree takes a full lowercase tree hash (40 or 64 hex digits), got ${JSON.stringify(raw)}`);
   }
   return raw;
-}
-
-/**
- * A write that ended without committing, naming each ref lock file present
- * with its age (2.6). Listing them only feeds the message, so it never throws.
- */
-function writeFailed(cause: string): WriteOutcome {
-  let lockFiles: Array<{ path: string; ageSecs: number }> = [];
-  try {
-    lockFiles = refLockFiles();
-  } catch {
-    // Unknown common directory: name no lock files.
-  }
-  return { kind: 'write-failed', cause, lockFiles };
 }
 
 /**

@@ -54,27 +54,6 @@ export function parseBatchHeader(line: string): BatchHeader {
   throw protocolError(JSON.stringify(line));
 }
 
-/**
- * Parse the first complete response at the start of `buf`.
- *
- * @param buf - Bytes received so far
- * @returns The response and how many bytes it used, or `null` when more bytes
- *   are needed
- * @throws Error when the bytes are not a `cat-file --batch` response
- */
-export function parseBatchResponse(buf: Buffer): { response: BatchResponse; consumed: number } | null {
-  const newline = buf.indexOf(NEWLINE);
-  if (newline === -1) return null;
-  const header = parseBatchHeader(buf.subarray(0, newline).toString('utf8'));
-  if (header.kind === 'missing') return { response: header, consumed: newline + 1 };
-  const start = newline + 1;
-  const end = start + header.size;
-  if (buf.length < end + 1) return null;
-  if (buf[end] !== NEWLINE) throw protocolError(`object ${header.oid} not followed by a newline`);
-  const { oid, type } = header;
-  return { response: { kind: 'object', oid, type, content: buf.subarray(start, end) }, consumed: end + 1 };
-}
-
 /** A live `cat-file --batch` process answering requests in order. */
 export interface CatFileSession {
   /**

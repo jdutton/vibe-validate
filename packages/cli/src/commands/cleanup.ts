@@ -52,7 +52,7 @@ export function cleanupCommand(program: Command): void {
   program
     .command('cleanup-temp')
     .description('Clean up old temporary output files')
-    .option('--older-than <days>', 'Delete output older than N days (default: 7)', parseWholeNumber, 7)
+    .option('--older-than <days>', 'Delete output older than N days', parseWholeNumber, 7)
     .option('--all', 'Delete all temp files regardless of age')
     .option('--dry-run', 'Show what would be deleted without actually deleting')
     .option('--yaml', 'Output YAML only (no human-friendly display)')

@@ -48,8 +48,6 @@ function stepEntries(request: BuiltRequest, phase: string, step: StepResult) {
     phase,
     outcome: step.outcome,
     durationSecs: step.durationSecs,
-    scope: 'full',
-    provenance: 'executed',
     ...(without.length > 0 ? { without } : {}),
     ...(step.passed ? {} : { extraction: step.extraction, outputFiles: step.outputFiles }),
   }];

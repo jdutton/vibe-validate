@@ -17,7 +17,6 @@ import { configExists } from '../utils/config-loader.js';
 import { detectGitConfig, type DetectedGitConfig } from '../utils/git-detection.js';
 import { messageOf } from '../utils/ledger-answer.js';
 import { detectPackageManager } from '../utils/package-manager-commands.js';
-import { GitignoreSetupCheck } from '../utils/setup-checks/gitignore-check.js';
 import { HooksSetupCheck } from '../utils/setup-checks/hooks-check.js';
 import { WORKFLOW_FILE_PATH, WorkflowSetupCheck } from '../utils/setup-checks/workflow-check.js';
 import type { FixOptions, SetupCheck, PreviewResult } from '../utils/setup-engine.js';
@@ -32,7 +31,6 @@ interface InitOptions {
   dryRun?: boolean;
   setupHooks?: boolean;
   setupWorkflow?: boolean;
-  fixGitignore?: boolean;
 }
 
 /**
@@ -53,12 +51,11 @@ export function initCommand(program: Command): void {
     .option('--dry-run', 'Preview changes without writing files')
     .option('--setup-hooks', 'Install pre-commit hook')
     .option('--setup-workflow', 'Create GitHub Actions workflow')
-    .option('--fix-gitignore', 'No effect: vibe-validate writes no state file')
     .action(async (options: InitOptions, command: Command) => {
       try {
         const cwd = process.cwd();
         const isDryRun = options.dryRun ?? false;
-        const hasSetup = Boolean(options.setupHooks ?? options.setupWorkflow ?? options.fixGitignore);
+        const hasSetup = Boolean(options.setupHooks ?? options.setupWorkflow);
         // A setup option alone adds to a project that has its configuration; a template asks for a new one
         const writesConfig = !hasSetup || command.getOptionValueSource('template') === 'cli';
 
@@ -104,7 +101,7 @@ async function previewOperation(check: SetupCheck, options: FixOptions, writesCo
 }
 
 /**
- * Handle focused operations (--setup-hooks, --setup-workflow, --fix-gitignore)
+ * Handle focused operations (--setup-hooks, --setup-workflow)
  *
  * Executes specific setup tasks independently of the config file.
  * All operations are idempotent and can be safely run multiple times.
@@ -115,19 +112,10 @@ async function previewOperation(check: SetupCheck, options: FixOptions, writesCo
  * @param writesConfig - Whether this command also writes the configuration
  * @throws Error if setup check fails
  */
-// eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 33 acceptable for init workflow coordination (manages multiple optional setup operations: gitignore, package.json, workflow generation)
+// eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 18 acceptable for init workflow coordination (config, hook and workflow, alone or together)
 async function handleFocusedOperations(cwd: string, options: InitOptions, isDryRun: boolean, writesConfig: boolean): Promise<void> {
   const fixOptions = { cwd, dryRun: isDryRun, force: options.force };
   const operations: SetupOperation[] = [];
-
-  // Setup gitignore check
-  if (options.fixGitignore) {
-    operations.push({
-      name: 'Gitignore',
-      check: new GitignoreSetupCheck(),
-      enabled: true,
-    });
-  }
 
   // Before the hook: it fails without a usable configuration, and then nothing is written
   if (options.setupWorkflow) {
@@ -366,7 +354,6 @@ Without \`--template\`, \`--setup-hooks\` and \`--setup-workflow\` leave the con
   - Available: \`minimal\`, \`typescript-library\`, \`typescript-nodejs\`, \`typescript-react\`
 - \`--setup-hooks\` - Install Husky pre-commit hook
 - \`--setup-workflow\` - Generate GitHub Actions workflow
-- \`--fix-gitignore\` - No effect: vibe-validate writes no state file
 - \`-f, --force\` - Overwrite existing config file
 
 ## Exit Codes

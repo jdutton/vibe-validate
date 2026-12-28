@@ -37,16 +37,15 @@ import {
 } from './ledger-schema.js';
 
 /** Why passes are withheld from a record (2.9, the rows that record non-passes only). */
-export type WithholdReason = 'tree-changed' | 'submodule-state-unknown' | 'unlocked' | 'no-lock' | 'lock-lost' | 'nested';
+export type WithholdReason = 'tree-changed' | 'submodule-state-unknown' | 'unlocked' | 'no-lock' | 'lock-lost';
 
-/** Event-table order: E9, E10, E12, E13, E14, E15. */
+/** Event-table order: E9, E10, E12, E13, E14. */
 const WITHHOLD_ORDER: readonly WithholdReason[] = [
   'tree-changed',
   'submodule-state-unknown',
   'unlocked',
   'no-lock',
   'lock-lost',
-  'nested',
 ];
 
 /**
@@ -273,6 +272,11 @@ function presentLockFiles(): Array<{ path: string; ageSecs: number }> {
   }
 }
 
+/** A write that ended without committing, naming each ref lock file present with its age (2.6). */
+export function writeFailed(cause: string): WriteOutcome {
+  return { kind: 'write-failed', cause, lockFiles: presentLockFiles() };
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -330,13 +334,9 @@ export async function writeLedgerRecord(
     if (outcome.kind === 'committed') {
       return outcome.value === SKIPPED ? { kind: SKIPPED } : { kind: 'committed', attempts: outcome.attempts };
     }
-    return {
-      kind: 'write-failed',
-      cause: `update-ref did not commit in ${outcome.attempts} attempts over ${outcome.elapsedMs} ms`,
-      lockFiles: presentLockFiles(),
-    };
+    return writeFailed(`update-ref did not commit in ${outcome.attempts} attempts over ${outcome.elapsedMs} ms`);
   } catch (error) {
     const where = progress.step === 0 ? 'before the first attempt' : `step ${progress.step}`;
-    return { kind: 'write-failed', cause: `${where}: ${messageOf(error)}`, lockFiles: presentLockFiles() };
+    return writeFailed(`${where}: ${messageOf(error)}`);
   }
 }

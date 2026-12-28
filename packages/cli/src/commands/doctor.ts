@@ -1270,7 +1270,7 @@ vibe-validate validate
 - **Pre-commit hook**: Husky pre-commit hook configured
 - **GitHub Actions workflow**: Workflow in sync with config
 - **CI suite**: Each line of a workflow or of an action in \`.github/actions\` that runs \`validate\` without \`--suite\` when \`ci.suite\` is not \`default\`, also with \`ci.disableWorkflowCheck\`
-- **Validation history from 0.20 or older**: A worktree or clone still writes history that this version does not read
+- **Validation history from 0.20 or older**: History that this version does not use; it is deleted once nothing has written to it for 14 days
 - **Submodule state**: Why it is unknown, with the path of each submodule entry that \`.gitmodules\` does not name; nothing is cached meanwhile. A working tree that git cannot hash fails this check
 
 A validation history that git cannot read fails the check; an unusually large one is only mentioned.

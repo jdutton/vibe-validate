@@ -72,8 +72,6 @@ export function recordFor(
       phase: 'Checks',
       outcome,
       durationSecs: 1,
-      scope: 'full',
-      provenance: 'executed',
       ...(outcome === 'failed' && overrides.extraction ? { extraction: overrides.extraction } : {}),
       ...(outcome === 'failed' && overrides.outputFiles ? { outputFiles: overrides.outputFiles } : {}),
     })),

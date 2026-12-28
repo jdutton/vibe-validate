@@ -33,8 +33,6 @@ export function createStepEntry(overrides: Record<string, unknown> = {}): Record
     phase: 'Checks',
     outcome: 'passed',
     durationSecs: 41.2,
-    scope: 'full',
-    provenance: 'executed',
     ...overrides,
   };
 }

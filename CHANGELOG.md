@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Upgrade because older versions could report a pass for code that nothing had checked.** The cases are listed first under Fixed. Entries marked **Breaking** are explained in the [migration guide](https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md); a configuration without `runScope` needs no change.
+**Upgrade because older versions could report a pass for code that nothing had checked.** The cases are listed first under Fixed. Entries marked **Breaking** are explained in the [migration guide](https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md); `vibe-validate config --validate` lists what has to change in your configuration.
 
 ### Security
 
@@ -17,15 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Found secrets are no longer printed.** The commit hook runs gitleaks with `--redact` and secretlint with `--maskSecrets`, so terminals, CI logs and assistants see the file and the line only. A `scanCommand` of your own runs as you wrote it.
 
-- **Git refs are changed themselves.** Writing results no longer follows a ref that points to another ref.
-
 ### Added
 
 - **Suites: run a small set of checks for a commit and everything in CI.** Tag steps with `suites`, declare them under `validation.suites` (with `includes` and `optIn`), and run one with `--suite` on `validate`, `pre-commit` and `state`. A step that passed for one suite counts for every suite that contains it.
 
 - **`hooks.preCommit.suite` and `ci.suite`** choose the suite of the commit hook and of the workflow that `generate-workflow` writes.
 
-- **`needs` on a step** names earlier steps it depends on. They are added when the suite does not select them, and the step does not run when one of them failed. Without `needs`, the steps before and after one that has to run also run again, because the build output on disk may come from other content; declare `needs` to save that. `needs: []` says that there are none.
+- **`needs` on a step** names earlier steps it depends on. They are added when the suite does not select them, and the step does not run when one of them failed. `needs: []` says that there are none. Declare it to run less: without it, a step counts as depending on every step before it, and those run again with it, because the build output on disk may come from other content.
 
 - **`validation.cacheEnv`** lists the environment variables whose values a pass depends on; the default is `CI` and `NODE_ENV`.
 
@@ -45,9 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking: `validate --no-wait` exits 3** when steps have to run while another run holds the lock.
 
-- **Breaking: `validate --check` exits 2** when nothing is recorded for the content, and 1 only for a recorded failure.
-
-- **Breaking: YAML output.** Results have `verdict`, `suite` and `provenance`, and a step that did not run has no `command`, `exitCode` or `passed`. The summary of `state --yaml --verbose` goes to stderr, `history list --yaml` has no `result.summary`, and a skipped check in `doctor --yaml` has `passed: false`.
+- **Breaking: YAML output.** Results have `verdict` and `suite`, and steps have `provenance` and `outcome`. A step that did not run this time has no `command`, `exitCode` or `passed`. The steps in `history --yaml` have no `command` or `exitCode`, and cached steps are not listed there. A skipped check in `doctor --yaml` has `passed: false` and `skipped: true`.
 
 - **Breaking: arguments are checked.** Commands refuse options and arguments they do not know, and options that take a number accept whole numbers only. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it.
 
@@ -61,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A tree that is already covered is answered at once**, even while another run holds the lock.
 
-- **All mistakes in a configuration are reported at once.** Two steps with the same name are now one of them, and so is a shell operator such as `&&` in `ci.dependencyLockCheck.command`, which runs without a shell and could pass without checking anything.
+- **Breaking: more mistakes in a configuration are errors**, all reported at once: two steps with the same name, a step name that starts with `vv:`, and a shell operator such as `&&` in `ci.dependencyLockCheck.command`, which runs without a shell and could pass without checking anything.
 
 - **`validate` and `pre-commit` write a log of the whole run only with `--debug`**, in the folder of that run. They wrote one every time, where nothing deleted it.
 
@@ -89,7 +85,7 @@ False passes:
 
 - **`vibe-validate run` exited 0 without running the command** when an unknown option stood before it, or when the command had an option such as `--version`. It now exits 1 and names the unknown option; options after the command go to the command.
 
-- **`vibe-validate run` exited 0 when a signal ended the command**, for example when it ran out of memory. It now exits with 128 plus the signal number.
+- **`vibe-validate run` exited 0 when a signal ended the command**, for example when it ran out of memory. It now exits with 128 plus the signal number and names the signal.
 
 - **`vibe-validate run` cached passes it should not have**: of commands that changed files, and of commands that start vibe-validate themselves.
 
@@ -101,9 +97,9 @@ False passes:
 
 Other fixes:
 
-- **`validation.failFast: false`, `continueOnError` and `timeout` take effect.** They were accepted and ignored.
+- **Breaking: `failFast: false`, `continueOnError` and `timeout` (in milliseconds) take effect.** They were accepted and ignored.
 
-- **Ctrl-C, SIGTERM, a closed terminal and a closed pipe stop the running steps** with their children. They used to keep running beside the next run.
+- **Ctrl-C, SIGTERM, a closed terminal and a closed pipe stop the running steps** with their children. They used to keep running beside the next run, and a process they left behind could keep the run and its lock waiting.
 
 - **`git rm --cached .env` can be committed.** The secret scan no longer reads files that the commit deletes.
 
@@ -125,13 +121,13 @@ Other fixes:
 
 - **`init --template ... --setup-workflow --setup-hooks` writes the configuration too.** It wrote only the hook and failed. The workflow is now the one that `generate-workflow` writes and `doctor` expects, and `generate-workflow` now uses `ci.packageManager` when it is set, so it can write a different workflow than before.
 
-- **A step that was stopped can no longer keep the run and its lock waiting** when a process it left behind still holds its output.
-
 - **`snapshot` no longer suggests commands that replace your staged changes**, and says that git deletes snapshots after a while.
 
 ### Removed
 
 - **Breaking: `runScope`.** A configuration that uses it stops with an error that names the steps and shows how to write the same thing with suites.
+
+- **Breaking: `init --fix-gitignore`.** There is no state file to ignore any more.
 
 - **The history in `refs/notes/vibe-validate/validate` and `runs`.** These refs are deleted automatically once nothing has written to them for 14 days.
 
