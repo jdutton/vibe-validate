@@ -12,9 +12,10 @@
 
 import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
-import type { Decision, UncoveredReason, WithholdReason } from '@vibe-validate/history';
+import type { Coverage, Decision, UncoveredReason, WithholdReason } from '@vibe-validate/history';
 
 import type { LockInfo } from './pid-lock.js';
+import { cachedFrom } from './retry-plan.js';
 
 const NOT_VERIFIED = 'not-verified';
 const NOT_A_REPOSITORY = 'not-a-git-repository';
@@ -168,7 +169,7 @@ function describeNotRecorded(entry: NotRecorded): string {
   }
 }
 
-function counted(count: number, noun: string): string {
+export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
@@ -236,22 +237,24 @@ export function verdictLineOf(document: ValidationResult, reasons: readonly stri
   });
 }
 
-function describeRecordedOutcome({ runId, outcome }: Extract<UncoveredReason, { code: 'failed' }>): string {
+function describeRecordedOutcome({ runId, outcome }: Extract<UncoveredReason, { code: 'failed' }>, afterCount: boolean): string {
   if (outcome === STOPPED) return `stopped in run ${runId}`;
-  if (OWN_FAILURES.has(outcome)) return `recorded failure in run ${runId}`;
+  if (OWN_FAILURES.has(outcome)) return `${afterCount ? 'failed' : 'recorded failure'} in run ${runId}`;
   return `outcome "${outcome}" recorded in run ${runId} is not known to this version`;
 }
 
 export interface UncoveredWording {
   /** Set by the read-only commands: a recorded outcome then adds that this command executed nothing */
   nothingExecuted?: boolean;
+  /** The wording follows a count of steps, as in "2 steps never ran" */
+  afterCount?: boolean;
 }
 
 /** Why the ledger does not answer a step. */
-export function describeUncovered(reason: UncoveredReason, { nothingExecuted = false }: UncoveredWording = {}): string {
+export function describeUncovered(reason: UncoveredReason, { nothingExecuted = false, afterCount = false }: UncoveredWording = {}): string {
   switch (reason.code) {
     case 'failed':
-      return describeRecordedOutcome(reason) + (nothingExecuted ? ', nothing executed' : '');
+      return describeRecordedOutcome(reason, afterCount) + (nothingExecuted ? ', nothing executed' : '');
     case 'never-ran':
       return 'never ran';
     case 'runtime-mismatch':
@@ -280,4 +283,22 @@ export function uncoveredByReason(
     groups.set(wording, [...(groups.get(wording) ?? []), name]);
   }
   return groups;
+}
+
+const COVERAGE_WORDS = { passed: 'covered', failed: 'failed', [NOT_VERIFIED]: 'uncovered' } as const;
+
+/** What the ledger holds of a suite, in one line for `vv state`; its first word stands for the code `--check` exits with. */
+export function describeCoverage(required: RequiredSteps, decision: Decision, now?: number): string {
+  const word = COVERAGE_WORDS[verdictOf(outcomeOf(required, decision))];
+  if (decision.kind === 'miss') {
+    const reasons = [...uncoveredByReason(required, decision, { afterCount: true })];
+    return [word, ...reasons.map(([why, names]) => `${counted(names.length, 'step')} ${why}`)].join(', ');
+  }
+  const coverages = [...decision.covered.values()];
+  const finished = ({ finishedAt }: Coverage): number => (finishedAt === undefined ? 0 : Date.parse(finishedAt));
+  const [last] = coverages.toSorted((a, b) => finished(b) - finished(a));
+  const { runId, age } = cachedFrom(last, now);
+  const runs = new Set(coverages.map((coverage) => coverage.runId)).size;
+  const which = runs === 1 ? 'run' : `${runs} runs, last`;
+  return `${word} (${which} ${runId}, ${age} ago)`;
 }

@@ -100,3 +100,8 @@ export function validateCommandFor(suite: string, projectDir: string = process.c
   if (hasValidateScript(projectDir)) return getValidateCommand(detectPackageManager(projectDir), suite);
   return withSuite(`${getCommandName()} validate`, suite);
 }
+
+/** The command that runs every step of `suite` again. vv itself: npm would keep a `--force` meant for the script. */
+export function forceCommandFor(suite: string): string {
+  return withSuite(`${getCommandName()} validate --force`, suite);
+}

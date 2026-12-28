@@ -3,7 +3,7 @@
  * already answer of this suite, on this tree (spec 2.4)?
  */
 
-import type { VibeValidateConfig } from '@vibe-validate/config';
+import { declaredSuites, type VibeValidateConfig } from '@vibe-validate/config';
 import { getGitTreeHash, readLedgerNote, type NoteRead, type TreeHash, type TreeHashResult } from '@vibe-validate/git';
 import { decide, type Decision } from '@vibe-validate/history';
 import chalk from 'chalk';
@@ -54,6 +54,10 @@ function readNote(hash: TreeHashResult): NoteRead {
   }
 }
 
+function answerFrom(note: NoteRead, request: BuiltRequest): LedgerAnswer {
+  return { request, decision: decide(request.decision, note), exists: note.kind !== 'missing' };
+}
+
 /**
  * @param options.ignoreRecorded - Ask as if nothing were recorded (`--force`)
  * @throws When the suite selects no steps, or is not declared
@@ -66,6 +70,11 @@ export function askLedger(
   { ignoreRecorded = false }: { ignoreRecorded?: boolean } = {},
 ): LedgerAnswer {
   const request = buildRequest(config, configDir, suite, hash);
-  const note = ignoreRecorded ? NO_NOTE : readNote(hash);
-  return { request, decision: decide(request.decision, note), exists: note.kind !== 'missing' };
+  return answerFrom(ignoreRecorded ? NO_NOTE : readNote(hash), request);
+}
+
+/** The answer for each declared suite, from one read of the ledger. */
+export function askLedgerForEverySuite(config: VibeValidateConfig, configDir: string, hash: TreeHashResult): Map<string, LedgerAnswer> {
+  const note = readNote(hash);
+  return new Map(declaredSuites(config).map((suite) => [suite, answerFrom(note, buildRequest(config, configDir, suite, hash))]));
 }

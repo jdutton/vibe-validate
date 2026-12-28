@@ -122,12 +122,12 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 3. Checks if the branch is behind its remote tracking branch (warns by default)
 4. Checks if the branch is behind the base branch, e.g. origin/main (warns by default)
 5. Runs secret scanning (if enabled in config)
-6. Runs validate (with caching); a cache miss first runs the dependency lock check (a frozen-lockfile install). VV_DEBUG=1 prints how long each step took
+6. Validates the suite in hooks.preCommit.suite (default when no suites are declared); unless this tree is covered, the dependency lock check (a frozen-lockfile install) runs first. VV_DEBUG=1 prints how long each step took
 
 **Exit codes:**
 
-- `0` - Validation passed (and no sync guard set to `block` was violated)
-- `1` - Validation failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, or `--suite` was given after `--`
+- `0` - The commit suite passed (and no sync guard set to `block` was violated)
+- `1` - The commit suite failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, or `--suite` was given after `--`
 
 **When to use:** Run before every commit to ensure code is validated and in sync
 
@@ -178,6 +178,7 @@ Shows validation pass/fail status
 Shows git tree hash (cache key)
 Shows when the newest recorded run finished
 Shows the recorded errors of a failed step
+Shows for every declared suite whether it is covered
 
 **Exit codes:**
 
@@ -189,7 +190,7 @@ Shows the recorded errors of a failed step
 **Options:**
 
 - `-v, --verbose` - Add a readable summary after the YAML
-- `-y, --yaml` - Print YAML, which this command always does
+- `-y, --yaml` - Print only YAML on stdout; a summary asked for with --verbose goes to stderr
 - `--runs` - Show only run cache (not validation history)
 - `--all` - Show both validation history and run cache
 - `--suite <name>` - Suite to use, from validation.suites in the config

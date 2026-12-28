@@ -409,7 +409,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #5 the hook never blocks on a step it does not run. Flips: T15.
+  // 3.3 #5 the hook never blocks on a step it does not run.
   describe('3.3 #5 the hook never blocks on a step it does not run', () => {
     let caseOne: { validate: VvRun; preCommit: VvRun };
     let caseOneSingleTier: { validate: VvRun; preCommit: VvRun };
@@ -428,7 +428,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(caseOneSingleTier.preCommit.exitCode).toBe(1);
     });
 
-    it.fails('spec: a non-commit failure in a later phase: pre-commit exits 0, executes no step, runs no dependency lock check', () => {
+    it('spec: a non-commit failure in a later phase: pre-commit exits 0, executes no step, runs no dependency lock check', () => {
       expect(caseOne.validate.exitCode).toBe(1);
       expect(caseOne.validate.steps).toEqual(['c1', 'd1']);
       expect(caseOne.preCommit.exitCode).toBe(0);
@@ -441,7 +441,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(caseTwoSingleTier.preCommit.exitCode).toBe(1);
     });
 
-    it.fails('spec: Recipe 3, failing step beside commit steps: pre-commit executes exactly the STOPPED commit step and its needs', () => {
+    it('spec: Recipe 3, failing step beside commit steps: pre-commit executes exactly the STOPPED commit step and its needs', () => {
       expect(caseTwo.validate.exitCode).toBe(1);
       expect(caseTwo.validate.output).toContain('STOPPED');
       expect(caseTwo.preCommit.exitCode).toBe(0);
@@ -500,7 +500,6 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
   });
 
   // 3.3 #7 executed vs cached per step in text and YAML, NOT RUN included; vv state per suite.
-  // Flips: T16 (the per-suite `vv state` half).
   describe('3.3 #7 provenance per step; vv state per suite', () => {
     let missYaml: VvRun;
     let hitText: VvRun;
@@ -533,17 +532,18 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(notRunYaml.output).toContain('NOT RUN (earlier phase failed)');
     });
 
-    it('control (T16): after a pass, vv state reports the tree with no per-suite coverage line', () => {
+    it('without declared suites vv state prints no per-suite coverage line', () => {
       expect(mainState.exitCode, mainState.output).toBe(0);
       expect(mainState.output).toMatch(/^treeHash: [0-9a-f]{40}$/m);
       expect(mainState.output).not.toContain('default: covered');
       expect(mainState.output).not.toContain('default: uncovered');
     });
 
-    it.fails('spec (T16): vv state prints one coverage line per declared suite', () => {
+    it('spec: vv state prints one coverage line per declared suite, inside its one YAML document', () => {
       expect(state.exitCode).toBe(0);
-      expect(state.output).toContain('commit: covered (run ');
-      expect(state.output).toMatch(/default: uncovered/);
+      expect(state.stdout).toContain('commit: covered (run ');
+      expect(state.stdout).toContain('default: uncovered, 1 step never ran\n');
+      expect(yaml.parse(state.stdout)).toMatchObject({ suite: 'default', suites: { default: 'uncovered, 1 step never ran' } });
     });
   });
 

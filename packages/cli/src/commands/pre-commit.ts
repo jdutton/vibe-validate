@@ -13,7 +13,9 @@ import {
   getMainBranch,
   DEFAULT_SYNC_GUARD_MODE,
   DEFAULT_SUITE,
-  type SyncGuardMode
+  selectPhases,
+  type SyncGuardMode,
+  type VibeValidateConfig
 } from '@vibe-validate/config';
 import {
   checkBranchSync,
@@ -49,6 +51,7 @@ import {
 } from '../utils/secret-scanning.js';
 import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
+import { counted } from '../utils/verdict.js';
 
 
 /**
@@ -272,6 +275,12 @@ function handleScanResult(
 
 const COMMAND_NAME = 'pre-commit';
 
+/** How many of the config's steps `suite` does not select. */
+function countStepsOutside(config: VibeValidateConfig, suite: string): number {
+  const count = (phases: ReadonlyArray<{ steps: readonly unknown[] }>): number => phases.reduce((sum, { steps }) => sum + steps.length, 0);
+  return count(config.validation.phases) - count(selectPhases(config, suite));
+}
+
 /** What is being committed; without an answer from git, refuse the commit rather than assume it is nothing. */
 function readCommitOrExit(): Commit {
   try {
@@ -321,7 +330,8 @@ export function preCommitCommand(program: Command): void {
           await reportUnusableConfig();
           process.exit(1);
         }
-        resolveSuiteOrExit(config, options.suite, COMMAND_NAME);
+        const suite = resolveSuiteOrExit(config, options.suite, COMMAND_NAME);
+        const suiteNote = suite === DEFAULT_SUITE ? '' : ` (suite ${suite})`;
 
         // Step 2: Create worktree snapshot BEFORE any git operations (CRITICAL for work protection)
         console.log(chalk.blue('📸 Creating worktree snapshot...'));
@@ -483,12 +493,11 @@ export function preCommitCommand(program: Command): void {
         timer.done();
 
         // Step 7: Run validation with caching AND locking
-        console.log(chalk.blue('\n🔄 Running validation...'));
+        console.log(chalk.blue(`\n🔄 Running validation${suiteNote}...`));
 
         const { result } = await runValidateWorkflow(config, {
           command: COMMAND_NAME,
-          // --suite and hooks.preCommit.suite do not choose what runs yet
-          suite: DEFAULT_SUITE,
+          suite,
           // inProjectDir made it the current directory
           configDir: process.cwd(),
           verbose,
@@ -499,11 +508,13 @@ export function preCommitCommand(program: Command): void {
 
         // Step 8: Report results
         if (result.passed) {
-          console.log(chalk.green('\n✅ Pre-commit checks passed!'));
+          console.log(chalk.green(`\n✅ Pre-commit checks passed!${suiteNote}`));
+          const outside = countStepsOutside(config, suite);
+          if (outside > 0) console.log(chalk.yellow(`   ${counted(outside, 'step')} outside suite ${suite} ${outside === 1 ? 'was' : 'were'} not part of this check`));
           console.log(chalk.gray('   Safe to commit.'));
           process.exit(0);
         } else {
-          console.error(chalk.red('\n❌ Pre-commit checks failed'));
+          console.error(chalk.red(`\n❌ Pre-commit checks failed${suiteNote}`));
           console.error(chalk.yellow('   Fix errors before committing.'));
 
           // Note: Error details and YAML output are already shown by runValidateWorkflow
@@ -529,7 +540,7 @@ export function showPreCommitVerboseHelp(): void {
 
 ## Overview
 
-The \`pre-commit\` command runs a comprehensive pre-commit workflow to ensure your code is synced with the remote main branch and passes all validation checks before allowing a commit. This prevents pushing broken code or creating merge conflicts.
+The \`pre-commit\` command runs a comprehensive pre-commit workflow to ensure your code is synced with the remote main branch and passes the checks of the commit suite before allowing a commit. This prevents pushing broken code or creating merge conflicts.
 
 ## How It Works
 
@@ -538,7 +549,7 @@ The \`pre-commit\` command runs a comprehensive pre-commit workflow to ensure yo
 3. Checks if the current branch is behind its remote tracking branch (**warns** by default)
 4. Checks if the current branch is behind the base branch, e.g. origin/main (**warns** by default; skipped during a merge or rebase)
 5. Runs secret scanning (if enabled in config)
-6. Runs validate (with caching). On a cache miss it first runs the dependency lock check — a frozen-lockfile install with your package manager, which can touch the network. It is on by default for pre-commit; skip it with \`ci.dependencyLockCheck.runOn: disabled\` or \`VV_SKIP_DEPENDENCY_CHECK=1\`
+6. Validates the suite in \`hooks.preCommit.suite\` (\`default\` when the config declares no suites). If every step of it already passed on this tree, nothing runs. Otherwise it first runs the dependency lock check — a frozen-lockfile install with your package manager, which can touch the network. It is on by default for pre-commit; skip it with \`ci.dependencyLockCheck.runOn: disabled\` or \`VV_SKIP_DEPENDENCY_CHECK=1\`
 
 Run with \`VV_DEBUG=1\` to see how long each of these took.
 
@@ -575,8 +586,8 @@ For hard enforcement, use \`vibe-validate sync-check\` in CI — it still exits 
 
 ## Exit Codes
 
-- \`0\` - Validation passed (and no sync guard set to \`block\` was violated)
-- \`1\` - Validation failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, or \`--suite\` was given after \`--\`
+- \`0\` - The commit suite passed (and no sync guard set to \`block\` was violated)
+- \`1\` - The commit suite failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, or \`--suite\` was given after \`--\`
 
 ## Examples
 
@@ -586,6 +597,9 @@ vibe-validate pre-commit
 
 # Skip the base-branch sync check and its fetch
 vibe-validate pre-commit --skip-sync
+
+# Validate everything before this commit, not only the commit suite
+vibe-validate pre-commit --suite default
 \`\`\`
 
 ## Common Workflows
@@ -730,8 +744,8 @@ git commit -m "Merge origin/main into feature-branch"
 
 **Fix errors shown in output:**
 \`\`\`bash
-# View detailed error info
-vibe-validate state
+# View detailed error info (the failure output prints this command for the suite that ran)
+vibe-validate state --suite commit
 
 # Fix the errors
 
@@ -739,22 +753,17 @@ vibe-validate state
 vibe-validate pre-commit
 \`\`\`
 
-### If the same failure repeats after you fixed it
+A recorded failure is never the answer: the next \`pre-commit\` runs the failed step again.
 
-A validation result is cached against a git tree hash covering your tracked and
-untracked files. Ignored paths (.gitignore, .git/info/exclude, your global
-excludes file) and state outside the repo are deliberately excluded, so a fix
-confined to those does not change the key and the stored failure replays. The
-output says \`Replayed from …\` when this happens.
+### If a recorded pass is out of date
+
+A pass is recorded against a git tree hash covering your tracked and untracked
+files. Ignored paths (.gitignore, .git/info/exclude, your global excludes file)
+and state outside the repo are deliberately excluded, so a change confined to
+those leaves the pass in place.
 
 \`\`\`bash
-# Re-run just the failed step, keeping the passed steps cached (cheapest)
-vibe-validate validate --retry-failed
-
-# Or re-run everything
-vibe-validate validate --force
-
-# Or bypass the cache for a single commit, without leaving the commit path
+# Run every step of the commit suite again, for a single commit
 VV_FORCE_EXECUTION=1 git commit -m "your message"
 \`\`\`
 `);

@@ -3,6 +3,7 @@
  * submodules (spec 2.5): with nothing changed, the step itself is unreliable.
  */
 
+import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
 import type { Decision, UncoveredReason } from '@vibe-validate/history';
 
@@ -43,8 +44,9 @@ export function detectFlakiness(
   });
   if (flaky.length === 0) return undefined;
 
+  const subject = request.suite === DEFAULT_SUITE ? 'Validation' : `Suite ${request.suite}`;
   return [
-    '⚠️  Validation passed, but failed on previous run without code changes.',
+    `⚠️  ${subject} passed, but failed on previous run without code changes.`,
     '',
     '    Failed steps from previous run:',
     ...flaky,

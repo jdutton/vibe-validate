@@ -1,10 +1,11 @@
 /**
  * State Command
  *
- * Display what the ledger already answers of a suite, on the current tree.
+ * Display what the ledger already answers of a suite, on the current tree, and
+ * how far it covers every declared suite.
  */
 
-import { DEFAULT_SUITE } from '@vibe-validate/config';
+import { resolveSuite, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationResult } from '@vibe-validate/core';
 import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
 import {
@@ -18,37 +19,52 @@ import { stringify as stringifyYaml } from 'yaml';
 import { getCommandName } from '../utils/command-name.js';
 import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { findConfigPath, loadConfigWithDir } from '../utils/config-loader.js';
-import { askLedger } from '../utils/ledger-answer.js';
+import { askLedgerForEverySuite, isHashed, type LedgerAnswer } from '../utils/ledger-answer.js';
 import { inProjectDir } from '../utils/project-dir.js';
 import { buildResultDocument } from '../utils/result-document.js';
-import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
+import { addSuiteOption, forceCommandFor, rejectPositionalArgs, resolveSuiteOrExit, validateCommandFor } from '../utils/suite-option.js';
 import { formatTreeHashOutput, cleanRunCacheEntries } from '../utils/tree-hash-output.js';
-import { outcomeOf } from '../utils/verdict.js';
+import { describeCoverage, outcomeOf } from '../utils/verdict.js';
+
+interface StateOptions {
+  verbose?: boolean;
+  yaml?: boolean;
+  runs?: boolean;
+  all?: boolean;
+  suite?: string;
+}
+
+type Write = (line: string) => void;
 
 export function stateCommand(program: Command): void {
   const cmd = program
     .command('state')
     .description('Show the recorded validation state of the current tree (or run cache if no config)')
     .option('-v, --verbose', 'Add a readable summary after the YAML')
-    .option('-y, --yaml', 'Print YAML, which this command always does')
+    .option('-y, --yaml', 'Print only YAML on stdout; a summary asked for with --verbose goes to stderr')
     .option('--runs', 'Show only run cache (not validation history)')
     .option('--all', 'Show both validation history and run cache')
     // Accepted here so the action can refuse them with a message about --suite
     .allowExcessArguments(true);
 
   addSuiteOption(cmd)
-    .action((options) => inProjectDir(async () => {
+    .action((options: StateOptions) => inProjectDir(async () => {
+      const write = options.yaml ? console.error : console.log;
       try {
         rejectPositionalArgs(cmd.args);
-        await executeStateCommand(options, await loadRequestedSuite(options.suite));
+        await executeStateCommand(options, await loadRequestedSuite(options.suite), write);
       } catch (error) {
-        handleStateError(error, options.verbose);
+        handleStateError(error, options.verbose, write);
       }
+      process.exit(0);
     }));
 }
 
-/** The loaded config and the suite to report on; null when no config can be used. */
-type RequestedSuite = (NonNullable<Awaited<ReturnType<typeof loadConfigWithDir>>> & { suite: string }) | null;
+/** The loaded config, null when none can be used, and the suite to report on. */
+interface RequestedSuite {
+  loaded: { config: VibeValidateConfig; configDir: string } | null;
+  suite: string;
+}
 
 /**
  * `vv state` works without a config file, where only `default` exists and there
@@ -59,247 +75,187 @@ async function loadRequestedSuite(requested: string | undefined): Promise<Reques
   const hasConfig = findConfigPath() !== null;
   const loaded = hasConfig ? await loadConfigWithDir() : null;
   if (hasConfig && !loaded) {
-    if (requested === undefined) return null;
     await reportUnusableConfig();
-    process.exit(1);
+    if (requested !== undefined) process.exit(1);
   }
-  const suite = resolveSuiteOrExit(loaded?.config ?? null, requested, 'state');
-  return loaded && { ...loaded, suite };
+  return { loaded, suite: resolveSuiteOrExit(loaded?.config ?? null, requested, 'state') };
+}
+
+/** What the ledger holds for this tree. */
+interface LedgerState {
+  /** The answer for the requested suite; null when nothing is recorded for the tree */
+  document: ValidationResult | null;
+  /** One line per suite; absent when the config declares none */
+  suites?: Record<string, string>;
+  commitSuite: string;
+  commitSuiteCovered: boolean;
+}
+
+function readLedgerState({ loaded, suite }: RequestedSuite, hash: TreeHashResult): LedgerState | null {
+  if (!loaded) return null;
+  const { config, configDir } = loaded;
+  const answers = askLedgerForEverySuite(config, configDir, hash);
+  const { request, decision, exists } = answers.get(suite) as LedgerAnswer;
+  const outcome = outcomeOf(request.decision.required, decision);
+  const commitSuite = resolveSuite(config, undefined, 'pre-commit');
+  return {
+    document: exists ? buildResultDocument({ command: 'state', request, decision, outcome, exists }) : null,
+    ...(config.validation.suites
+      ? { suites: Object.fromEntries([...answers].map(([name, answer]) => [name, describeCoverage(answer.request.decision.required, answer.decision)])) }
+      : {}),
+    commitSuite,
+    commitSuiteCovered: answers.get(commitSuite)?.decision.kind === 'hit',
+  };
 }
 
 /**
  * Execute the state command logic
  */
-async function executeStateCommand(
-  options: { verbose?: boolean; runs?: boolean; all?: boolean },
-  requested: RequestedSuite
-): Promise<void> {
-  const treeHashResult = await getGitTreeHash();
-  const treeHash = treeHashResult.hash;
+async function executeStateCommand(options: StateOptions, requested: RequestedSuite, write: Write): Promise<void> {
+  const hash = await getGitTreeHash();
+  // Not in a git repository: nothing to look up
+  const inRepository = isHashed(hash);
 
-  // Fast path: not in a git repository — skip all history lookups
-  if (treeHash === 'unknown') {
-    displayNoDataMessage(treeHash, options.verbose);
-    process.exit(0);
-  }
+  const state = inRepository && !options.runs ? readLedgerState(requested, hash) : null;
+  const wantsRuns = options.runs === true || options.all === true || findConfigPath() === null;
+  const runs = inRepository && wantsRuns ? await getAllRunCacheForTree(hash.hash) : [];
 
-  const hasConfig = findConfigPath() !== null;
-  const showRunsOnly = options.runs === true;
-  const showAll = options.all === true;
+  const output = inRepository ? determineOutput(hash.hash, state, runs, options) : null;
+  const document: Record<string, unknown> = output ?? { exists: false, treeHash: hash.hash };
+  if (state?.suites) document.suites = state.suites;
+  // Unfolded, so that each suite stays on its own line
+  console.log(stringifyYaml(document, state?.suites ? { lineWidth: 0 } : {}));
 
-  // Load data
-  const validationHistory = showRunsOnly ? null : loadLedgerState(requested, treeHashResult);
-  const runCacheEntries = (showRunsOnly || showAll || (!hasConfig && !validationHistory))
-    ? await getAllRunCacheForTree(treeHash)
-    : [];
-
-  // Determine output (passing treeHash for consistent structure)
-  const output = determineOutput(treeHash, validationHistory, runCacheEntries, showRunsOnly, showAll);
-
-  // Handle no data case
-  if (!output) {
-    displayNoDataMessage(treeHash, options.verbose);
-    process.exit(0);
-  }
-
-  // Output YAML and optional verbose summary
-  console.log(stringifyYaml(output));
-
-  if (options.verbose) {
-    displayVerboseOutput(validationHistory, runCacheEntries, showRunsOnly, showAll);
-  }
-
-  process.exit(0);
+  if (!options.verbose) return;
+  if (!output) displayNoData(requested.suite, write);
+  if (state) displayLedgerState(state, requested.suite, write);
+  if (runs.length > 0 && (options.runs || options.all)) displayRunCacheSummary(runs, write);
 }
 
-/**
- * What the ledger answers of the suite, or null when it holds nothing for this tree
- */
-function loadLedgerState(requested: RequestedSuite, hash: TreeHashResult): ValidationResult | null {
-  if (!requested) return null;
-  const { request, decision, exists } = askLedger(requested.config, requested.configDir, requested.suite, hash);
-  if (!exists) return null;
-  const outcome = outcomeOf(request.decision.required, decision);
-  return buildResultDocument({ command: 'state', request, decision, outcome, exists });
+function displayLedgerState(state: LedgerState, suite: string, write: Write): void {
+  if (state.document) displayVerboseSummary(state.document, state, suite, write);
+  else if (state.suites) displaySuites(state.suites, write);
 }
 
-/**
- * Determine what output to show based on data and flags
- * Uses shared formatting logic from tree-hash-output.ts
- */
+/** The document to show, or null when there is no data for the tree. */
 function determineOutput(
   treeHash: string,
-  validationHistory: ValidationResult | null,
-  runCacheEntries: RunCacheNote[],
-  showRunsOnly: boolean,
-  showAll: boolean
-): ValidationResult | { runCache: RunCacheNote[] } | Record<string, unknown> | null {
-  if (showRunsOnly) {
-    return { runCache: cleanRunCacheEntries(runCacheEntries) };
+  state: LedgerState | null,
+  runs: RunCacheNote[],
+  { runs: showRunsOnly, all }: StateOptions
+): Record<string, unknown> | null {
+  if (all && !showRunsOnly) {
+    // The structure of `history show --all`
+    return formatTreeHashOutput(treeHash, state?.document ?? null, runs, { includeValidation: true, includeRunCache: true });
   }
-
-  if (showAll) {
-    // Use shared formatting logic - matches history show --all structure exactly
-    return formatTreeHashOutput(
-      treeHash,
-      validationHistory,
-      runCacheEntries,
-      {
-        includeValidation: validationHistory !== null,
-        includeRunCache: true,
-      }
-    );
-  }
-
-  if (validationHistory) {
-    return validationHistory;
-  }
-
-  if (runCacheEntries.length > 0) {
-    return { runCache: cleanRunCacheEntries(runCacheEntries) };
-  }
-
-  return null;
+  if (state?.document) return { ...state.document };
+  return showRunsOnly || runs.length > 0 ? { runCache: cleanRunCacheEntries(runs) } : null;
 }
 
-/**
- * Display message when no data is available
- */
-function displayNoDataMessage(treeHash: string, verbose?: boolean): void {
-  console.log(stringifyYaml({ exists: false, treeHash }));
-
-  if (verbose) {
-    const cmd = getCommandName();
-    console.log(chalk.gray('ℹ️  No validation or run cache found for current worktree'));
-    console.log(chalk.gray(`   Run: ${cmd} validate`));
-    console.log(chalk.gray(`   Or:  ${cmd} run <command>`));
-  }
+function displayNoData(suite: string, write: Write): void {
+  write(chalk.gray('ℹ️  No validation or run cache found for current worktree'));
+  write(chalk.gray(`   Run: ${validateCommandFor(suite)}`));
+  write(chalk.gray(`   Or:  ${getCommandName()} run <command>`));
 }
 
-/**
- * Display verbose output summaries
- */
-function displayVerboseOutput(
-  validationHistory: ValidationResult | null,
-  runCacheEntries: RunCacheNote[],
-  showRunsOnly: boolean,
-  showAll: boolean
-): void {
-  if (validationHistory && !showRunsOnly) {
-    displayVerboseSummary(validationHistory);
-  }
-
-  if (runCacheEntries.length > 0 && (showRunsOnly || showAll)) {
-    displayRunCacheSummary(runCacheEntries);
-  }
+function displaySuites(suites: Record<string, string>, write: Write): void {
+  write(chalk.gray('Suites:'));
+  for (const [name, coverage] of Object.entries(suites)) write(chalk.gray(`  ${name}: ${coverage}`));
 }
 
 /**
  * Handle errors from state command
  */
-function handleStateError(error: unknown, verbose?: boolean): void {
+function handleStateError(error: unknown, verbose: boolean | undefined, write: Write): void {
   if (error instanceof Error && error.message.includes('not a git repository')) {
     console.log(stringifyYaml({ exists: false, error: 'Not in git repository' }));
 
     if (verbose) {
-      console.log(chalk.gray('ℹ️  Not in a git repository'));
-      console.log(chalk.gray('   Validation history requires git'));
+      write(chalk.gray('ℹ️  Not in a git repository'));
+      write(chalk.gray('   Validation history requires git'));
     }
-    process.exit(0);
+    return;
   }
 
   console.error(chalk.red('❌ Failed to read validation state:'), error);
   process.exit(1);
 }
 
+/** What a pass of the suite shown means for a commit, which needs the suite `pre-commit` runs. */
+function describePass({ suites, commitSuite, commitSuiteCovered }: LedgerState, suite: string): string {
+  if (!suites) return 'Validation passed! Safe to commit.';
+  if (commitSuiteCovered) return `Suite ${suite} passed. Safe to commit.`;
+  return `Suite ${suite} passed. A commit also needs suite ${commitSuite}: ${validateCommandFor(commitSuite)}`;
+}
+
 /**
  * Display validation summary in verbose format
  */
-function displayVerboseSummary(state: ValidationResult): void {
-  console.log(chalk.gray('─'.repeat(50)));
-  console.log(chalk.blue('📊 Validation State Summary'));
-  console.log(chalk.gray('─'.repeat(50)));
+function displayVerboseSummary(document: ValidationResult, state: LedgerState, suite: string, write: Write): void {
+  write(chalk.gray('─'.repeat(50)));
+  write(chalk.blue('📊 Validation State Summary'));
+  write(chalk.gray('─'.repeat(50)));
 
-  // Status
-  if (state.passed) {
-    console.log(chalk.green('✅ Status: PASSED'));
-  } else if (state.verdict === 'not-verified') {
-    console.log(chalk.yellow(`❔ Status: NOT VERIFIED (${state.notVerified?.detail ?? 'no recorded result'})`));
+  if (document.passed) {
+    write(chalk.green('✅ Status: PASSED'));
+  } else if (document.verdict === 'not-verified') {
+    write(chalk.yellow(`❔ Status: NOT VERIFIED (${document.notVerified?.detail ?? 'no recorded result'})`));
   } else {
-    console.log(chalk.red('❌ Status: FAILED'));
+    write(chalk.red('❌ Status: FAILED'));
   }
 
-  // Timestamp
-  const timestamp = new Date(state.timestamp);
-  console.log(chalk.gray(`⏰ Last Run: ${timestamp.toLocaleString()}`));
+  write(chalk.gray(`⏰ Last Run: ${new Date(document.timestamp).toLocaleString()}`));
+  write(chalk.gray(`🌳 Git Tree Hash: ${(document.treeHash ?? 'unknown').slice(0, 12)}...`));
+  if (state.suites) displaySuites(state.suites, write);
 
-  // Tree hash
-  // Note: treeHash is always populated by validation runner
-  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-  console.log(chalk.gray(`🌳 Git Tree Hash: ${state.treeHash!.substring(0, 12)}...`));
-
-  // Failed step details (if any)
-  if (!state.passed && state.failedStep) {
-    console.log(chalk.red(`\n❌ Failed Step: ${state.failedStep}`));
-    console.log(chalk.gray('  See step-level extraction in phases for structured error details'));
+  if (!document.passed && document.failedStep) {
+    write(chalk.red(`\n❌ Failed Step: ${document.failedStep}`));
+    write(chalk.gray('  See step-level extraction in phases for structured error details'));
   }
 
-  console.log(chalk.gray('─'.repeat(50)));
+  write(chalk.gray('─'.repeat(50)));
 
-  // Next steps
-  if (state.passed) {
-    console.log(chalk.green('\n✅ Validation passed! Safe to commit.'));
-  } else if (state.verdict === 'not-verified') {
-    console.log(chalk.yellow(`\nTo verify: ${getCommandName()} validate --suite ${state.suite ?? DEFAULT_SUITE}`));
+  if (document.passed) {
+    write(chalk.green(`\n✅ ${describePass(state, suite)}`));
+  } else if (document.verdict === 'not-verified') {
+    write(chalk.yellow(`\nTo verify: ${validateCommandFor(suite)}`));
   } else {
-    const cmd = getCommandName();
-    console.log(chalk.yellow('\nNext Steps:'));
-    console.log(chalk.gray('  1. Fix the failed step'));
-    console.log(chalk.gray(`  2. Re-run: ${cmd} validate`));
-    console.log(chalk.gray(`  3. Or force re-validation: ${cmd} validate --force`));
+    write(chalk.yellow('\nNext Steps:'));
+    write(chalk.gray('  1. Fix the failed step'));
+    write(chalk.gray(`  2. Re-run: ${validateCommandFor(suite)}`));
+    write(chalk.gray(`  3. Or force re-validation: ${forceCommandFor(suite)}`));
 
     // Suggest reporting extractor issues
-    console.log(chalk.gray('\n💡 Error output unclear or missing details?'));
-    console.log(
+    write(chalk.gray('\n💡 Error output unclear or missing details?'));
+    write(
       chalk.gray(
         '   Help improve extraction: https://github.com/jdutton/vibe-validate/issues/new?template=extractor-improvement.yml',
       ),
     );
   }
 
-  const cmd = getCommandName();
-  console.log(chalk.gray(`\n💡 Tip: View full history with: ${cmd} history list`));
+  write(chalk.gray(`\n💡 Tip: View full history with: ${getCommandName()} history list`));
 }
 
 /**
  * Display run cache summary in verbose format
  */
-function displayRunCacheSummary(runCache: RunCacheNote[]): void {
-  console.log(chalk.gray('─'.repeat(50)));
-  console.log(chalk.blue('🏃 Run Cache Summary'));
-  console.log(chalk.gray('─'.repeat(50)));
+function displayRunCacheSummary(runCache: RunCacheNote[], write: Write): void {
+  const passed = runCache.filter(({ exitCode }) => exitCode === 0).length;
+  const failed = runCache.length - passed;
+  const [mostRecent] = runCache; // Already sorted newest first
 
-  console.log(chalk.gray(`📦 Total cached runs: ${runCache.length}`));
-
-  if (runCache.length > 0) {
-    const passed = runCache.filter(r => r.exitCode === 0).length;
-    const failed = runCache.length - passed;
-
-    console.log(chalk.green(`✅ Passed: ${passed}`));
-    if (failed > 0) {
-      console.log(chalk.red(`❌ Failed: ${failed}`));
-    }
-
-    // Show most recent run
-    const mostRecent = runCache[0]; // Already sorted newest first
-    console.log(chalk.gray(`\n⏰ Most recent: ${new Date(mostRecent.timestamp).toLocaleString()}`));
-    console.log(chalk.gray(`   Command: ${mostRecent.command}`));
-    console.log(chalk.gray(`   Status: ${mostRecent.exitCode === 0 ? '✓ PASSED' : '✗ FAILED'}`));
-  }
-
-  console.log(chalk.gray('─'.repeat(50)));
-  const cmd = getCommandName();
-  console.log(chalk.gray(`\n💡 Tip: View run history with: ${cmd} history show --all`));
+  write(chalk.gray('─'.repeat(50)));
+  write(chalk.blue('🏃 Run Cache Summary'));
+  write(chalk.gray('─'.repeat(50)));
+  write(chalk.gray(`📦 Total cached runs: ${runCache.length}`));
+  write(chalk.green(`✅ Passed: ${passed}`));
+  if (failed > 0) write(chalk.red(`❌ Failed: ${failed}`));
+  write(chalk.gray(`\n⏰ Most recent: ${new Date(mostRecent.timestamp).toLocaleString()}`));
+  write(chalk.gray(`   Command: ${mostRecent.command}`));
+  write(chalk.gray(`   Status: ${mostRecent.exitCode === 0 ? '✓ PASSED' : '✗ FAILED'}`));
+  write(chalk.gray('─'.repeat(50)));
+  write(chalk.gray(`\n💡 Tip: View run history with: ${getCommandName()} history show --all`));
 }
 
 /**
@@ -318,12 +274,12 @@ The \`state\` command shows what earlier runs recorded for a suite on the curren
 
 1. **Hashes the working tree**
 2. **Asks the ledger** which of the suite's steps already passed on that tree, and which failed
-3. **Prints one YAML document**: the verdict, the tree, and each step with its recorded errors
+3. **Prints one YAML document**: the verdict, the tree, each step with its recorded errors, and one line per declared suite saying whether it is covered
 
 ## Options
 
 - \`-v, --verbose\` - Add a readable summary after the YAML
-- \`-y, --yaml\` - Print YAML, which this command always does
+- \`-y, --yaml\` - Print only YAML on stdout; with \`--verbose\` the summary then goes to stderr
 - \`--suite <name>\` - Suite to report on, from \`validation.suites\` in the config
 - \`--runs\` - Show only what \`vibe-validate run\` cached
 - \`--all\` - Show both
@@ -359,9 +315,14 @@ suite: default
 treeHash: 2b62c71a3f...
 failedStep: unit
 phases:                  # every step, with the recorded errors of a failed one
+suites:                  # when the config declares suites: every one of them
+  commit: covered (run 2026-11-13T10-22-05Z-4f2a9c, 2h ago)
+  default: failed, 1 step failed in run 2026-11-13T10-22-05Z-4f2a9c, 2 steps never ran
 \`\`\`
 
-With nothing recorded for the tree it prints only \`exists: false\` and \`treeHash\`.
+A suite is \`covered\`, \`failed\` or \`uncovered\` where \`validate --check --suite <name>\` exits 0, 1 or 2. A commit needs only the suite in \`hooks.preCommit.suite\`.
+
+With nothing recorded for the tree it prints only \`exists: false\`, \`treeHash\` and \`suites\`.
 
 ## When to Use
 

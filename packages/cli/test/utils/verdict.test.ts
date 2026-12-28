@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   checkExitCodeFor,
+  describeCoverage,
   describeUncovered,
   executedVerdict,
   exitCodeFor,
@@ -19,7 +20,7 @@ import {
   type NotRecorded,
   type Outcome,
 } from '../../src/utils/verdict.js';
-import { ALL_PASSED, createRequest, createRun, createTreeHash, decideFrom, recordFor, RUN_ID } from '../helpers/suite-fixtures.js';
+import { ALL_PASSED, createRequest, createRun, createTreeHash, decideFrom, NOW, recordFor, RUN_ID } from '../helpers/suite-fixtures.js';
 
 const HOLDER = { pid: 4242, startTime: '2026-11-13T10:22:05Z', treeHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
 const EXECUTED_PASS: Outcome = { kind: 'executed', run: createRun(true) };
@@ -73,6 +74,43 @@ describe('outcomeOf', () => {
 
   it('is only uncovered when nothing was recorded', () => {
     expect(outcomeFor()).toEqual({ kind: 'uncovered', recordedFailure: false, reasons: ['never ran: typecheck, lint, build, evals'] });
+  });
+});
+
+/** The line for a ledger holding one record per entry of `runs`, oldest first. */
+function coverageLineFor(...runs: Array<[outcomes: Record<string, string>, run?: { runId: string; finishedAt: string }]>): string {
+  const request = createRequest();
+  const records = runs.map(([outcomes, run]) => ({ ...recordFor(request, outcomes), ...run }));
+  return describeCoverage(request.decision.required, decideFrom(request, ...records), NOW);
+}
+
+describe('describeCoverage', () => {
+  it('names the run that covers every step, and its age', () => {
+    expect(coverageLineFor([ALL_PASSED])).toBe(`covered (run ${RUN_ID}, 2h ago)`);
+  });
+
+  it('counts the runs when it took several, and names the one that finished last', () => {
+    const { typecheck, lint, ...rest } = ALL_PASSED;
+    const older = { runId: 'older', finishedAt: '2026-11-13T09:23:12Z' };
+    const newer = { runId: 'newer', finishedAt: '2026-11-13T11:23:12Z' };
+    const line = 'covered (2 runs, last newer, 1h ago)';
+    expect(coverageLineFor([{ typecheck, lint }, older], [rest, newer])).toBe(line);
+    expect(coverageLineFor([rest, older], [{ typecheck, lint }, newer])).toBe(line);
+  });
+
+  it('counts the steps nothing answers, by reason', () => {
+    expect(coverageLineFor()).toBe('uncovered, 4 steps never ran');
+    expect(coverageLineFor([{ typecheck: 'passed', lint: 'passed', build: 'passed' }])).toBe('uncovered, 1 step never ran');
+  });
+
+  it('says failed when a step is recorded as failed or stopped', () => {
+    expect(coverageLineFor([{ typecheck: 'stopped', lint: 'failed' }])).toBe(
+      `failed, 1 step stopped in run ${RUN_ID}, 1 step failed in run ${RUN_ID}, 2 steps never ran`,
+    );
+  });
+
+  it('is not failed by an outcome this version does not know', () => {
+    expect(coverageLineFor([{ ...ALL_PASSED, lint: 'vacuous' }])).toMatch(/^uncovered, 1 step /);
   });
 });
 

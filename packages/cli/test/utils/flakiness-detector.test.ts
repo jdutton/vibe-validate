@@ -28,6 +28,12 @@ describe('detectFlakiness', () => {
     expect(warning).not.toContain('typecheck');
   });
 
+  it('names the suite that passed when it is not the default one', () => {
+    const commit = createRequest('commit');
+    const decision = decideFrom(commit, recordFor(commit, { typecheck: 'passed', lint: 'failed' }));
+    expect(detectFlakiness(commit, decision, runWithLint())).toContain('Suite commit passed, but failed on previous run');
+  });
+
   it.each(['killed', 'stopped', 'an-outcome-of-a-newer-vv'])('says nothing of a step recorded as %s', (outcome) => {
     expect(detect([recordFor(request, { ...ALL_PASSED, lint: outcome })])).toBeUndefined();
   });

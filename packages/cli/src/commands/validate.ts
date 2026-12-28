@@ -214,7 +214,7 @@ This design:
 - \`vibe-validate state\` - View cached result
 - \`vibe-validate state --verbose\` - See full error details
 - \`vibe-validate history list\` - View validation timeline
-- \`vibe-validate pre-commit\` - Runs sync-check + validate
+- \`vibe-validate pre-commit\` - Runs the commit gates, then validates the suite in \`hooks.preCommit.suite\`
 
 ## Common Workflows
 
