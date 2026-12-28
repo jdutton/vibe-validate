@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-28
+
 **Upgrade because older versions could report a pass for code that nothing had checked.** The cases are listed first under Fixed. Entries marked **Breaking** are explained in the [migration guide](https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md); `vibe-validate config --validate` lists what has to change in your configuration.
 
 ### Security

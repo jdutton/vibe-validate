@@ -1,6 +1,6 @@
 {
   "name": "@vibe-validate/cli",
-  "version": "0.20.2",
+  "version": "0.21.0",
   "description": "Command-line interface for vibe-validate validation framework",
   "type": "module",
   "bin": {
