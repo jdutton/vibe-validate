@@ -194,6 +194,8 @@ export interface BackgroundVv {
   /** Wait until it has printed `text`. */
   printed(text: string): Promise<void>;
   signal(name: NodeJS.Signals): void;
+  /** Stop reading what it prints, as `| head` does: its next write fails. */
+  closeOutput(): void;
 }
 
 export function startVv(fixtureDir: string, args: string[], options: VvOptions = {}): BackgroundVv {
@@ -204,6 +206,10 @@ export function startVv(fixtureDir: string, args: string[], options: VvOptions =
     finished,
     printed: (text) => waitUntil(() => output.includes(text), `vv ${args.join(' ')} to print "${text}"`),
     signal: (name) => { vv?.kill(name); },
+    closeOutput: () => {
+      vv?.stdout?.destroy();
+      vv?.stderr?.destroy();
+    },
   };
 }
 

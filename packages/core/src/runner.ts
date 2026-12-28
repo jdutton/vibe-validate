@@ -35,7 +35,7 @@ import {
   readParentContext,
   serializeForEnv,
 } from './parent-context.js';
-import { stopProcessGroup, spawnCommand, resolveGitRelativePath } from './process-utils.js';
+import { stopProcessGroup, stopsFinished, spawnCommand, resolveGitRelativePath } from './process-utils.js';
 import {
   isOwnStepFailure,
   type ValidationResult,
@@ -1637,6 +1637,7 @@ async function runReachedPhase(
     ...(phase.timeout === undefined ? {} : { timeout: phase.timeout }),
     run,
   });
+  await stopsFinished();
   const durationSecs = Number.parseFloat(((Date.now() - phaseStartTime) / 1000).toFixed(1));
   noteStepResults(run, steps, result.stepResults);
 

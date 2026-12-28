@@ -1,6 +1,6 @@
  
  
-import { type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +8,12 @@ import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { PARENT_CONTEXT_ENV } from '../src/parent-context.js';
-import { stopProcessGroup, stoppingOnSignals, getGitRoot, resolveGitRelativePath, spawnCommand } from '../src/process-utils.js';
+import { stopProcessGroup, stoppingOnSignals, stopsFinished, getGitRoot, resolveGitRelativePath, spawnCommand } from '../src/process-utils.js';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<Record<string, unknown>>();
+  return { ...original, spawn: vi.fn(original.spawn as typeof spawn) };
+});
 
 interface CapturedChildEnv {
   GIT_DIR?: string;
@@ -36,7 +41,8 @@ function captureChildEnv(envOverride?: Record<string, string>): Promise<Captured
   });
 }
 
-const PID = 12345;
+/** Higher than any system gives, so that nothing real is ever signalled. */
+const PID = 2 ** 30;
 /** The process under test. */
 let child: ChildProcess;
 /** What the process group gets, in order, without the questions whether it is there. */
@@ -70,9 +76,14 @@ function ended(): Promise<void> {
   return vi.waitFor(() => expect(child.exitCode ?? child.signalCode).not.toBeNull(), { timeout: 10_000 });
 }
 
-/** Have a signal interrupt work that would never end by itself. */
-function startEndlessWork(): void {
-  stoppingOnSignals(() => new Promise<never>(() => {})).catch(() => {});
+/** Have a signal interrupt work that ends when the test does. */
+function startWork(): () => Promise<void> {
+  let finish = (): void => {};
+  const work = stoppingOnSignals(() => new Promise<void>((resolve) => { finish = resolve; }));
+  return () => {
+    finish();
+    return work;
+  };
 }
 
 describe('process-utils', () => {
@@ -80,7 +91,9 @@ describe('process-utils', () => {
   describe.skipIf(process.platform === 'win32')('stopProcessGroup', () => {
     beforeEach(() => {
       vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
-      child = Object.assign(new EventEmitter(), { killed: false, pid: PID }) as unknown as ChildProcess;
+      child = Object.assign(new EventEmitter(), { pid: PID }) as unknown as ChildProcess;
+      vi.mocked(spawn).mockReturnValueOnce(child);
+      spawnCommand('fake');
       signals = [];
       vi.spyOn(console, 'log').mockImplementation(() => {});
       vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -90,6 +103,7 @@ describe('process-utils', () => {
       vi.useRealTimers();
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
+      child.emit('exit');
     });
 
     it('asks the group to end, waits until all of it is gone, and names it on stderr', async () => {
@@ -136,46 +150,82 @@ describe('process-utils', () => {
       expect(console.error).not.toHaveBeenCalled();
     });
 
-    it.each([['was killed', { killed: true }], ['never started', { pid: undefined }]])('leaves alone a process that %s', async (_name, state) => {
-      Object.assign(child, state);
+    it('leaves alone the pid of a command that ended and left nothing, as another program may have it by now', async () => {
+      child.emit('exit');
       fakeGroup();
       await msToStop('Gone');
       expect(process.kill).not.toHaveBeenCalled();
+    });
+
+    it('stops what a command left that still holds its output, but nothing once it has closed', async () => {
+      fakeGroup('SIGTERM');
+      child.emit('exit');
+      child.emit('close');
+      await msToStop();
+      expect(signals).toEqual([]);
+
+      vi.mocked(spawn).mockReturnValueOnce(child);
+      spawnCommand('fake');
+      child.emit('exit');
+      await msToStop();
+      expect(signals.map(([signal]) => signal)).toEqual(['SIGTERM']);
+    });
+
+    it('is waited for until all of it is gone, also after it has closed', async () => {
+      fakeGroup('SIGTERM', 300);
+      const stopping = stopProcessGroup(child);
+      child.emit('exit');
+      child.emit('close');
+      const waited = stopsFinished().then(() => Date.now());
+      await vi.runAllTimersAsync();
+      await stopping;
+      expect(await waited).toBeGreaterThanOrEqual(300);
     });
   });
 
   describe('stoppingOnSignals', () => {
     let exit: ReturnType<typeof vi.spyOn>;
     let onClose: ReturnType<typeof vi.fn>;
+    let finishWork: () => Promise<void>;
+    /** How often the test makes vv exit; the real exit would end the test worker. */
+    let exitsDue: number;
 
     beforeEach(async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
       onClose = vi.fn();
+      finishWork = async () => {};
+      exitsDue = 0;
       child = spawnCommand(`node -e "process.on('SIGTERM', function () {}); console.log('up'); setTimeout(function () {}, 60000)"`);
       child.on('close', onClose);
       await new Promise((resolve) => { child.stdout?.once('data', resolve); });
     });
 
     afterEach(async () => {
-      vi.restoreAllMocks();
       await stopProcessGroup(child, undefined, { graceMs: 0 });
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledTimes(exitsDue), { timeout: 10_000 });
+      await finishWork();
+      vi.restoreAllMocks();
     });
 
-    it.each([['SIGINT', 130], ['SIGTERM', 143]] as const)('on %s stops the command, then exits %i, and tells nobody that it closed', async (signal, code) => {
-      startEndlessWork();
+    it.each([['SIGINT', 130], ['SIGTERM', 143]] as const)('on %s stops the command, then exits %i, and starts nothing after it', async (signal, code) => {
+      finishWork = startWork();
+      exitsDue = 1;
+      const goOn = vi.fn();
       send(signal);
+      stopsFinished().then(goOn, goOn);
       expect(exit).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(code), { timeout: 10_000 });
       await ended();
       expect(onClose).not.toHaveBeenCalled();
+      expect(goOn).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledTimes(1);
-      process.removeAllListeners(signal);
     });
 
     it('exits at once on a second signal, but not on the echo of the first', async () => {
       const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
-      startEndlessWork();
+      finishWork = startWork();
+      exitsDue = 2;
       send('SIGINT');
       now.mockReturnValue(1100);
       send('SIGINT');
@@ -183,7 +233,7 @@ describe('process-utils', () => {
       now.mockReturnValue(1500);
       send('SIGINT');
       expect(exit).toHaveBeenCalledWith(130);
-      await ended();
+      now.mockRestore();
     });
 
     it('stops listening when the work is done or fails', async () => {

@@ -210,17 +210,6 @@ describe('Branch Cleanup - Default Branch Detection', () => {
     const result = detectDefaultBranch();
     expect(result).toBe('main');
   });
-
-  it('should throw error if default branch cannot be detected (per requirements)', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockImplementation(() => {
-      throw new Error('Not found');
-    });
-    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-    expect(() => detectDefaultBranch({ throwOnError: true })).toThrow(
-      /Unable to detect default branch/
-    );
-  });
 });
 
 describe('Branch Cleanup - Safety Analysis', () => {
@@ -787,6 +776,7 @@ describe('Branch Cleanup - GitHub Enrichment', () => {
 describe('Branch Cleanup - Setup Context', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
   describe('Repository name extraction', () => {
@@ -1121,7 +1111,7 @@ function resolveOrchestrationGitCommand(args: string[], branches: string[]): str
     return 'main';
   }
   // Branch listings (merged + all)
-  if (args[0] === 'branch' && (args[1] === '--merged' || args.includes('--format=%(refname:short)'))) {
+  if (args[0] === 'for-each-ref' || (args[0] === 'branch' && args[1] === '--merged')) {
     return branches.join('\n');
   }
   // Per-branch fact gathering: pretend each branch tracks origin/<name>.
@@ -1153,6 +1143,7 @@ describe('Branch Cleanup - cleanupBranches (orchestration)', () => {
     // hard-requirement check; we mock the actual PR fetch below.
     vi.mocked(utils.isToolAvailable).mockReturnValue(true);
     vi.mocked(ghCommands.listPullRequests).mockReturnValue([]);
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
   it('emits dryRun fields and zero counts when there are no local branches', async () => {

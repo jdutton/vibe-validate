@@ -119,26 +119,27 @@ A pragmatic triage when `watch-pr` flags a flake:
 
 ## `vv cleanup` — post-PR branch cleanup
 
+**`vv cleanup` deletes local branches at once and asks nothing.** Preview first, and show the user the list:
+
 ```bash
-vv cleanup
+vv cleanup --dry-run   # changes nothing; lists the branches under wouldDelete
+vv cleanup             # deletes them; lists them under autoDeleted
 ```
 
-After a PR merges, `vv cleanup` identifies local branches whose upstream PR has been merged or closed (queried via `gh`) and offers to delete them. It also prunes local references to remote branches that no longer exist on the origin.
+What it does:
 
-Behavior worth knowing:
+- **Deletes every local branch that git lists as merged** (`git branch --merged <default branch>`), unless the branch has commits its upstream lacks. PR state does not matter: a merged branch goes even if its PR is open, and so does a new branch without commits of its own.
+- **Can delete the branch you are on.** If that branch is merged, or needs review, `vv cleanup` first switches to the default branch, and stays there.
+- **Never deletes `main`, `master`, `develop` or the default branch**, which it reads from `origin/HEAD`. If `origin/HEAD` names a branch the remote no longer has, it stops: run `git remote set-head origin --auto`, then try again.
+- **Lists squash- and rebase-merged branches under `needsReview`, and does not delete them.** Git does not count those as merged. Only branches without a commit for 30 days are listed. The PR data from `gh` is there to help you decide; each entry has its `deleteCommand`.
+- **Works from what this clone knows.** It does not fetch, pull or prune, and never touches the remote. Update the default branch and run `git fetch --prune` first, or branches merged since are missed.
 
-- **Confirmation prompt**: `vv cleanup` never deletes without asking — it prints the proposed list and waits. Agents running non-interactively should pass the explicit confirm flag if the command supports it, or filter the list themselves.
-- **Current branch is never deleted**: if you're sitting on a merged branch, `vv cleanup` will tell you to switch first.
-- **Unpushed commits protect a branch**: branches with local commits not present on the remote are skipped, regardless of PR state, so you don't lose in-flight work.
-- **PR state is the signal, not merge commit presence**: `vv cleanup` trusts GitHub's PR state. Squash-and-merge workflows don't leave a merge commit on main, so heuristic-based cleanup tools often get this wrong. `vv cleanup` does not.
-
-Run it whenever the branch list gets long, or as part of a post-merge ritual.
+It needs the `gh` CLI. A deleted branch can be restored from `git reflog`.
 
 ### When `vv cleanup` is the wrong tool
 
-- **Shared branches**: `vv cleanup` is for your local clone's branch list, not for deleting shared integration branches on the remote. It will not delete the remote tracking ref without confirmation, and it will not delete a branch another collaborator is still working on (as inferred from PR state).
-- **PRs with the "do not delete branch" convention**: some teams keep long-lived branches (release trains, hotfix lines) even after a PR merges. Add those to your local skip list rather than running cleanup and re-creating them.
-- **Forks**: if you routinely push from feature branches in a fork, the PR state on the upstream repo may be misleading. Point `vv cleanup` at the fork's PR state, not upstream's.
+- **Long-lived branches** (release trains, hotfix lines): a merged one is deleted like any other, and there is no list of exceptions. If the preview shows one, delete the other branches by hand with `git branch -d`.
+- **Remote branches**: it only deletes local ones.
 
 ## Common CI failure patterns
 

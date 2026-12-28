@@ -1,4 +1,4 @@
-/** Ctrl-C and SIGTERM while steps run: the steps end, with their children, then the lock is freed and vv exits. */
+/** However vv ends, the steps it leaves unfinished or stops end first, with their children, and then the lock is freed. */
 
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,18 +18,32 @@ import {
   startVv,
   step,
   waitUntil,
+  type BackgroundVv,
   type ConfigBuilder,
   type Fixture,
 } from '../helpers/marker-fixture.js';
 
-/** Ignores every polite request to stop, as does its child. Each says its pid in a file name; both end with the directory. */
+/**
+ * Ignores every polite request to stop, as does its child. Each says its pid in a file name; both end with the directory.
+ * It prints all the time; its child holds none of its output. Modes: polite (stops when asked, unlike its child),
+ * leave (passes once its child runs), fail (starts nothing, and fails once two processes run).
+ */
 const STUBBORN_SCRIPT = String.raw`const fs = require('node:fs');
 const path = require('node:path');
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {});
-if (process.argv[2] !== 'child') require('node:child_process').spawn(process.execPath, [__filename, 'child'], { stdio: 'ignore' });
-fs.writeFileSync(path.join(__dirname, 'pid-' + process.pid), '');
+const mode = process.argv[2];
+const started = () => fs.readdirSync(__dirname).filter((name) => name.startsWith('pid-')).length;
+if (mode !== 'polite') for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {});
+if (mode !== 'fail') {
+  // On Windows only a detached child outlives a node that started it
+  if (mode !== 'child') require('node:child_process').spawn(process.execPath, [__filename, 'child'], { stdio: 'ignore', detached: process.platform === 'win32' });
+  fs.writeFileSync(path.join(__dirname, 'pid-' + process.pid), '');
+}
 const end = Date.now() + 300000;
-setInterval(() => { if (Date.now() > end || !fs.existsSync(__filename)) process.exit(); }, 200);
+setInterval(() => {
+  if (Date.now() > end || !fs.existsSync(__filename)) process.exit();
+  if (mode !== 'child') console.log('still here');
+  if ((mode === 'leave' || mode === 'fail') && started() === 2) process.exit(mode === 'fail' ? 1 : 0);
+}, 100);
 `;
 
 const STUBBORN = 'stubborn.cjs';
@@ -37,7 +51,7 @@ const fixtures: Fixture[] = [];
 
 /** A fixture whose config is built with the command of a stubborn step. */
 function createStubborn(build: (command: string, cmd: Parameters<ConfigBuilder>[0]) => Record<string, unknown>): Fixture {
-  const fx = createFixture((cmd) => build(cmd('').replace('mark.cjs', STUBBORN).trim(), cmd), { files: { 'package-lock.json': '{}\n' } });
+  const fx = createFixture((cmd) => build(cmd('', '').replace('mark.cjs', STUBBORN), cmd), { files: { 'package-lock.json': '{}\n' } });
   writeFileSync(join(fx.markDir, STUBBORN), STUBBORN_SCRIPT);
   fixtures.push(fx);
   return fx;
@@ -58,29 +72,44 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** Run vv until `processes` stubborn processes are up, then signal it. */
-async function interrupt(fx: Fixture, args: string[], signal: NodeJS.Signals, processes = 2): ReturnType<typeof startVv>['finished'] {
+const inParallel = (...commands: string[]): Record<string, unknown> => ({
+  validation: { phases: [phase('Checks', commands.map((command, i) => step(`s${i}`, command)), { parallel: true, failFast: true })] },
+});
+
+/** Start vv, and wait until `processes` stubborn processes are up. */
+async function startStubborn(fx: Fixture, args: string[], processes = 2): Promise<BackgroundVv> {
   const vv = startVv(fx.dir, args);
   await waitUntil(() => startedPids(fx).length === processes, `${processes} processes to start`);
-  vv.signal(signal);
+  return vv;
+}
+
+/** Run vv until `processes` stubborn processes are up, then make it end early. */
+async function cutShort(fx: Fixture, args: string[], end: (vv: BackgroundVv) => Promise<void> | void, processes = 2): BackgroundVv['finished'] {
+  const vv = await startStubborn(fx, args, processes);
+  await end(vv);
   const run = await vv.finished;
   // Asked at once: they must be gone before vv is
   expect(startedPids(fx).filter(isAlive), run.output).toEqual([]);
   expect(startedPids(fx)).toHaveLength(processes);
-  expect(run.stderr).toContain(`🛑 ${signal}: `);
   expect(run.output).not.toMatch(/(PASSED|FAILED|NOT VERIFIED) suite=/);
   expect(readLedgerRecords(fx.dir)).toEqual([]);
   expect(Object.values(lockPathsOf(fx.dir)).filter((path) => existsSync(path))).toEqual([]);
   return run;
 }
 
+async function interrupt(fx: Fixture, args: string[], signal: NodeJS.Signals, processes?: number): BackgroundVv['finished'] {
+  const run = await cutShort(fx, args, (vv) => vv.signal(signal), processes);
+  expect(run.stderr).toContain(`🛑 ${signal}: `);
+  return run;
+}
+
+afterEach(() => {
+  for (const pid of fixtures.splice(0).flatMap(startedPids).filter(isAlive)) process.kill(pid, 'SIGKILL');
+  removeFixtures();
+});
+
 // Windows has no SIGTERM, and a test cannot press Ctrl-C there: kill() ends vv without telling it
 describe.skipIf(process.platform === 'win32')('a signal while steps run', { timeout: SCENARIO_TIMEOUT_MS }, () => {
-  afterEach(() => {
-    for (const pid of fixtures.splice(0).flatMap(startedPids).filter(isAlive)) process.kill(pid, 'SIGKILL');
-    removeFixtures();
-  });
-
   it.each([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const)('validate --yaml stops on %s, prints no document and exits %i', async (signal, exitCode) => {
     const run = await interrupt(createStubborn(oneStep), ['validate', '--yaml'], signal);
     expect(run.exitCode).toBe(exitCode);
@@ -88,9 +117,7 @@ describe.skipIf(process.platform === 'win32')('a signal while steps run', { time
   });
 
   it('stops every step of a parallel phase', async () => {
-    const fx = createStubborn((command) => ({
-      validation: { phases: [phase('Checks', [step('a', command), step('b', command)], { parallel: true })] },
-    }));
+    const fx = createStubborn((command) => inParallel(command, command));
     expect((await interrupt(fx, ['validate'], 'SIGINT', 4)).exitCode).toBe(130);
   });
 
@@ -110,5 +137,62 @@ describe.skipIf(process.platform === 'win32')('a signal while steps run', { time
     const vv = JSON.stringify(getCliPath('vibe-validate'));
     const fx = createStubborn((command) => oneStep(`node ${vv} run ${command}`));
     expect((await interrupt(fx, ['validate'], 'SIGINT')).exitCode).toBe(130);
+  });
+
+  it('stops them although nobody reads the output any more, as after Ctrl-C on `| tee`', async () => {
+    const run = await cutShort(createStubborn(oneStep), ['validate', '--verbose'], async (vv) => {
+      vv.signal('SIGINT');
+      await vv.printed('🛑 SIGINT: ');
+      vv.closeOutput();
+    });
+    expect(run.exitCode).toBe(130);
+  });
+
+  it('kills them on a second signal', async () => {
+    const fx = createStubborn(oneStep);
+    const vv = await startStubborn(fx, ['validate']);
+    const again = setInterval(() => vv.signal('SIGINT'), 50);
+    const run = await vv.finished.finally(() => clearInterval(again));
+    expect(run.exitCode).toBe(130);
+    await waitUntil(() => !startedPids(fx).some(isAlive), 'the killed processes to go');
+  });
+
+  it('leaves alone what a step that passed left running', async () => {
+    const fx = createStubborn((command) => onePhase([step('server', `${command} leave`), step('s', command, { needs: ['server'] })]));
+    const vv = await startStubborn(fx, ['validate'], 4);
+    vv.signal('SIGINT');
+    const run = await vv.finished;
+    expect(run.exitCode).toBe(130);
+    expect(startedPids(fx).filter(isAlive), run.output).toHaveLength(1);
+  });
+});
+
+describe('the end of vv without a signal', { timeout: SCENARIO_TIMEOUT_MS }, () => {
+  it('stops the steps when nobody reads the output any more, as with `| head`', async () => {
+    const fx = createStubborn((command) => inParallel(command, command));
+    expect((await cutShort(fx, ['validate', '--verbose'], (vv) => vv.closeOutput(), 4)).exitCode).toBe(1);
+  });
+
+  it('ends a step that fail-fast stops with its children, before it frees the lock', async () => {
+    const fx = createStubborn((command) => inParallel(`${command} polite`, `${command} fail`));
+    const vv = await startStubborn(fx, ['validate']);
+    let aliveWhenFreed: number[] | undefined;
+    await waitUntil(() => {
+      if (existsSync(lockPathsOf(fx.dir).lock)) return false;
+      aliveWhenFreed = startedPids(fx).filter(isAlive);
+      return true;
+    }, 'the lock to be freed');
+    const run = await vv.finished;
+    expect(run.exitCode).toBe(1);
+    expect(run.output).toContain('FAILED suite=');
+    expect(startedPids(fx).filter(isAlive), run.output).toEqual([]);
+    expect(aliveWhenFreed).toEqual([]);
+  });
+
+  it('leaves alone what a step that passed left running', async () => {
+    const fx = createStubborn((command) => onePhase([step('server', `${command} leave`)]));
+    const run = await startVv(fx.dir, ['validate']).finished;
+    expect(run.exitCode, run.output).toBe(0);
+    expect(startedPids(fx).filter(isAlive)).toHaveLength(1);
   });
 });

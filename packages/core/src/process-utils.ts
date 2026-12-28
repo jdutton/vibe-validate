@@ -6,15 +6,12 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
 import { constants } from 'node:os';
-import { join, normalize, resolve } from 'node:path';
+import { normalize, resolve } from 'node:path';
 
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { safeExecSync, toForwardSlash } from '@vibe-validate/utils';
 
-import { ensureDir, createLogFileWrite, createCombinedJsonl } from './fs-utils.js';
-import type { CapturedOutput, OutputLine } from './output-capture-schema.js';
 import { readParentContext } from './parent-context.js';
 
 /**
@@ -60,8 +57,20 @@ export function resolveGitRelativePath(cwd: string): string {
   return toForwardSlash(resolved);
 }
 
-/** Commands started here that have not ended, so that a signal can stop them */
+/** Commands that have not closed: the run waits for each */
 const running = new Set<ChildProcess>();
+
+/**
+ * Commands whose processes vv must not leave behind, each with the stop under way, if any
+ *
+ * A command that ends by itself is dropped when it closes, so what it left in
+ * the background lives on. One that vv stops stays until all of it is gone. None
+ * stays longer than that: its pid may then be another program's.
+ */
+const groups = new Map<ChildProcess, Promise<void> | undefined>();
+
+/** When a signal, or output nobody can read, began to end vv */
+let interruptedAt: number | undefined;
 
 const POLL_MS = 20;
 /** npm forwards a Ctrl-C the terminal has already sent, so one key press can arrive twice */
@@ -102,11 +111,34 @@ function killTree(pid: number): void {
   }
 }
 
+// Whatever ends vv. proper-lockfile frees the lock only after all 'exit' listeners have run
+process.on('exit', () => {
+  for (const { pid } of groups.keys()) {
+    if (!pid) continue;
+    if (process.platform === 'win32') killTree(pid);
+    else signalGroup(pid, 'SIGKILL');
+  }
+});
+
+/** @returns Whether all of it is gone */
+async function endGroup(childProcess: ChildProcess, pid: number, graceMs: number): Promise<boolean> {
+  if (process.platform === 'win32') {
+    killTree(pid);
+    return comesTrue(() => childProcess.exitCode !== null || childProcess.signalCode !== null, 1000);
+  }
+  const isGone = (): boolean => !signalGroup(pid, 0);
+  signalGroup(pid, 'SIGTERM');
+  if (await comesTrue(isGone, graceMs)) return true;
+  signalGroup(pid, 'SIGKILL');
+  return comesTrue(isGone, 1000);
+}
+
 /**
  * Stop a command started by `spawnCommand`, with its children
  *
  * On Unix its process group gets SIGTERM, and SIGKILL when any member outlives
- * the grace. On Windows `taskkill` ends the process tree at once.
+ * the grace. On Windows `taskkill` ends the process tree at once. A command that
+ * has ended is left alone, with whatever it left running.
  *
  * @param childProcess - The command to stop
  * @param processName - Named on stderr once it has stopped; left out, nothing is printed
@@ -119,57 +151,66 @@ export async function stopProcessGroup(
   { graceMs = defaultGraceMs() }: { graceMs?: number } = {}
 ): Promise<void> {
   const { pid } = childProcess;
-  if (childProcess.killed || !pid) return;
+  if (!pid || !groups.has(childProcess)) return;
 
-  let stopped: boolean;
-  if (process.platform === 'win32') {
-    killTree(pid);
-    stopped = await comesTrue(() => childProcess.exitCode !== null || childProcess.signalCode !== null, 1000);
-  } else {
-    const isGone = (): boolean => !signalGroup(pid, 0);
-    signalGroup(pid, 'SIGTERM');
-    stopped = await comesTrue(isGone, graceMs);
-    if (!stopped) {
-      signalGroup(pid, 'SIGKILL');
-      stopped = await comesTrue(isGone, 1000);
-    }
-  }
-  // stderr: under --yaml, stdout carries only the result document
-  if (stopped && processName) console.error(`🛑 ${processName} stopped`);
+  const stop = endGroup(childProcess, pid, graceMs).then((stopped) => {
+    if (!stopped) return;
+    groups.delete(childProcess);
+    // stderr: under --yaml, stdout carries only the result document
+    if (processName) console.error(`🛑 ${processName} stopped`);
+  });
+  groups.set(childProcess, stop);
+  await stop;
 }
 
 /**
- * Do something that runs commands, so that a signal stops them before it ends vv
+ * Wait for every stop under way, so that the lock is not freed, and nothing more is started, beside a step being stopped
+ *
+ * Once vv is being ended this waits for ever: nothing more is started or recorded.
+ */
+export async function stopsFinished(): Promise<void> {
+  await Promise.allSettled([...groups.values()].filter((stop) => stop !== undefined));
+  if (interruptedAt !== undefined) await new Promise<never>(() => {});
+}
+
+/**
+ * Do something that runs commands, so that vv stops them before it ends early
  *
  * On SIGINT, SIGTERM or SIGHUP every running command is stopped with its
- * children, then the process exits with 128 + the signal's number. What was
- * going on does not continue, so nothing is reported or recorded. A second
- * signal kills the commands and exits at once.
+ * children, then the process exits with 128 + the signal's number. The same
+ * happens, with exit code 1, when stdout or stderr cannot be written, as after
+ * `| head`. What was going on does not continue, so nothing is reported or
+ * recorded. A second signal kills the commands and exits at once.
  */
 export async function stoppingOnSignals<T>(work: () => Promise<T>): Promise<T> {
-  let firstAt: number | undefined;
-  const onSignal = (signal: NodeJS.Signals): void => {
-    const exit = (): never => process.exit(128 + constants.signals[signal]);
-    if (firstAt !== undefined) {
-      if (performance.now() - firstAt < SAME_KEY_PRESS_MS) return;
-      if (process.platform !== 'win32') {
-        for (const { pid } of running) if (pid) signalGroup(pid, 'SIGKILL');
-      }
-      exit();
-    }
-    firstAt = performance.now();
-    console.error(`\n🛑 ${signal}: stopping what is still running`);
+  const stopAndExit = (why: string, exitCode: number): void => {
+    interruptedAt = performance.now();
+    console.error(`\n🛑 ${why}: stopping what is still running`);
     // Whoever waits for these commands now waits for ever, and starts and records nothing more
     for (const child of running) child.removeAllListeners('close');
-    Promise.allSettled([...running].map((child) => stopProcessGroup(child))).then(exit, exit);
+    const exit = (): never => process.exit(exitCode);
+    Promise.allSettled([...groups.keys()].map((child) => stopProcessGroup(child))).then(exit, exit);
+  };
+  const onSignal = (signal: NodeJS.Signals): void => {
+    const exitCode = 128 + constants.signals[signal];
+    if (interruptedAt === undefined) stopAndExit(signal, exitCode);
+    else if (performance.now() - interruptedAt >= SAME_KEY_PRESS_MS) process.exit(exitCode);
+  };
+  // Also while stopping: unheard, the error would end vv before the steps are gone
+  const onOutputError = ({ message }: Error): void => {
+    if (interruptedAt === undefined) stopAndExit(`Cannot write the output (${message})`, 1);
   };
 
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  const outputs = [process.stdout, process.stderr];
   for (const signal of signals) process.on(signal, onSignal);
+  for (const output of outputs) output.on('error', onOutputError);
   try {
     return await work();
   } finally {
     for (const signal of signals) process.off(signal, onSignal);
+    for (const output of outputs) output.off('error', onOutputError);
+    interruptedAt = undefined;
   }
 }
 
@@ -226,8 +267,6 @@ export function spawnCommand(
     args?: string[];
     /** Timeout in milliseconds */
     timeout?: number;
-    /** Run detached (defaults to true on Unix, false on Windows) */
-    detached?: boolean;
     /** Environment variables (merged with process.env) */
     env?: Record<string, string>;
     /** Working directory (defaults to current directory) */
@@ -263,167 +302,22 @@ export function spawnCommand(
     stdio,
     timeout: options?.timeout,
     // detached: true only on Unix - Windows doesn't pipe stdio correctly when detached
-    detached: options?.detached ?? (process.platform !== 'win32'),
+    detached: process.platform !== 'win32',
     env: scrubbedEnv,
     cwd: options?.cwd,
   });
-  running.add(child);
-  child.on('close', () => running.delete(child));
+  const { pid } = child;
+  if (pid) {
+    running.add(child);
+    groups.set(child, undefined);
+    child.on('exit', () => {
+      // From here on, only a member that is left keeps the pid from being reused; on Windows nothing does
+      if (process.platform === 'win32' || !signalGroup(pid, 0)) groups.delete(child);
+    });
+    child.on('close', () => {
+      running.delete(child);
+      if (!groups.get(child)) groups.delete(child);
+    });
+  }
   return child;
-}
-
-/**
- * Strip ANSI escape codes from text
- *
- * @param text - Text with ANSI codes
- * @returns Clean text without ANSI codes
- */
-function stripAnsiCodes(text: string): string {
-  // Control character \x1b is intentionally used to match ANSI escape codes
-  // eslint-disable-next-line no-control-regex, sonarjs/no-control-regex
-  return text.replaceAll(/\x1b\[[0-9;]*m/g, '');
-}
-
-/**
- * Options for capturing command output
- */
-export interface CaptureCommandOptions {
-  /** Command to execute */
-  command: string;
-  /** Output directory for log files */
-  outputDir: string;
-  /** Command arguments (optional) */
-  args?: string[];
-  /** Timeout in milliseconds (optional) */
-  timeout?: number;
-  /** Environment variables (optional) */
-  env?: Record<string, string>;
-}
-
-/**
- * Capture command output with organized file structure
- *
- * Executes a command and captures stdout/stderr with proper separation:
- * - stdout.log: Raw stdout with ANSI codes (omitted if empty)
- * - stderr.log: Raw stderr with ANSI codes (omitted if empty)
- * - combined.jsonl: Chronological output with ANSI codes stripped
- *
- * @param options - Capture options
- * @returns Captured output with file paths
- *
- * @example
- * ```typescript
- * const output = await captureCommandOutput({
- *   command: 'npm test',
- *   outputDir: getTempDir('runs')
- * });
- *
- * console.log(output.exitCode); // 0 or 1
- * console.log(output.stdout.file); // Path to stdout.log (if non-empty)
- * console.log(output.combined.file); // Path to combined.jsonl
- * ```
- */
-export async function captureCommandOutput(
-  options: CaptureCommandOptions
-): Promise<CapturedOutput> {
-  const { command, outputDir, args, timeout, env } = options;
-
-  const startTime = Date.now();
-  const combinedLines: OutputLine[] = [];
-  let stdoutRaw = '';
-  let stderrRaw = '';
-
-  // Spawn the command
-  const proc = spawnCommand(command, { args, timeout, env });
-
-  // Capture stdout
-  proc.stdout?.on('data', (data: Buffer) => {
-    const chunk = data.toString();
-    stdoutRaw += chunk;
-
-    // Add to combined output (ANSI-stripped)
-    const lines = chunk.split('\n');
-    for (const line of lines) {
-      if (line) {
-        combinedLines.push({
-          ts: new Date().toISOString(),
-          stream: 'stdout',
-          line: stripAnsiCodes(line),
-        });
-      }
-    }
-  });
-
-  // Capture stderr
-  proc.stderr?.on('data', (data: Buffer) => {
-    const chunk = data.toString();
-    stderrRaw += chunk;
-
-    // Add to combined output (ANSI-stripped)
-    const lines = chunk.split('\n');
-    for (const line of lines) {
-      if (line) {
-        combinedLines.push({
-          ts: new Date().toISOString(),
-          stream: 'stderr',
-          line: stripAnsiCodes(line),
-        });
-      }
-    }
-  });
-
-  // Wait for process to complete
-  const exitCode = await new Promise<number>((resolve) => {
-    proc.on('close', (code) => {
-      resolve(code ?? 1);
-    });
-
-    proc.on('error', () => {
-      resolve(1);
-    });
-  });
-
-  const endTime = Date.now();
-  const durationSecs = (endTime - startTime) / 1000;
-
-  // Ensure output directory exists
-  await ensureDir(outputDir);
-
-  // Write output files using shared utilities
-  const writePromises: Promise<void>[] = [];
-
-  // Write stdout.log (only if non-empty)
-  const { file: stdoutFile, promise: stdoutPromise } =
-    createLogFileWrite(stdoutRaw, outputDir, 'stdout.log');
-  if (stdoutPromise) writePromises.push(stdoutPromise);
-
-  // Write stderr.log (only if non-empty)
-  const { file: stderrFile, promise: stderrPromise } =
-    createLogFileWrite(stderrRaw, outputDir, 'stderr.log');
-  if (stderrPromise) writePromises.push(stderrPromise);
-
-  // Write combined.jsonl (always)
-  const combinedFile = join(outputDir, 'combined.jsonl');
-  const combinedContent = createCombinedJsonl(combinedLines);
-  writePromises.push(writeFile(combinedFile, combinedContent, 'utf-8'));
-
-  // Wait for all writes to complete
-  await Promise.all(writePromises);
-
-  return {
-    stdout: {
-      raw: stdoutRaw,
-      file: stdoutFile,
-    },
-    stderr: {
-      raw: stderrRaw,
-      file: stderrFile,
-    },
-    combined: {
-      lines: combinedLines,
-      file: combinedFile,
-    },
-    exitCode,
-    durationSecs,
-  };
 }

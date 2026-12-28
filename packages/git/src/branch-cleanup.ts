@@ -105,10 +105,19 @@ export interface CleanupContext {
   switchReason?: string;
 }
 
-/** The branch a full ref names, if this repository has it as a local branch */
+/** The branch a ref names, if this repository has it as a local branch */
 function localBranchNamed(ref: string, prefix: string): string | undefined {
   const name = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
   return name && tryGitCommand(['rev-parse', '--verify', `refs/heads/${name}`]) ? name : undefined;
+}
+
+/** What git prints, or nothing if it fails */
+function outputOf(args: string[]): string {
+  try {
+    return execGitCommand(args);
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -119,42 +128,20 @@ function localBranchNamed(ref: string, prefix: string): string | undefined {
  * 2. Git config init.defaultBranch, if this repository has that branch
  * 3. Fallback to 'main'
  *
- * @param options - Options for detection
  * @returns Default branch name
- * @throws Error if throwOnError is true and detection fails
+ * @throws Error if the remote HEAD names a branch the remote no longer has
  */
-export function detectDefaultBranch(options: { throwOnError?: boolean } = {}): string {
-  const { throwOnError = false } = options;
-
-  try {
-    // Try remote HEAD symbolic ref first (most reliable)
-    const symbolicRef = execGitCommand(['symbolic-ref', 'refs/remotes/origin/HEAD']);
-    const remoteDefault = localBranchNamed(symbolicRef, 'refs/remotes/origin/');
-    if (remoteDefault) {
-      return remoteDefault;
-    }
-  } catch {
-    // Fall through to next method
+export function detectDefaultBranch(): string {
+  const remoteHead = outputOf(['symbolic-ref', 'refs/remotes/origin/HEAD']);
+  if (remoteHead && !tryGitCommand(['rev-parse', '--verify', remoteHead])) {
+    // Any other guess would leave the real default branch unprotected
+    const name = remoteHead.replace('refs/remotes/', '');
+    throw new Error(`Cannot tell the default branch: origin/HEAD points to ${name}, which is gone. Run: git remote set-head origin --auto`);
   }
-
-  try {
-    // Try git config
-    // It names the first branch of new repositories, not of this one: Git for Windows can set it to master
-    const configBranch = localBranchNamed(execGitCommand(['config', '--get', 'init.defaultBranch']), 'refs/heads/');
-    if (configBranch) {
-      return configBranch;
-    }
-  } catch {
-    // Fall through to fallback
-  }
-
-  // Check if we should throw or use fallback
-  if (throwOnError && !tryGitCommand(['rev-parse', '--verify', 'main'])) {
-    throw new Error('Unable to detect default branch');
-  }
-
-  // Last resort fallback
-  return 'main';
+  // init.defaultBranch names the first branch of new repositories, not of this one: Git for Windows can set it to master
+  return localBranchNamed(remoteHead, 'refs/remotes/origin/')
+    ?? localBranchNamed(outputOf(['config', '--get', 'init.defaultBranch']), 'refs/heads/')
+    ?? 'main';
 }
 
 /**
@@ -589,10 +576,11 @@ export interface CleanupResult {
  * Setup cleanup context and handle current branch switching
  *
  * If we're on a branch that needs cleanup, switch to default branch first.
+ * A dry run stays where it is.
  *
  * @returns Cleanup context
  */
-export async function setupCleanupContext(): Promise<CleanupContext> {
+export async function setupCleanupContext({ dryRun = false }: { dryRun?: boolean } = {}): Promise<CleanupContext> {
   const currentBranch = getCurrentBranch();
   const defaultBranch = detectDefaultBranch();
   const remote = 'origin'; // Currently hardcoded, will be configurable in future
@@ -620,8 +608,7 @@ export async function setupCleanupContext(): Promise<CleanupContext> {
     switchedBranch: false,
   };
 
-  // If already on default branch, nothing to do
-  if (currentBranch === defaultBranch) {
+  if (dryRun || currentBranch === defaultBranch) {
     return context;
   }
 
@@ -798,11 +785,11 @@ export async function cleanupBranches(
 ): Promise<CleanupResult> {
   const { dryRun = false } = options;
 
-  // Step 1: Setup context (may switch branches)
-  const context = await setupCleanupContext();
+  // Step 1: Setup context (may switch branches, unless dry-run)
+  const context = await setupCleanupContext({ dryRun });
 
   // Step 2: Get all local branches (excluding protected)
-  const allBranches = execGitCommand(['branch', '--format=%(refname:short)'])
+  const allBranches = execGitCommand(['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
     .split('\n')
     .map(b => b.trim())
     .filter(Boolean)

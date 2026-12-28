@@ -256,16 +256,16 @@ npx vibe-validate cleanup
 ```
 
 **Workflow:**
-1. Switch to `main` branch
-2. Pull latest changes from `origin/main`
-3. Identify merged branches
-4. Delete merged branches (with confirmation)
-5. Report summary
+1. Find the default branch (from `origin/HEAD`)
+2. Switch to it if the current branch is merged or needs review
+3. Delete merged local branches, without asking
+4. Report what was deleted, and which old branches need review
+
+Preview it with `--dry-run`, which changes nothing.
 
 **Safety features:**
-- Only deletes confirmed-merged branches
-- Never deletes `main`, `master`, or `develop`
-- Provides confirmation before deletion
+- Only deletes branches that git lists as merged, and that have no unpushed commits
+- Never deletes `main`, `master`, `develop` or the default branch
 
 ---
 

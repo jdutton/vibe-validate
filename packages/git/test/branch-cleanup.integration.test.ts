@@ -91,4 +91,37 @@ describe("cleanup with a remote default branch that is not 'main'", () => {
     setRemoteDefault('trunk');
     expect(detectDefaultBranch()).toBe('main');
   });
+
+  it.each(['main', 'master'])('stops when the remote renamed its default branch, rather than take %s', async (alsoLocal) => {
+    git(repo, 'checkout', '-q', '-B', alsoLocal);
+    git(repo, 'branch', 'trunk');
+    setRemoteDefault('master');
+    git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+    git(repo, 'update-ref', '-d', 'refs/remotes/origin/master');
+
+    await expect(cleanupBranches()).rejects.toThrow('git remote set-head origin --auto');
+    expect(localBranches()).toContain('trunk');
+  });
+});
+
+describe('cleanup --dry-run', () => {
+  it('stays on a branch that it would delete, and says so', async () => {
+    setRemoteDefault('main');
+    git(repo, 'checkout', '-q', '-b', 'done');
+    git(repo, 'branch', 'also-done');
+    const reflog = git(repo, 'reflog', 'show', 'HEAD');
+
+    const { context, wouldDelete, autoDeleted } = await cleanupBranches({ dryRun: true });
+
+    expect(git(repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/done');
+    expect(git(repo, 'reflog', 'show', 'HEAD')).toBe(reflog);
+    expect(localBranches()).toEqual(['also-done', 'done', 'main']);
+    expect(context).toMatchObject({ currentBranch: 'done', defaultBranch: 'main', switchedBranch: false });
+    expect(context.previousBranch).toBeUndefined();
+    expect(autoDeleted).toEqual([]);
+    expect(wouldDelete?.map(({ name }) => name)).toEqual(['also-done', 'done']);
+
+    // The run it previews does just that
+    expect((await cleanupBranches()).autoDeleted.map(({ name }) => name)).toEqual(['also-done', 'done']);
+  });
 });

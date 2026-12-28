@@ -369,7 +369,8 @@ vv state
 # Show configuration
 vv config
 
-# Post-merge cleanup
+# Post-merge cleanup: preview, then delete the merged branches (it does not ask)
+vv cleanup --dry-run
 vv cleanup
 ```
 

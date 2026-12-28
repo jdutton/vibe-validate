@@ -85,11 +85,9 @@ export {
   stopProcessGroup,
   stoppingOnSignals,
   spawnCommand,
-  captureCommandOutput,
   getGitRoot,
   resolveGitRelativePath,
   stripGitEnv,
-  type CaptureCommandOptions,
 } from './process-utils.js';
 
 // Export filesystem utilities

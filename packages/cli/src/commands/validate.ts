@@ -114,10 +114,10 @@ A recorded failure is never the answer: the step runs again.
 ## Exit Codes
 
 - \`0\` - Validation passed (or cached pass)
-- \`1\` - Validation failed, or a configuration or usage error
+- \`1\` - Validation failed, a configuration or usage error, or nobody reads the output any more (\`| head\`): then the running steps were stopped, and nothing was recorded
 - \`2\` - With \`--check\` only: no recorded result for this tree
 - \`3\` - With \`--no-wait\` only: nothing ran, because another run holds the lock and this tree is not covered
-- \`130\`, \`143\` - Ctrl-C or SIGTERM: the running steps were stopped, and nothing was recorded
+- \`129\`, \`130\`, \`143\` - Terminal closed, Ctrl-C or SIGTERM: the running steps were stopped, and nothing was recorded
 
 ## Examples
 

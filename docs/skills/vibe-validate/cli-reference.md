@@ -37,6 +37,9 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `1` - Validation failed, or a configuration or usage error
 - `2` - With --check only: no recorded result for this tree
 - `3` - With --no-wait only: nothing ran, because another run holds the lock and this tree is not covered
+- `129` - Terminal closed: the running steps were stopped, and nothing was recorded
+- `130` - Ctrl-C: the same
+- `143` - SIGTERM: the same
 
 **Creates/modifies:**
 
@@ -257,16 +260,16 @@ Comprehensive branch cleanup with GitHub integration
 
 **What it does:**
 
-1. Switches to main branch
-2. Pulls latest from origin/main
-3. Identifies merged branches (via git log)
-4. Deletes confirmed-merged branches
-5. Reports cleanup summary
+1. Finds the default branch (from origin/HEAD)
+2. Switches to it if the current branch is merged or needs review
+3. Deletes, without asking, every local branch merged into it that has no unpushed commits
+4. Lists old branches that may be squash-merged for review; it does not delete those
+5. Reports what it did. With --dry-run it only reports: it switches and deletes nothing
 
 **Exit codes:**
 
 - `0` - Cleanup successful
-- `1` - Failed (not on deletable branch, git errors)
+- `1` - Failed (gh CLI missing, default branch unknown, git errors)
 
 **When to use:** After PR merge to clean up local branches
 
@@ -278,7 +281,7 @@ Comprehensive branch cleanup with GitHub integration
 
 ```bash
 vibe-validate cleanup --dry-run  # Preview
-vibe-validate cleanup            # Execute
+vibe-validate cleanup            # Delete
 ```
 
 ---
@@ -559,8 +562,8 @@ vibe-validate pre-commit
 ### After PR merge
 
 ```bash
-vibe-validate cleanup
-# Cleans up merged branches
+vibe-validate cleanup --dry-run  # Preview
+vibe-validate cleanup            # Delete merged local branches, without asking
 ```
 
 ### Check validation state
