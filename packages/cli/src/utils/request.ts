@@ -31,7 +31,8 @@ export interface BuiltRequest {
 }
 
 function leftOut(config: VibeValidateConfig, selected: ReadonlySet<string>): Map<string, string[]> {
-  const dependencies = stepDependencies(config.validation.phases.map((phase) => ({ phase, steps: phase.steps })), { mustPass: true });
+  // Also those with continueOnError: they may fail, but what they write is read all the same
+  const dependencies = stepDependencies(config.validation.phases.map((phase) => ({ phase, steps: phase.steps })));
   return new Map([...selected].map((name) => [name, [...needsClosure(dependencies, [name])].filter((other) => !selected.has(other))]));
 }
 

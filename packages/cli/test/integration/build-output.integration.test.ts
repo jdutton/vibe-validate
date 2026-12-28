@@ -8,7 +8,9 @@ import { join, relative } from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { getCliPath } from '../helpers/cli-execution-helpers.js';
 import {
+  createFixture,
   createPreCommitFixture,
   expectVerdict,
   makeTempDir,
@@ -50,9 +52,9 @@ function createBuiltFixture(fields: Partial<Record<'lint' | 'build' | 'test', Re
 }
 
 /** `commit` selects the test but not the build it reads, and `compile` only the build. */
-function createSuitesFixture(): Fixture {
+function createSuitesFixture(build: Record<string, unknown> = {}): Fixture {
   return createBuiltFixture(
-    { lint: { suites: ['commit'] }, build: { suites: ['compile'] }, test: { suites: ['commit'] } },
+    { lint: { suites: ['commit'] }, build: { suites: ['compile'], ...build }, test: { suites: ['commit'] } },
     { suites: { commit: {}, compile: {}, default: { includes: ['commit', 'compile'] } } },
   );
 }
@@ -80,6 +82,12 @@ async function passCommitOnOldBuild(fx: Fixture): Promise<void> {
 async function expectAllRunAndFail(fx: Fixture): Promise<void> {
   const run = await fx.vv(['validate']);
   expect(run, run.output).toMatchObject({ exitCode: 1, steps: ALL });
+}
+
+async function expectPassThenCached(fx: Fixture): Promise<void> {
+  writeFiles(fx.dir, { 'src.txt': 'good\n' });
+  expect(await fx.vv(['validate'])).toMatchObject({ exitCode: 0, steps: ALL });
+  expect(await fx.vv(['validate'])).toMatchObject({ exitCode: 0, steps: [] });
 }
 
 afterAll(removeFixtures);
@@ -172,12 +180,38 @@ describe.concurrent('build output of another tree', { timeout: SCENARIO_TIMEOUT_
     await expectAllRunAndFail(fx);
   });
 
+  it('nor when the suite left out a build that may fail', async () => {
+    const fx = createSuitesFixture({ continueOnError: true });
+    await passCommitOnOldBuild(fx);
+    await expectAllRunAndFail(fx);
+    await expectPassThenCached(fx);
+  });
+
+  it('a build step that is itself a validate builds, also when its suite has passed before', async () => {
+    const fx = createFixture((cmd) => ({
+      validation: {
+        suites: { compile: { optIn: true }, default: {} },
+        phases: [
+          phase('Compile', [step('compile', `${cmd('compile')} && node build.cjs`, { suites: ['compile'] })]),
+          phase('Build', [step('build', `node ${JSON.stringify(getCliPath('vibe-validate'))} validate --suite compile --no-lock`)]),
+          phase('Test', [step('test', `${cmd('test')} && node test.cjs`)]),
+        ],
+      },
+      hooks: { preCommit: { suite: 'default' } },
+    }), { files: FILES });
+    const compile = ['validate', '--suite', 'compile'];
+    expect((await fx.vv(compile)).exitCode).toBe(0);
+    writeFiles(fx.dir, { 'dist/out.txt': 'good\n' });
+
+    const run = await fx.vv(['validate']);
+    expect(run, run.output).toMatchObject({ exitCode: 1, steps: ['compile', 'test'] });
+    expect(await fx.vv(compile)).toMatchObject({ exitCode: 0, steps: [] });
+  });
+
   it('a step that may fail does not keep later steps from being cached', async () => {
     const fx = createBuiltFixture({ lint: { continueOnError: true } }, { failFast: false });
-    writeFiles(fx.dir, { 'src.txt': 'good\n' });
     fx.flag('lint.fail', true);
-    expect(await fx.vv(['validate'])).toMatchObject({ exitCode: 0, steps: ALL });
-    expect(await fx.vv(['validate'])).toMatchObject({ exitCode: 0, steps: [] });
+    await expectPassThenCached(fx);
   });
 
   it.each([

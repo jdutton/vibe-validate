@@ -2,8 +2,9 @@
  * Quote a branch or file name for a command that is printed for a person or an
  * agent to paste into a shell: such names can hold spaces, `$(...)` and `;`.
  *
- * In single quotes, which POSIX shells and PowerShell take literally. In the old
- * Windows command prompt they are ordinary characters, so a quoted name fails there.
+ * For POSIX shells. PowerShell also takes single quotes literally, but not a name that
+ * itself holds one: do not paste that there. In the old Windows command prompt quotes
+ * like these are ordinary characters, so a quoted name fails.
  *
  * Not for running a command: use `safeExecSync` with an argument array.
  */

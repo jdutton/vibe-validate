@@ -89,6 +89,8 @@ False passes:
 
 - **`vibe-validate run` cached passes it should not have**: of commands that changed files, and of commands that start vibe-validate themselves.
 
+- **A step that is itself `vibe-validate validate` could pass without building anything**, for example for a package in a monorepo, and the next step then read old build output. As a step, `validate` now always runs its steps.
+
 - **A run in which no step was executed or cached counted as passed.** It now fails.
 
 - **A partially staged file could be missed** with `diff.relative` set or after a rename, so the check saw other content than the commit.

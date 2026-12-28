@@ -21,7 +21,7 @@ import {
   isGitRepository,
   verifyRef
 } from '@vibe-validate/git';
-import { getLatestVersion, getToolVersion, nothingToCheck } from '@vibe-validate/utils';
+import { getLatestVersion, getToolVersion, nothingToCheck, quoteName } from '@vibe-validate/utils';
 import { type Command } from 'commander';
 import * as semver from 'semver';
 
@@ -750,7 +750,7 @@ function checkMainBranch(config: VibeValidateConfig): DoctorCheckResult {
     name: CHECK_GIT_MAIN_BRANCH,
     passed: false,
     message: `Configured main branch '${mainBranch}' does not exist locally or on remote '${remoteOrigin}'`,
-    suggestion: `Create branch: git checkout -b ${mainBranch} OR update config to use existing branch (e.g., 'master', 'develop')`,
+    suggestion: `Create branch: git checkout -b ${quoteName(mainBranch)} OR update config to use existing branch (e.g., 'master', 'develop')`,
   };
 }
 
@@ -826,7 +826,7 @@ function checkRemoteMainBranch(config: VibeValidateConfig): DoctorCheckResult {
       name: CHECK_GIT_REMOTE_MAIN_BRANCH,
       passed: false,
       message: `Branch '${mainBranch}' does not exist on remote '${remoteOrigin}': ${errorMessage}`,
-      suggestion: `Push branch: git push ${remoteOrigin} ${mainBranch} OR update config to match remote branch name`,
+      suggestion: `Push branch: git push ${quoteName(remoteOrigin)} ${quoteName(mainBranch)} OR update config to match remote branch name`,
     };
   }
 }

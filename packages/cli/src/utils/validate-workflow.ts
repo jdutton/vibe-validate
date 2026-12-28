@@ -9,7 +9,7 @@
 
 import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
-import { findFailedStepResult, isOwnStepFailure, runValidation, stoppingOnSignals } from '@vibe-validate/core';
+import { findFailedStepResult, isOwnStepFailure, readParentContext, runValidation, stoppingOnSignals } from '@vibe-validate/core';
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { checkLedgerHealth, cleanupOldRefs } from '@vibe-validate/history';
 import { nothingToCheck, runDependencyCheck, type DependencyCheckResult, type SkipReason } from '@vibe-validate/utils';
@@ -357,8 +357,9 @@ async function answerSuite(
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<ValidateWorkflowResult> {
   const { command, yaml = false } = options;
-  // A step of a forced run may be a vv command itself
-  const force = (options.force ?? false) || process.env.VV_FORCE_EXECUTION === '1';
+  // As a step of another run it must leave its output, such as dist/, for the steps after it, as `vv run` does there
+  const isStep = readParentContext() !== null;
+  const force = (options.force ?? false) || isStep || process.env.VV_FORCE_EXECUTION === '1';
   const { answer, ending } = await answerOrRun(loadProject, { ...options, force }, timer);
 
   const write = yaml ? console.error : console.log;
