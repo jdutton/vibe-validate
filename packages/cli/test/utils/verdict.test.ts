@@ -163,6 +163,10 @@ describe('verdictReasons', () => {
     ]);
   });
 
+  it('says so when the lock holder is unknown', () => {
+    expect(verdictReasons({ outcome: { kind: 'lock-held' } })).toEqual(['another run holds the lock: holder unknown']);
+  });
+
   it.each([[1, '1 advisory failure'], [2, '2 advisory failures']])('counts %d advisory failures', (count, wording) => {
     const advisoryFailures = Array.from({ length: count }, (_, index) => `lint ${index}`);
     expect(verdictReasons({ outcome: EXECUTED_PASS, advisoryFailures })).toEqual([wording]);

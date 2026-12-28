@@ -58,6 +58,28 @@ describe('readCommit', () => {
     expect(readCommit()).toMatchObject({ staged: true, stagedFiles: [], partiallyStagedFiles: [] });
   });
 
+  it('lists a staged file that is not on disk and not deleted either', () => {
+    const { main } = repos;
+    process.chdir(main);
+    appendFileSync('shared.txt', 'staged\n');
+    git(main, 'add', '--all');
+    git(main, 'update-index', '--skip-worktree', 'shared.txt');
+    rmSync('shared.txt');
+    expect(readCommit()).toMatchObject({ stagedFiles: [join(main, 'shared.txt')], partiallyStagedFiles: [] });
+  });
+
+  it('leaves out a symlink to nowhere, which has no content to scan', () => {
+    const { main } = repos;
+    process.chdir(main);
+    // Staged as an object, since Windows may not let a test create a symlink
+    writeFileSync('target.txt', 'nowhere');
+    const target = git(main, 'hash-object', '-w', 'target.txt');
+    rmSync('target.txt');
+    git(main, 'update-index', '--add', '--cacheinfo', `120000,${target},link`);
+    git(main, 'update-index', '--skip-worktree', 'link');
+    expect(readCommit()).toMatchObject({ staged: true, stagedFiles: [], partiallyStagedFiles: [] });
+  });
+
   it('counts a submodule pointer as staged, but not as a file to scan', () => {
     const { main } = repos;
     git(join(main, 'lib'), 'commit', '-q', '--allow-empty', '-m', 'next');

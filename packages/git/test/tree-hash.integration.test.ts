@@ -11,7 +11,8 @@ import {  rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
+import { describe, it, expect, afterAll, beforeEach, afterEach } from 'vitest';
 
 import { executeGitCommand } from '../src/git-executor.js';
 import { getGitTreeHash } from '../src/tree-hash.js';
@@ -25,6 +26,12 @@ function createInitialCommit(repoPath: string): void {
   executeGitCommand(['add', 'initial.txt'], { suppressStderr: true });
   executeGitCommand(['commit', '-m', 'initial'], { suppressStderr: true });
 }
+
+const copyEmptyRepo = directoryTemplate(afterAll, (dir) => {
+  executeGitCommand(['init'], { cwd: dir, suppressStderr: true });
+  executeGitCommand(['config', 'user.email', 'test@example.com'], { cwd: dir, suppressStderr: true });
+  executeGitCommand(['config', 'user.name', 'Test User'], { cwd: dir, suppressStderr: true });
+});
 
 describe('getGitTreeHash - integration tests', () => {
   let testRepoPath: string;
@@ -49,13 +56,8 @@ describe('getGitTreeHash - integration tests', () => {
 
     // Create isolated test repo in temp directory
     testRepoPath = join(normalizedTmpdir(), `vibe-validate-git-test-${Date.now()}`);
-    mkdirSyncReal(testRepoPath, { recursive: true });
+    copyEmptyRepo(testRepoPath);
     process.chdir(testRepoPath);
-
-    // Initialize git repo
-    executeGitCommand(['init'], { suppressStderr: true });
-    executeGitCommand(['config', 'user.email', 'test@example.com'], { suppressStderr: true });
-    executeGitCommand(['config', 'user.name', 'Test User'], { suppressStderr: true });
   });
 
   afterEach(() => {

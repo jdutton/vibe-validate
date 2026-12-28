@@ -110,7 +110,7 @@ export interface CleanupContext {
  *
  * Tries multiple methods in order of reliability:
  * 1. Remote HEAD symbolic ref (most reliable)
- * 2. Git config init.defaultBranch
+ * 2. Git config init.defaultBranch, if this repository has that branch
  * 3. Fallback to 'main'
  *
  * @param options - Options for detection
@@ -134,10 +134,10 @@ export function detectDefaultBranch(options: { throwOnError?: boolean } = {}): s
 
   try {
     // Try git config
-    const configBranch = execGitCommand(['config', '--get', 'init.defaultBranch']);
-    if (configBranch) {
-      // Remove refs/heads/ prefix if present
-      return configBranch.replace(/^refs\/heads\//, '');
+    // It names the first branch of new repositories, not of this one: Git for Windows can set it to master
+    const configBranch = execGitCommand(['config', '--get', 'init.defaultBranch']).replace(/^refs\/heads\//, '');
+    if (configBranch && tryGitCommand(['rev-parse', '--verify', `refs/heads/${configBranch}`])) {
+      return configBranch;
     }
   } catch {
     // Fall through to fallback

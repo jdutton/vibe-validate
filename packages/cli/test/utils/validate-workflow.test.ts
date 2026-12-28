@@ -79,9 +79,15 @@ function phaseOf(name: string, steps: Ran[]) {
   };
 }
 
+/** Keep the next run off the ledger, where the ledger is not the subject: reading and writing it starts a dozen processes. */
+function skipLedgerOnce(): void {
+  vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(new Error('not hashed in this test'));
+}
+
 /** What a run that ended with `phases` writes to stderr. */
 async function renderFailure(failedStep: string, phases: ReturnType<typeof phaseOf>[]): Promise<string> {
   vi.mocked(core.runValidation).mockResolvedValueOnce({ passed: false, timestamp: '2026-11-01T10:00:00Z', failedStep, phases });
+  skipLedgerOnce();
   await run(createLedgerConfig({ developerFeedback: true }));
   return printed('error');
 }
@@ -398,8 +404,10 @@ describe('runValidateWorkflow', () => {
       const checked = createLedgerConfig(
         runOn === 'no config' ? {} : { ci: { dependencyLockCheck: { packageManager: 'npm', ...(runOn && { runOn }) } } },
       );
+      skipLedgerOnce();
       await run(checked, { suite: 'commit', force: true });
       expect(utils.runDependencyCheck).toHaveBeenCalledTimes(validate);
+      skipLedgerOnce();
       await run(checked, { suite: 'commit', command: 'pre-commit', force: true });
       expect(utils.runDependencyCheck).toHaveBeenCalledTimes(validate + preCommit);
       expect(printed('error')).not.toContain('Dependency lock check');

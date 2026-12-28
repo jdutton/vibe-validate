@@ -262,7 +262,7 @@ export const SecretScanningSchema = z.object({
    * Default: autodetect (runs tools based on config file presence)
    * - Checks for .gitleaks.toml/.gitleaksignore and .secretlintrc.json
    * - Runs gitleaks if available and configured
-   * - Runs secretlint (via npx) if configured
+   * - Runs secretlint if configured
    * - Falls back to gitleaks or secretlint if no config files present
    */
   scanCommand: z.string().min(1, 'scanCommand cannot be empty').optional(),

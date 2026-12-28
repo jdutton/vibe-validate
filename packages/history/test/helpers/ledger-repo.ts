@@ -11,8 +11,9 @@ import { mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node
 import { join } from 'node:path';
 
 import { executeGitCommand, stripGitEnv } from '@vibe-validate/git';
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
-import { afterEach, beforeEach, expect } from 'vitest';
+import { normalizedTmpdir } from '@vibe-validate/utils';
+import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
+import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 
 import type { WriteOutcome, WriterDeps } from '../../src/ledger-writer.js';
 
@@ -76,15 +77,26 @@ export function runGit(repo: string, args: string[], env?: Record<string, string
   }).stdout;
 }
 
+type ObjectFormat = 'sha1' | 'sha256';
+
+const emptyRepository = (backend: Backend, objectFormat: ObjectFormat): ((dir: string) => void) =>
+  directoryTemplate(afterAll, (dir) => {
+    runGit(dir, ['init', '-q', `--ref-format=${backend}`, `--object-format=${objectFormat}`]);
+  });
+const COPY_EMPTY_REPOSITORY = {
+  files: { sha1: emptyRepository('files', 'sha1'), sha256: emptyRepository('files', 'sha256') },
+  reftable: { sha1: emptyRepository('reftable', 'sha1'), sha256: emptyRepository('reftable', 'sha256') },
+};
+
 /** A new repository on the given backend under `scratch`; it becomes the process cwd. */
 export function setupRepository(
   scratch: string,
   backend: Backend,
-  objectFormat: 'sha1' | 'sha256' = 'sha1',
+  objectFormat: ObjectFormat = 'sha1',
   name = 'repo',
 ): string {
-  const repo = mkdirSyncReal(join(scratch, `${name}-${backend}-${objectFormat}`), { recursive: true });
-  runGit(repo, ['init', '-q', `--ref-format=${backend}`, `--object-format=${objectFormat}`]);
+  const repo = join(scratch, `${name}-${backend}-${objectFormat}`);
+  COPY_EMPTY_REPOSITORY[backend][objectFormat](repo);
   process.chdir(repo);
   return repo;
 }
@@ -101,31 +113,24 @@ export function ledgerTip(repo: string): string {
   return executeGitCommand(['rev-parse', '-q', '--verify', LEDGER], { cwd: repo, scrubGitEnv: true, ignoreErrors: true }).stdout;
 }
 
-/** Write `bytes` as a blob in `repo`. */
-export function writeBlob(repo: string, bytes: Buffer): string {
-  return executeGitCommand(['hash-object', '-w', '--stdin'], { cwd: repo, scrubGitEnv: true, binary: true, stdin: bytes })
-    .stdout.toString('utf8')
-    .trim();
-}
-
 /**
  * Publish a ledger holding exactly the given notes (tree hash to bytes), as a
  * foreign tool might, replacing whatever ledger was there.
  */
 export function seedNotes(repo: string, notes: Record<string, Buffer>): void {
-  const options = { cwd: repo, scrubGitEnv: true } as const;
-  const dirs = new Map<string, string[]>();
-  for (const [tree, bytes] of Object.entries(notes)) {
-    const lines = dirs.get(tree.slice(0, 2)) ?? [];
-    lines.push(`100644 blob ${writeBlob(repo, bytes)}\t${tree.slice(2)}\n`);
-    dirs.set(tree.slice(0, 2), lines);
-  }
-  const topLines = [...dirs].map(([dir, lines]) => {
-    const subtree = executeGitCommand(['mktree'], { ...options, stdin: lines.join('') }).stdout;
-    return `040000 tree ${subtree}\t${dir}\n`;
+  const now = Math.floor(Date.now() / 1000);
+  const files = Object.entries(notes).flatMap(([tree, bytes]) => [
+    `M 100644 inline ${tree.slice(0, 2)}/${tree.slice(2)}\ndata ${bytes.length}\n`,
+    bytes,
+    '\n',
+  ]);
+  const stream = [`reset ${LEDGER}\ncommit ${LEDGER}\ncommitter fixture <fixture@test> ${now} +0000\ndata 4\nseed\n`, ...files, 'done\n'];
+  executeGitCommand(['fast-import', '--quiet', '--force', '--done'], {
+    cwd: repo,
+    scrubGitEnv: true,
+    binary: true,
+    stdin: Buffer.concat(stream.map((part) => Buffer.from(part))),
   });
-  const top = executeGitCommand(['mktree'], { ...options, stdin: topLines.join('') }).stdout;
-  runGit(repo, ['update-ref', LEDGER, runGit(repo, ['commit-tree', top, '-m', 'seed'])]);
 }
 
 /** Publish a ledger with one note holding exactly `bytes` for `tree`. */

@@ -60,12 +60,21 @@ function lockScope(locking: VibeValidateConfig['locking']): LockOptions {
   return { scope: 'project', projectId };
 }
 
-function announceWait({ pid, startTime }: LockInfo, waitSecs: number): void {
+function announceWait(holder: LockInfo | undefined, waitSecs: number): void {
   // On stderr, so with --yaml stdout holds only the document
   console.error(chalk.yellow('⏳ Waiting for running validation to complete...'));
-  console.error(`  PID: ${pid}`);
-  console.error(`  Started: ${new Date(startTime).toLocaleTimeString()}`);
+  if (holder) {
+    console.error(`  PID: ${holder.pid}`);
+    console.error(`  Started: ${new Date(holder.startTime).toLocaleTimeString()}`);
+  } else {
+    console.error('  Holder: unknown');
+  }
   console.error(`  Timeout: ${waitSecs}s`);
+}
+
+function stillHeldBy(holder: LockInfo | undefined, waitSecs: number): string {
+  const who = holder ? `pid ${holder.pid}` : 'holder unknown';
+  return `another run (${who}) still held it after ${waitSecs}s`;
 }
 
 /**
@@ -106,7 +115,7 @@ export async function acquireForRun(
     }
     const holder = attempt.existingLock;
     if (noWait) return { kind: 'lock-held', holder };
-    if (Date.now() >= deadline) return ranUnlocked(waited, `another run (pid ${holder.pid}) still held it after ${waitSecs}s`);
+    if (Date.now() >= deadline) return ranUnlocked(waited, stillHeldBy(holder, waitSecs));
     if (!waited) announceWait(holder, waitSecs);
     await delay(POLL_MS);
   }

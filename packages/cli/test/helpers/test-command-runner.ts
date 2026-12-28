@@ -421,6 +421,15 @@ export async function executeCommandWithSeparateStreams(
   args: string[],
   options: SpawnOptions = {}
 ): Promise<CommandResultDetailed> {
+  return executeProgram('node', [command, ...args], options);
+}
+
+/** Run a program without blocking the test worker, and capture stdout and stderr separately. */
+export async function executeProgram(
+  program: string,
+  args: string[],
+  options: SpawnOptions = {}
+): Promise<CommandResultDetailed> {
   const { spawn } = await import('node:child_process');
 
   return new Promise((resolve, reject) => {
@@ -434,7 +443,7 @@ export async function executeCommandWithSeparateStreams(
       spawnOptions.env = { ...process.env, ...options.env };
     }
 
-    const proc = spawn('node', [command, ...args], spawnOptions);
+    const proc = spawn(program, args, spawnOptions);
 
     // Invoke onSpawn callback if provided (for manual process control)
     if (options.onSpawn) {

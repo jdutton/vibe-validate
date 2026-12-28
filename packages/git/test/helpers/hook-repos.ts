@@ -3,10 +3,11 @@
  * `lib`, and a linked worktree. No git variable is inherited until a test sets one.
  */
 
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { mkdirSyncReal, normalizedTmpdir, normalizePath } from '@vibe-validate/utils';
+import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
 import { afterAll, vi } from 'vitest';
 
 import { execGitCommand } from '../../src/git-executor.js';
@@ -45,19 +46,10 @@ function createScratch(): string {
   return normalizePath(mkdtempSync(join(normalizedTmpdir(), 'vv-hook-repos-')));
 }
 
-/** Built once per test file and copied for each test: starting git is slow on Windows. */
-let template: string | undefined;
-
-function createTemplate(): string {
-  const dir = createScratch();
+const copyMainAndLibrary = directoryTemplate(afterAll, (dir) => {
   const main = createRepo(join(dir, 'main'));
   fixtureGit(main, 'submodule', 'add', '-q', createRepo(join(dir, 'library')), 'lib');
   fixtureGit(main, 'commit', '-q', '-m', 'add lib');
-  return dir;
-}
-
-afterAll(() => {
-  if (template !== undefined) rmSync(template, { recursive: true, force: true });
 });
 
 export function createHookRepos(): HookRepos {
@@ -66,10 +58,9 @@ export function createHookRepos(): HookRepos {
   for (const name of Object.keys(process.env).filter((key) => key.startsWith('GIT_'))) {
     unsetEnv(name);
   }
-  template ??= createTemplate();
   const scratch = createScratch();
   const main = join(scratch, 'main');
-  cpSync(join(template, 'main'), main, { recursive: true });
+  copyMainAndLibrary(scratch);
   const linked = join(scratch, 'linked');
   fixtureGit(main, 'worktree', 'add', '-q', '-b', 'other', linked);
   const cleanup = (): void => {

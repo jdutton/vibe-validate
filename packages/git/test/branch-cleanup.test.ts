@@ -178,15 +178,27 @@ describe('Branch Cleanup - Default Branch Detection', () => {
       .mockImplementationOnce(() => {
         throw new Error('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref');
       })
-      .mockReturnValueOnce('refs/heads/main');
+      .mockReturnValueOnce('refs/heads/trunk');
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
 
     const result = detectDefaultBranch();
-    expect(result).toBe('main');
+    expect(result).toBe('trunk');
     expect(gitExecutor.execGitCommand).toHaveBeenNthCalledWith(2, [
       'config',
       '--get',
       'init.defaultBranch',
     ]);
+  });
+
+  it('ignores a configured name for new repositories that is no branch of this one', () => {
+    vi.mocked(gitExecutor.execGitCommand)
+      .mockImplementationOnce(() => {
+        throw new Error('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref');
+      })
+      .mockReturnValueOnce('master');
+    vi.mocked(gitExecutor.tryGitCommand).mockImplementation((args) => args.at(-1) !== 'refs/heads/master');
+
+    expect(detectDefaultBranch()).toBe('main');
   });
 
   it('should use "main" as last resort when all detection methods fail', () => {

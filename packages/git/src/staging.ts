@@ -35,7 +35,10 @@ export interface Commit {
   staged: boolean;
   /** The top level of the repository, absent outside one */
   topLevel?: string;
-  /** Absolute paths of the files whose staged content is committed: no deletions, no submodule pointers */
+  /**
+   * Absolute paths of the files whose staged content is committed: no deletions, submodule pointers or
+   * symlinks to nowhere. One can be missing from the disk, as in a sparse checkout.
+   */
   stagedFiles: string[];
   /** Files with both staged and unstaged changes, relative to their top level */
   partiallyStagedFiles: string[];
@@ -59,7 +62,10 @@ export function readCommit(): Commit {
     return {
       staged: staged.length > 0,
       topLevel,
-      stagedFiles: staged.filter(({ mode }) => mode !== DELETED && mode !== SUBMODULE).map(({ file }) => join(topLevel, file)).filter((file) => existsSync(file)),
+      stagedFiles: staged
+        .map(({ file, mode }) => ({ path: join(topLevel, file), mode }))
+        .filter(({ path, mode }) => mode !== DELETED && mode !== SUBMODULE && (mode !== SYMLINK || existsSync(path)))
+        .map(({ path }) => path),
       partiallyStagedFiles: staged.map(({ file }) => file).filter((file) => unstaged.has(file)),
       env,
     };
@@ -71,6 +77,7 @@ export function readCommit(): Commit {
 
 const DELETED = '000000';
 const SUBMODULE = '160000';
+const SYMLINK = '120000';
 
 /** Each changed path and its new mode, from `:<old mode> <mode> <old id> <id> <status>\0<path>\0`. */
 function listChanges(env: NodeJS.ProcessEnv, ...options: string[]): Array<{ file: string; mode: string }> {

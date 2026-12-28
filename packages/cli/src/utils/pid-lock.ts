@@ -39,8 +39,8 @@ export type LockResult =
   | {
       acquired: false;
       lockFile: string;
-      /** Who holds it */
-      existingLock: LockInfo;
+      /** Who holds it, when that can be read */
+      existingLock?: LockInfo;
     };
 
 /**
@@ -184,15 +184,15 @@ async function writeMetadata(lockFile: string, metadata: LockInfo): Promise<void
  * Read lock metadata from companion file
  *
  * @param lockFile - Lock file path
- * @returns Lock metadata or null if file doesn't exist
+ * @returns Lock metadata, or undefined if there is none to read
  */
-function readMetadata(lockFile: string): LockInfo | null {
+function readMetadata(lockFile: string): LockInfo | undefined {
   const metaFile = getMetadataFilePath(lockFile);
   try {
     const content = readFileSync(metaFile, 'utf8');
     return JSON.parse(content) as LockInfo;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -278,19 +278,7 @@ export async function acquireLock(
 
     // Lock is held by another process
     if (err.code === 'ELOCKED') {
-      // Read metadata from companion file
-      const existingLock = readMetadata(lockFile) ?? {
-        pid: 0,
-        directory,
-        treeHash: 'unknown',
-        startTime: new Date().toISOString(),
-      };
-
-      return {
-        acquired: false,
-        lockFile,
-        existingLock,
-      };
+      return { acquired: false, lockFile, existingLock: readMetadata(lockFile) };
     }
 
     // Unexpected error

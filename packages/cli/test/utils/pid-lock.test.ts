@@ -119,6 +119,13 @@ describe('PID Lock Utilities', () => {
       expect(second).toMatchObject({ existingLock: { pid: process.pid, directory: projectDir, treeHash } });
     });
 
+    it('does not invent a holder when nothing readable says who holds the lock', async () => {
+      const first = await acquireLock(projectDir, treeHash);
+      rmSync(`${first.lockFile}.meta.json`);
+
+      expect(await acquireLock(projectDir, 'different-hash')).toEqual({ acquired: false, lockFile: first.lockFile });
+    });
+
     it('should acquire lock when PID file is stale', async () => {
       // proper-lockfile handles stale lock detection automatically
       // We test that a lock can be acquired successfully

@@ -4,7 +4,7 @@
  * Common utilities for tests across all packages
  */
 
-import { symlinkSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -28,6 +28,27 @@ export async function createTempTestDir(): Promise<string> {
   const testDir = join(normalizedTmpdir(), `vibe-validate-test-${Date.now()}-${Math.random()}`);
   await mkdir(testDir, { recursive: true });
   return testDir;
+}
+
+/**
+ * Fill directories with copies of what `build` made, on first use: starting git is slow on Windows
+ *
+ * @param afterAll - Vitest's `afterAll`, which removes the original
+ * @param build - Fills an empty directory
+ * @returns Copies the original into a directory
+ */
+export function directoryTemplate(afterAll: (remove: () => void) => void, build: (dir: string) => void): (dir: string) => void {
+  let template: string | undefined;
+  afterAll(() => {
+    if (template !== undefined) rmSync(template, { recursive: true, force: true });
+  });
+  return (dir) => {
+    if (template === undefined) {
+      template = mkdtempSync(join(normalizedTmpdir(), 'vv-template-'));
+      build(template);
+    }
+    cpSync(template, dir, { recursive: true });
+  };
 }
 
 /**

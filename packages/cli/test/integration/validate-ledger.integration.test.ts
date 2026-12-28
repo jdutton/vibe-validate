@@ -290,12 +290,14 @@ process.exit(status ?? 1);
     expect((await fx.vv(['validate'], { cwd: 'app' })).steps).toEqual([]);
   });
 
-  it.each([true, false])('an old 0.20 note (passed: %s) answers nothing', async (passed) => {
+  it('an old 0.20 note answers nothing, passed or failed', async () => {
     const fx = createFixture(markerSteps([{ name: 'p' }]));
     const tree = await treeOf(fx);
-    writeOldNote(fx, tree, passed);
-    expect((await fx.vv(['validate', '--check'])).exitCode).toBe(2);
-    expect(parseDocument((await fx.vv(['state'])).stdout)).toEqual({ exists: false, treeHash: tree });
+    for (const passed of [true, false]) {
+      writeOldNote(fx, tree, passed);
+      expect((await fx.vv(['validate', '--check'])).exitCode, `passed: ${passed}`).toBe(2);
+      expect(parseDocument((await fx.vv(['state'])).stdout), `passed: ${passed}`).toEqual({ exists: false, treeHash: tree });
+    }
 
     const run = await fx.vv(['validate']);
     expect(run.steps).toEqual(['p']);

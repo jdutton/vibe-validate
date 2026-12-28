@@ -28,7 +28,7 @@ import {
   type Commit,
   type RemoteRef
 } from '@vibe-validate/git';
-import { isToolAvailable, normalizePath } from '@vibe-validate/utils';
+import { normalizePath } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
@@ -42,9 +42,9 @@ import {
   selectToolsToRun,
   runSecretScan,
   showPerformanceWarning,
-  showSecretsDetectedError,
+  showScanFailure,
   formatToolName,
-  hasGitleaksConfig,
+  findGitleaksConfig,
   type SecretScanningTool,
 } from '../utils/secret-scanning.js';
 import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
@@ -252,8 +252,9 @@ function handleScanResult(
 ): void {
   // Handle skipped scans (e.g., gitleaks not available but config exists)
   if (result.skipped) {
-    if (hasGitleaksConfig() && !isToolAvailable('gitleaks')) {
-      console.warn(chalk.yellow(`⚠️  Found .gitleaks.toml but gitleaks command not available, skipping`));
+    const gitleaksConfig = findGitleaksConfig();
+    if (gitleaksConfig) {
+      console.warn(chalk.yellow(`⚠️  Found ${gitleaksConfig} but gitleaks command not available, skipping`));
       console.warn(chalk.gray('   Install gitleaks: brew install gitleaks'));
     }
     return;
@@ -450,7 +451,7 @@ export function preCommitCommand(program: Command): void {
           );
 
           if (toolsToRun.length === 0) {
-            console.log(chalk.gray('   Nothing to scan: no staged file has content'));
+            console.log(chalk.gray('   Nothing to scan: only deletions, submodule pointers or broken symlinks are staged'));
           } else {
             const results = [];
 
@@ -465,7 +466,7 @@ export function preCommitCommand(program: Command): void {
             // Check if any scans failed
             const failedScans = results.filter(r => !r.passed && !r.skipped);
             if (failedScans.length > 0) {
-              showSecretsDetectedError(failedScans);
+              showScanFailure(failedScans);
               timer.done();
               process.exit(1);
             }
@@ -632,7 +633,7 @@ hooks:
 
 Automatically runs tools based on config files:
 - \`.gitleaks.toml\` or \`.gitleaksignore\` → runs gitleaks
-- \`.secretlintrc.json\` → runs secretlint (via npx)
+- \`.secretlintrc.json\` → runs secretlint (the one installed in the project, else via npx)
 - Both files → runs both tools (defense-in-depth)
 
 ### Tool Setup

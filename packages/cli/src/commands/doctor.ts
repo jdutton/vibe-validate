@@ -1134,9 +1134,9 @@ async function checkSecretScanning(config?: VibeValidateConfig | null): Promise<
         }
       } else if (tool.tool === 'secretlint') {
         if (tool.hasConfig) {
-          return 'secretlint (configured, via npx)';
+          return 'secretlint (configured)';
         } else {
-          return 'secretlint (available via npx, no config)';
+          return 'secretlint (available, no config)';
         }
       }
       return null;

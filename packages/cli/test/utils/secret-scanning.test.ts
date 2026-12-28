@@ -8,7 +8,7 @@ import * as utils from '@vibe-validate/utils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
-  hasGitleaksConfig,
+  findGitleaksConfig,
   hasSecretlintConfig,
   detectSecretScanningTools,
   selectToolsToRun,
@@ -19,6 +19,11 @@ import {
 
 // Mock Node.js modules
 vi.mock('node:fs');
+// No secretlint of its own in the project; secretlint-start.test.ts has the other cases
+vi.mock('node:module', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createRequire: () => ({ resolve: () => { throw new Error('not installed'); } }),
+}));
 vi.mock('@vibe-validate/utils', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   isToolAvailable: vi.fn(() => true),
@@ -32,17 +37,14 @@ async function mockToolAvailable(available: boolean): Promise<void> {
   vi.mocked(isToolAvailable).mockReturnValue(available);
 }
 
-function mockGitleaksConfigExists(): void {
-  vi.mocked(existsSync).mockImplementation((path) => {
-    return path.toString().includes('gitleaks');
-  });
+/** Everything is on disk but the paths that hold one of `absent`. */
+function mockOnDiskExcept(...absent: string[]): void {
+  vi.mocked(existsSync).mockImplementation((path) => !absent.some((part) => path.toString().includes(part)));
 }
 
-function mockSecretlintConfigExists(): void {
-  vi.mocked(existsSync).mockImplementation((path) => {
-    return path.toString().includes('secretlint');
-  });
-}
+const mockGitleaksConfigExists = (): void => mockOnDiskExcept('secretlint');
+const mockSecretlintConfigExists = (): void => mockOnDiskExcept('gitleaks');
+const mockNoConfigExists = (): void => mockOnDiskExcept('gitleaks', 'secretlint');
 
 function expectWarningsToContain(spy: ReturnType<typeof vi.spyOn>, ...texts: string[]): void {
   expect(spy).toHaveBeenCalled();
@@ -63,7 +65,7 @@ function expectWarningsNotToContain(spy: ReturnType<typeof vi.spyOn>, ...texts: 
 function getSecretlintCommand(stagedFiles: string[]): string {
   const tools = detectSecretScanningTools('/test', stagedFiles);
   const secretlint = tools.find(t => t.tool === 'secretlint');
-  return secretlint?.defaultCommand ?? '';
+  return [secretlint?.defaultCommand ?? ''].flat().join(' ');
 }
 
 const selecting = (stagedFiles: string[]) => () => selectToolsToRun(undefined, '/test', stagedFiles);
@@ -77,27 +79,18 @@ describe('secret-scanning', () => {
     vi.restoreAllMocks();
   });
 
-  describe('hasGitleaksConfig', () => {
-    it('should return true when .gitleaks.toml exists', () => {
-      vi.mocked(existsSync).mockImplementation((path) => {
-        return path.toString().endsWith('.gitleaks.toml');
-      });
-
-      expect(hasGitleaksConfig('/test')).toBe(true);
+  describe('findGitleaksConfig', () => {
+    it.each([
+      ['.gitleaks.toml', '.gitleaksignore'],
+      ['.gitleaksignore', '.gitleaks.toml'],
+    ])('names the file it found: %s', (present, absent) => {
+      mockOnDiskExcept(absent);
+      expect(findGitleaksConfig('/test')).toBe(present);
     });
 
-    it('should return true when .gitleaksignore exists', () => {
-      vi.mocked(existsSync).mockImplementation((path) => {
-        return path.toString().endsWith('.gitleaksignore');
-      });
-
-      expect(hasGitleaksConfig('/test')).toBe(true);
-    });
-
-    it('should return false when no gitleaks config exists', () => {
-      vi.mocked(existsSync).mockReturnValue(false);
-
-      expect(hasGitleaksConfig('/test')).toBe(false);
+    it('finds nothing when there is no gitleaks config', () => {
+      mockNoConfigExists();
+      expect(findGitleaksConfig('/test')).toBeUndefined();
     });
   });
 
@@ -134,7 +127,7 @@ describe('secret-scanning', () => {
         tool: 'secretlint',
         available: true,
         hasConfig: true,
-        defaultCommand: 'npx secretlint .', // No glob patterns
+        defaultCommand: ['npx', 'secretlint', '.'], // No glob patterns
       });
     });
 
@@ -258,7 +251,7 @@ describe('secret-scanning', () => {
       expect(tools).toHaveLength(1);
       expect(tools[0]).toEqual({
         tool: 'secretlint',
-        command: 'npx secretlint .', // No glob patterns
+        command: ['npx', 'secretlint', '.'], // No glob patterns
       });
     });
 
@@ -311,9 +304,8 @@ describe('secret-scanning', () => {
       );
     });
 
-    it('should execute default secretlint command (no shell syntax)', () => {
+    it('should execute an explicit secretlint command as written', () => {
       mockSuccess();
-      // CRITICAL TEST: Default secretlint command must not contain shell syntax
       const result = runSecretScan('secretlint', 'npx secretlint .', false);
 
       expect(result.passed).toBe(true);
@@ -473,7 +465,7 @@ describe('secret-scanning', () => {
         ['only secretlint is configured', mockSecretlintConfigExists, true, /, add a \.gitleaksignore/, /install gitleaks/],
         ['only secretlint is configured, without gitleaks', mockSecretlintConfigExists, false, /install gitleaks and add a \.gitleaksignore/, /^$/],
         ['gitleaks is configured but not installed', () => vi.mocked(existsSync).mockReturnValue(true), false, /install gitleaks/, /\.gitleaksignore/],
-        ['nothing is configured or installed', () => vi.mocked(existsSync).mockReturnValue(false), false, /install gitleaks/, /\.gitleaksignore/],
+        ['nothing is configured or installed', mockNoConfigExists, false, /install gitleaks/, /\.gitleaksignore/],
       ])('is refused when no gitleaks covers it, with advice that helps: %s', async (_name, configure, installed, advice, wrong) => {
         configure();
         await mockToolAvailable(installed);
@@ -486,7 +478,7 @@ describe('secret-scanning', () => {
       it('is left to gitleaks, which scans from the top level, when both run', () => {
         vi.mocked(existsSync).mockReturnValue(true);
         const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose --source .. --config .gitleaks.toml' };
-        expect(selectToolsToRun(undefined, '/test', staged, '..')).toEqual([gitleaks, { tool: 'secretlint', command: 'npx secretlint src/code.ts' }]);
+        expect(selectToolsToRun(undefined, '/test', staged, '..')).toEqual([gitleaks, { tool: 'secretlint', command: ['npx', 'secretlint', 'src/code.ts'] }]);
         expect(selectToolsToRun(undefined, '/test', ['../outside.ts'], '..')).toEqual([gitleaks]);
       });
 
@@ -495,10 +487,47 @@ describe('secret-scanning', () => {
       });
     });
 
+    describe('a staged file that is not on disk', () => {
+      const staged = ['src/code.ts', 'sparse/absent.ts'];
+
+      it.each<[string, string[], boolean, RegExp, RegExp]>([
+        ['only secretlint is configured', ['gitleaks'], true, /, add a \.gitleaksignore/, /install gitleaks/],
+        ['gitleaks is configured but not installed', [], false, /install gitleaks/, /\.gitleaksignore/],
+        ['nothing is configured or installed', ['gitleaks', 'secretlint'], false, /install gitleaks/, /\.gitleaksignore/],
+      ])('is refused when no gitleaks covers it, with advice that helps: %s', async (_name, absent, installed, advice, wrong) => {
+        mockOnDiskExcept('absent.ts', ...absent);
+        await mockToolAvailable(installed);
+        expect(selecting(staged)).toThrow(/not on disk: sparse\/absent\.ts\n/);
+        expect(selecting(staged)).toThrow(advice);
+        expect(selecting(staged)).toThrow(/sparse-checkout/);
+        expect(selecting(staged)).not.toThrow(wrong);
+        expect(selecting(staged)).not.toThrow(/outside|top of the repository/);
+      });
+
+      it('is named beside one outside the project', async () => {
+        mockOnDiskExcept('absent.ts', 'gitleaks');
+        await mockToolAvailable(true);
+        expect(selecting([...staged, '../outside.ts'])).toThrow(/outside \/test: \.\.\/outside\.ts\n.*not on disk: sparse\/absent\.ts\n/);
+      });
+
+      it('is left to gitleaks, which reads what is staged, when both run', async () => {
+        mockOnDiskExcept('absent.ts');
+        await mockToolAvailable(true);
+        const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose' };
+        expect(selecting(staged)()).toEqual([gitleaks, { tool: 'secretlint', command: ['npx', 'secretlint', 'src/code.ts'] }]);
+        expect(selecting(['sparse/absent.ts'])()).toEqual([gitleaks]);
+      });
+
+      it('does not matter to a scan command', () => {
+        mockOnDiskExcept('absent.ts');
+        expect(selectToolsToRun('npm run scan', '/test', staged)).toEqual([{ tool: 'secretlint', command: 'npm run scan' }]);
+      });
+    });
+
     it('does not start secretlint when what is staged holds no content', () => {
       mockSecretlintConfigExists();
       expect(selecting([])()).toEqual([]);
-      expect(selectToolsToRun(undefined, '/test')).toEqual([{ tool: 'secretlint', command: 'npx secretlint .' }]);
+      expect(selectToolsToRun(undefined, '/test')).toEqual([{ tool: 'secretlint', command: ['npx', 'secretlint', '.'] }]);
     });
 
     it('should fall back to scan all when no staged files', () => {

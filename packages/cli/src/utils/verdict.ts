@@ -31,7 +31,7 @@ export type Outcome =
   /** Nothing ran and the ledger does not cover every step (`--check`, `state`); from {@link outcomeOf} */
   | { kind: 'uncovered'; recordedFailure: boolean; reasons: string[] }
   /** `--no-wait`, and another run holds the lock */
-  | { kind: 'lock-held'; holder: Pick<LockInfo, 'pid' | 'startTime' | 'treeHash'> }
+  | { kind: 'lock-held'; holder?: Pick<LockInfo, 'pid' | 'startTime' | 'treeHash'> }
   | { kind: 'dependency-check-failed' }
   /** `--check` outside a repository: there is no ledger to read */
   | { kind: 'not-a-git-repository' }
@@ -185,8 +185,9 @@ export function verdictReasons(report: {
   const { outcome, notRecorded = [], advisoryFailures = [], leftOutByRunScope = 0 } = report;
   const reasons: string[] = [];
   if (outcome.kind === 'lock-held') {
-    const { pid, startTime, treeHash } = outcome.holder;
-    reasons.push(`another run holds the lock: pid ${pid}, started ${startTime}, tree ${shortTree(treeHash)}`);
+    const { holder } = outcome;
+    const who = holder ? `pid ${holder.pid}, started ${holder.startTime}, tree ${shortTree(holder.treeHash)}` : 'holder unknown';
+    reasons.push(`another run holds the lock: ${who}`);
   }
   if (outcome.kind === 'uncovered') reasons.push(...outcome.reasons);
   if (outcome.kind === NOT_A_REPOSITORY) reasons.push('not a git repository');

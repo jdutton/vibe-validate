@@ -206,17 +206,19 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     expect(readRunIds(SHA256_TREE)).toEqual(['sha256-run']);
   });
 
-  it.each([1, 2, 3, 4, 5, 6] as const)('a kill at step %i leaves the ledger as it was', async (killAt) => {
+  it('a kill at any step leaves the ledger as it was', async () => {
     const repo = setupRepository(backend);
     await writeRecord(SHA1_TREE, 'before');
     const tip = ledgerTip(repo);
-    const outcome = await writeLedgerRecord(SHA1_TREE, () => createRecord(SHA1_TREE, 'killed'), {
-      yieldPoint: async (step) => {
-        if (step === killAt) throw new Error('killed');
-      },
-    });
-    expect(outcome.kind).toBe('write-failed');
-    expect(ledgerTip(repo)).toBe(tip);
+    for (const killAt of [1, 2, 3, 4, 5, 6]) {
+      const outcome = await writeLedgerRecord(SHA1_TREE, () => createRecord(SHA1_TREE, 'killed'), {
+        yieldPoint: async (step) => {
+          if (step === killAt) throw new Error('killed');
+        },
+      });
+      expect(outcome.kind, `step ${killAt}`).toBe('write-failed');
+      expect(ledgerTip(repo), `step ${killAt}`).toBe(tip);
+    }
     expect(readRunIds(SHA1_TREE)).toEqual(['before']);
   });
 

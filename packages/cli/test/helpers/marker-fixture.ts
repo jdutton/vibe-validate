@@ -4,18 +4,19 @@
  * read from side effects rather than from display text.
  */
 
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { executeGitCommand } from '@vibe-validate/git';
+import { executeGitCommand, stripGitEnv } from '@vibe-validate/git';
 import { mkdirSyncReal, normalizedTmpdir, normalizePath } from '@vibe-validate/utils';
-import { expect, vi } from 'vitest';
+import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
+import { afterAll, expect, vi } from 'vitest';
 import yaml from 'yaml';
 
 import { getLockDirectory, lockNameFor } from '../../src/utils/pid-lock.js';
 
 import { getCliPath } from './cli-execution-helpers.js';
-import { executeCommandWithSeparateStreams } from './test-command-runner.js';
+import { executeCommandWithSeparateStreams, executeProgram, type CommandResultDetailed } from './test-command-runner.js';
 
 const LEDGER_REF = 'refs/vibe-validate/ledger';
 export const CONFIG_FILE = 'vibe-validate.config.yaml';
@@ -109,6 +110,16 @@ export function gitIn(dir: string, ...args: string[]): string {
   return executeGitCommand(['-C', dir, ...args], { suppressStderr: true, scrubGitEnv: true }).stdout;
 }
 
+/**
+ * Git without blocking, for a command whose hook runs vv: vitest gives up on a worker that answers nothing
+ * for a minute, and tests in a row that never wait add up.
+ */
+export async function runGit(dir: string, args: string[], env: Record<string, string> = {}): Promise<CommandResultDetailed> {
+  const kept = stripGitEnv(process.env);
+  const removed = Object.keys(process.env).filter((key) => !(key in kept)).map((key) => [key, undefined]);
+  return executeProgram('git', ['-C', dir, ...args], { env: { ...Object.fromEntries(removed), ...env }, timeout: SCENARIO_TIMEOUT_MS });
+}
+
 export function writeFiles(dir: string, files: Record<string, string>): void {
   for (const [relPath, content] of Object.entries(files)) {
     const target = join(dir, relPath);
@@ -117,25 +128,22 @@ export function writeFiles(dir: string, files: Record<string, string>): void {
   }
 }
 
-export function initRepo(dir: string, files: Record<string, string>): void {
+/** An empty repository on `main` with a user. */
+export const copyEmptyRepo = directoryTemplate(afterAll, (dir) => {
   gitIn(dir, 'init', '-q', '-b', 'main');
   gitIn(dir, 'config', 'user.email', 'spec@example.com');
   gitIn(dir, 'config', 'user.name', 'Spec');
+});
+
+export function initRepo(dir: string, files: Record<string, string>): void {
+  copyEmptyRepo(dir);
   writeFiles(dir, files);
   gitIn(dir, 'add', '-A');
   gitIn(dir, 'commit', '-q', '-m', 'init');
 }
 
-/** Fills directories with copies of one repository, built on first use: starting git is slow on Windows. */
 export function repoTemplate(files: Record<string, string>): (dir: string) => void {
-  let template: string | undefined;
-  return (dir) => {
-    if (template === undefined) {
-      template = makeTempDir('vv-repo-template-');
-      initRepo(template, files);
-    }
-    cpSync(template, dir, { recursive: true });
-  };
+  return directoryTemplate(afterAll, (dir) => initRepo(dir, files));
 }
 
 function vvEnv(options: VvOptions): Record<string, string | undefined> {
@@ -335,18 +343,12 @@ export function expectVerdict(
 
 /** Every record in every ledger note, newest line last. Empty when the ledger ref does not exist. */
 export function readLedgerRecords(dir: string): Array<Record<string, any>> {
-  const listing = executeGitCommand(['-C', dir, 'ls-tree', '-r', '--name-only', LEDGER_REF], {
-    ignoreErrors: true,
-    suppressStderr: true,
-    scrubGitEnv: true,
-  });
-  if (!listing.success) return [];
-  const records: Array<Record<string, any>> = [];
-  for (const notePath of listing.stdout.split('\n').filter(Boolean)) {
-    const note = gitIn(dir, 'cat-file', '-p', `${LEDGER_REF}:${notePath}`);
-    for (const line of note.split('\n').filter(Boolean)) records.push(JSON.parse(line));
-  }
-  return records;
+  // Every line of every note, in one git; the settings would put numbers before them
+  const { stdout } = executeGitCommand(
+    ['-C', dir, '-c', 'grep.lineNumber=false', '-c', 'grep.column=false', 'grep', '--no-color', '-h', '-e', '', LEDGER_REF],
+    { ignoreErrors: true, suppressStderr: true, scrubGitEnv: true },
+  );
+  return stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, any>);
 }
 
 export function stepNamesOf(record: Record<string, any> | undefined): string[] {

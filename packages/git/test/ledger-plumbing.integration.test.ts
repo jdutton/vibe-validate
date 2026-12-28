@@ -11,7 +11,8 @@ import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node
 import { join } from 'node:path';
 
 import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { stripGitEnv } from '../src/git-env.js';
 import { executeGitCommand } from '../src/git-executor.js';
@@ -80,11 +81,19 @@ function git(cwd: string, ...args: string[]): string {
   }).stdout;
 }
 
+const emptyRepo = (refFormat: RefFormat, objectFormat: 'sha1' | 'sha256'): ((dir: string) => void) =>
+  directoryTemplate(afterAll, (dir) => {
+    git(dir, 'init', '-q', `--ref-format=${refFormat}`, `--object-format=${objectFormat}`);
+  });
+const COPY_EMPTY_REPO = {
+  files: { sha1: emptyRepo('files', 'sha1'), sha256: emptyRepo('files', 'sha256') },
+  reftable: { sha1: emptyRepo('reftable', 'sha1'), sha256: emptyRepo('reftable', 'sha256') },
+};
+
 /** A fresh repository with the given ref backend, made the process cwd. */
 function setupRepo(refFormat: RefFormat, objectFormat: 'sha1' | 'sha256' = 'sha1'): string {
   const dir = join(tempRoot, `repo-${refFormat}-${objectFormat}`);
-  mkdirSyncReal(dir, { recursive: true });
-  git(dir, 'init', '-q', `--ref-format=${refFormat}`, `--object-format=${objectFormat}`);
+  COPY_EMPTY_REPO[refFormat][objectFormat](dir);
   process.chdir(dir);
   return dir;
 }

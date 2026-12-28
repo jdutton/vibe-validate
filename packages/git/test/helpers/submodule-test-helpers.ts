@@ -3,6 +3,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { mkdirSyncReal } from '@vibe-validate/utils';
+import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
+import { afterAll } from 'vitest';
 
 import {
   commitTestChanges,
@@ -18,15 +20,14 @@ import {
 /**
  * Creates a git repository with initial commit
  */
-export function createGitRepo(repoPath: string): void {
-  mkdirSyncReal(repoPath, { recursive: true });
+export const createGitRepo = directoryTemplate(afterAll, (repoPath) => {
   initTestRepo(repoPath);
   configTestUser(repoPath, 'test@example.com', 'Test');
   configTestSubmoduleProtocol(repoPath);
   writeFileSync(join(repoPath, 'README.md'), '# Test');
   stageTestFiles(repoPath);
   commitTestChanges(repoPath, 'initial commit');
-}
+});
 
 /**
  * Creates a submodule git repository
