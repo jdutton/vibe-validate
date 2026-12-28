@@ -129,6 +129,8 @@ Other fixes:
 
 - **`init --template ... --setup-workflow --setup-hooks` writes the configuration too.** It wrote only the hook and failed. The workflow is now the one that `generate-workflow` writes and `doctor` expects, and `generate-workflow` now uses `ci.packageManager` when it is set, so it can write a different workflow than before.
 
+- **`VV_ROOT_DIR` says when it is ignored**, because the folder it names holds no build. The installed version ran instead, without a word.
+
 - **`snapshot` no longer suggests commands that replace your staged changes**, and says that git deletes snapshots after a while.
 
 ### Removed

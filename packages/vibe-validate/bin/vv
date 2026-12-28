@@ -32,7 +32,7 @@ if (vvRootDir) {
     console.error(`[vv] Using VV_ROOT_DIR: ${vvRootDir}`);
     cliWrapperPath = devWrapper;
   } else {
-    console.error(`[vv] VV_ROOT_DIR set but ${devWrapper} not found — ignoring`);
+    // The wrapper of the CLI says that VV_ROOT_DIR is ignored
     cliWrapperPath = resolvePublishedCliWrapper();
   }
 } else {

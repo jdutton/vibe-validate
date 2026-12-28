@@ -125,15 +125,13 @@ function readVersion(packageJsonPath: string): string | null {
  */
 type BinaryLocation = { binPath: string; context: string; binDir: string };
 
-function tryVvRootDirOverride(debug: boolean): BinaryLocation | null {
+function tryVvRootDirOverride(): BinaryLocation | null {
   const vvRootDir = process.env.VV_ROOT_DIR;
   if (!vvRootDir) return null;
 
   const overrideBin = join(vvRootDir, 'packages/cli/dist/bin.js');
   if (!existsSync(overrideBin)) {
-    if (debug) {
-      console.error(`[vv debug] VV_ROOT_DIR set but ${overrideBin} not found — ignoring`);
-    }
+    console.error(`[vv] VV_ROOT_DIR is ignored: ${overrideBin} does not exist. Build that checkout first`);
     return null;
   }
 
@@ -166,10 +164,10 @@ function useGlobalInstall(): BinaryLocation {
  * 2. Local install (node_modules)
  * 3. Global install (this script's own location)
  */
-function resolveBinary(projectRoot: string, debug: boolean): BinaryLocation {
+function resolveBinary(projectRoot: string): BinaryLocation {
   // Try each resolution strategy in priority order
   return (
-    tryVvRootDirOverride(debug) ??
+    tryVvRootDirOverride() ??
     tryDevMode(projectRoot) ??
     tryLocalInstall(projectRoot) ??
     useGlobalInstall()
@@ -187,7 +185,7 @@ async function main(): Promise<void> {
   // Find project root (where .git is, or cwd if no git)
   const projectRoot = findProjectRoot(cwd);
 
-  const { binPath, context, binDir } = resolveBinary(projectRoot, debug);
+  const { binPath, context, binDir } = resolveBinary(projectRoot);
 
   // Read versions for comparison
   // __dirname = dist/bin, so go up twice to reach package.json at cli root
