@@ -230,7 +230,7 @@ guidance:
       reason: "1 error(s) detected"
 
 cache:
-  location: "/tmp/vibe-validate/watch-pr-cache/jdutton_vibe-validate/90"
+  location: "/tmp/vibe-validate-501/watch-pr-cache/jdutton_vibe-validate/90"
   cached_at: "2025-12-18T10:50:15Z"
   expires_at: "2025-12-18T10:55:15Z"
 ```
@@ -364,7 +364,7 @@ Results are cached locally with 5-minute TTL for fast iteration:
 
 ### Cache Directory Structure
 ```
-/tmp/vibe-validate/watch-pr-cache/<owner>_<repo>/<pr-number>/
+<temp folder>/watch-pr-cache/<owner>_<repo>/<pr-number>/
 ├── metadata.json              # Complete WatchPRResult
 ├── logs/
 │   ├── 20275187200.log       # Raw logs from run 20275187200
@@ -374,6 +374,8 @@ Results are cached locally with 5-minute TTL for fast iteration:
     └── 20275187201.json
 ```
 
+The temp folder is private to your user. [Temporary files](../vv-temp-dir-env-var.md) says where it is.
+
 ### Cache Benefits
 - **Fast iteration**: 24x speedup (2.6s → 0.1s with cache)
 - **Offline debugging**: Logs cached for offline extraction testing
@@ -382,7 +384,7 @@ Results are cached locally with 5-minute TTL for fast iteration:
 ### Cache Info in Output
 ```yaml
 cache:
-  location: "/tmp/vibe-validate/watch-pr-cache/jdutton_vibe-validate/90"
+  location: "/tmp/vibe-validate-501/watch-pr-cache/jdutton_vibe-validate/90"
   cached_at: "2025-12-18T10:50:15Z"
   expires_at: "2025-12-18T10:55:15Z"  # 5 minute TTL
 ```
@@ -675,4 +677,4 @@ gh run view <run-id> --log
 - [run command](./run.md) - Run commands with LLM-friendly error extraction
 - [validate command](../skills/vibe-validate/cli-reference.md#validate) - Run validation phases
 - [history command](../skills/vibe-validate/cli-reference.md#history) - View validation timeline
-- [Git-Based Validation Tracking](../git-validation-tracking.md) - Architecture details
+- [Debugging CI failures](../ci-debugging.md) - From a failed check to the cause

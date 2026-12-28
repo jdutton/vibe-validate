@@ -24,7 +24,7 @@ import { getGitTreeHash } from '@vibe-validate/git';
 import { listLedgerNotes, readLedgerNoteForDisplay } from '@vibe-validate/history';
 
 const { hash } = await getGitTreeHash();
-const note = readLedgerNoteForDisplay(hash); // null when nothing is recorded for this tree
+const note = await readLedgerNoteForDisplay(hash); // null when nothing is recorded for this tree
 
 for (const { lineNo, record, blocking } of note?.records ?? []) {
   if (record === undefined) {
@@ -60,7 +60,7 @@ const decision = decide(
     ...computeRuntime(DEFAULT_CACHE_ENV), // or the configuration's own `cacheEnv`
     required: [{ name: 'lint', fingerprint: lint }],
   },
-  readLedgerNote(hash),
+  await readLedgerNote(hash),
 );
 
 if (decision.kind === 'hit') {
@@ -108,7 +108,7 @@ The tree hash, submodule hashes, runtime versions, start and finish time, branch
 
 ## Work protection
 
-The tree hash of a run names a git tree that holds the files as they were, so it can bring back work you lost. See the [Work Protection Guide](../../docs/work-protection.md).
+The tree hash of a run names a git tree that holds the files as they were, so it can bring back work you lost. Nothing in the ledger keeps that tree alive: once `git gc` prunes its objects, the record remains but the files are gone. See the [Work Protection Guide](../../docs/work-protection.md).
 
 ## License
 

@@ -1,428 +1,66 @@
-# Caching Internals: Performance & How It Works
+# Caching
 
-## Overview
+vibe-validate records which steps passed for which content of the working tree and on which runtime. It skips a step only when a pass of the same step, on the same content and runtime, is recorded. A failure is never replayed: the step runs again.
 
-vibe-validate achieves **dramatic speedup** through git-aware caching using content-based hashing. This document explains how the caching system works internally and how to leverage it for maximum performance.
+A pass of a step counts for every [suite](skills/setting-up-projects/configuration-reference.md) that contains the step. So when `pre-commit` ran the commit suite, `validate` runs only the remaining steps.
 
-## Core Concept: Git Tree Hashing
+## What a pass depends on
 
-### What is a tree hash?
+| | A pass is no longer used when |
+|---|---|
+| **Content** | any file that git does not ignore is changed, added, renamed or deleted, whether staged or not. This includes the content of submodules |
+| **Step** | its name, `command`, `cwd`, `env` or `continueOnError` changes |
+| **Runtime** | the Node.js version, Bun version, platform, architecture or C library changes, or the value of a variable in `validation.cacheEnv` (by default `CI` and `NODE_ENV`) |
 
-A **tree hash** is git's way of creating a deterministic fingerprint of your working directory:
-- Content-based (same files = same hash)
-- No timestamps (purely about file contents)
-- Includes untracked files (not just committed code), but **not ignored paths**
-  (`.gitignore`, `.git/info/exclude`, or your global excludes file)
-- Deterministic (same state always produces same hash)
+What does not matter: the time, the branch, whether the content is committed, and the step's `timeout`, `description`, `suites` and `needs`.
 
-### How vibe-validate uses tree hashes
+The key is the content of the whole repository, not of one package. Any change means that every step runs again. Use a build tool with its own cache, such as Turborepo, below vibe-validate to skip unaffected packages.
 
-```bash
-# Behind the scenes on every validation, against a COPY of the index
-# (your real .git/index is never touched):
-# -p keeps the index's modification time: git compares each file's mtime with
-# it to decide which files to re-read, and a fresh mtime would hide a
-# same-second, same-size edit.
-cp -p .git/index "$GIT_DIR/vibe-validate-temp-index-$$"
-export GIT_INDEX_FILE="$GIT_DIR/vibe-validate-temp-index-$$"
-# vibe-validate also clears assume-unchanged, and skip-worktree on files that
-# exist on disk, in this copy, so git reads those files too (except inside a
-# directory a sparse index, `index.sparse`, holds as one collapsed entry).
-git add --all --sparse            # Stage tracked edits + untracked files
-                                  # (--sparse: git 2.34+; omit it on older git)
-git write-tree                    # Generate tree hash
-# Returns: abc123def456... (40-character SHA-1)
-```
+### What it cannot see
 
-`--all` is required here, not `--intent-to-add`: intent-to-add records an empty
-placeholder that `git write-tree` skips, so unstaged modifications would silently
-drop out of the key. Working against a temp index is what keeps your real index
-untouched — there is no `git reset` to undo afterwards.
+A step can depend on something outside the key: an ignored file such as `.env` or a build output, a database, or a global tool. A change there does not undo a recorded pass. Run the steps again with `--force`, or, for an environment variable, add its name to `validation.cacheEnv`.
 
-This tree hash becomes the **cache key** for validation results.
+## When a pass is not recorded
 
-## Performance Numbers
+The steps still run and the verdict still counts, but the next run cannot use it. The last line of the output gives the reason:
 
-Real-world measurements from vibe-validate development:
+- files changed during the run, for example because a step writes to a file that git does not ignore
+- the run did not hold the lock: `--no-lock`, or another run held it for too long (see [Locking](locking-configuration.md))
+- the state of a submodule could not be determined
+- the folder is not in a git repository
 
-| Scenario | Time | Speedup |
-|----------|------|---------|
-| **Cache miss** (first run) | ~90 seconds | 1x (baseline) |
-| **Cache hit** (no changes) | < 1 second | **Dramatically faster** |
-| **Partial cache** (1 file changed) | ~5-10 seconds | Faster re-validation |
+Failures are recorded in the first three cases.
 
-## Cache Key: What Invalidates Cache?
-
-All of the following apply to **non-ignored** files only.
-
-### Cache invalidates when:
-- ✅ Any non-ignored file's content changes
-- ✅ New files added (even untracked, as long as they are not ignored)
-- ✅ Files deleted
-- ✅ File renamed
-- ✅ Working tree modifications to non-ignored files
-- ✅ Editing `.gitignore` itself (it is a tracked file, so it is part of the key)
-
-### Cache persists when:
-- ✅ Switching branches (if same code state)
-- ✅ Git operations (commits, merges) that result in same tree
-- ✅ Time passing (content-based, not time-based)
-- ✅ **Adding, changing, or deleting an ignored file** — ignored paths are
-  excluded from the key by design, so that secrets and per-developer build
-  artifacts are never checksummed and the cache stays shareable. "Ignored"
-  means ignored by any source: `.gitignore`, `.git/info/exclude`, or your
-  global excludes file
-
-### Consequence worth knowing
-
-A validation step that inspects ignored working-tree state (say, one that walks
-the directory looking for stray files) can record a result that cleaning up that
-state will not invalidate — the key cannot see the change. Re-run explicitly:
+## Controlling it
 
 ```bash
-vv validate --retry-failed   # re-run only the failed steps (passed steps stay cached)
-vv validate --force          # re-run everything
+vibe-validate validate --check          # ask only, run nothing
+vibe-validate state                     # the same answer in detail, for every suite
+vibe-validate validate --force          # run every step, whatever is recorded
+VV_FORCE_EXECUTION=1 git commit         # the same for a commit hook, which takes no options
 ```
 
-Prefer `--retry-failed`: it replays the previously passed steps from history and
-re-executes only what failed, so escaping a stale failure does not cost a full
-revalidation.
+`--check` exits with `0` when every step has a pass, `1` when a failure is recorded, and `2` when at least one step has no usable record.
 
-If the failure is surfacing at `git commit` and you want to bypass the cache
-without leaving the commit path, `VV_FORCE_EXECUTION=1` does for `pre-commit`
-what `--force` does for `validate` (git hooks accept no flags of their own):
+`validate` alone already runs only what has no pass, so after a failure there is nothing to clear. `--retry-failed` does the same and says so when nothing is left to retry.
 
-```bash
-VV_FORCE_EXECUTION=1 git commit -m "your message"
-```
+## A step always runs again
 
-## How Caching Works: Step by Step
+1. Read the last line of the run. If it says that passes were not recorded because the tree changed, it names the files. Add generated files to `.gitignore`, or let the step write elsewhere.
+2. Run `vibe-validate state`. The `reason` of a step says what is different, for example another Node.js version.
+3. Run `git status`. An untracked file is part of the content; an ignored one is not.
+4. Run `vibe-validate doctor`. It reports submodules whose state cannot be determined.
 
-### First Run (Cache Miss)
+`git write-tree` does not print the hash vibe-validate uses, because it covers only what is staged. `vibe-validate snapshot` prints the right one.
 
-```bash
-$ vv validate
-```
+## How the content is hashed
 
-1. **Calculate tree hash**: `git write-tree` → `abc123`
-2. **Check cache**: Look for `refs/notes/vibe-validate/validate/abc123`
-3. **Cache miss**: No notes found
-4. **Execute validation**: Run all phases (90 seconds)
-5. **Store result**: Save to `refs/notes/vibe-validate/validate/abc123`
+vibe-validate copies the git index, stages all changes and untracked files into that copy, and lets git compute the hash of the resulting tree. Your real index is never changed. Files marked `assume-unchanged` or `skip-worktree` are read too, when they are on disk. Submodules are hashed in the same way and are part of the key.
 
-### Second Run (Cache Hit)
+The files staged into the copy become objects in the git database, which is why a tree hash can also bring back lost work. See [Work protection](work-protection.md).
 
-```bash
-$ vv validate
-```
+## Related documentation
 
-1. **Calculate tree hash**: `git write-tree` → `abc123` (same!)
-2. **Check cache**: Look for `refs/notes/vibe-validate/validate/abc123`
-3. **Cache hit!**: Found notes with previous result
-4. **Return cached result**: No execution needed (288ms)
-
-### After Code Change (Partial Cache)
-
-```bash
-# Edit one file
-$ vv validate
-```
-
-1. **Calculate tree hash**: `git write-tree` → `def456` (different!)
-2. **Check cache**: Look for `refs/notes/vibe-validate/validate/def456`
-3. **Cache miss**: No notes found for new tree hash
-4. **Execute validation**: Run all phases again
-5. **Store result**: Save to `refs/notes/vibe-validate/validate/def456`
-
-## Cache Storage: Git Notes
-
-vibe-validate uses **git notes** for cache storage:
-
-```bash
-# View validation cache
-git notes --ref=refs/notes/vibe-validate/validate list
-
-# View specific cached result
-git notes --ref=refs/notes/vibe-validate/validate show <tree-hash>
-```
-
-### Why git notes?
-
-- ✅ Built into git (no external dependencies)
-- ✅ Survives branch switches
-- ✅ Works across clones (can be pushed/pulled)
-- ✅ Content-addressable (perfect for caching)
-- ✅ Garbage collected automatically by git
-
-## Run Command Caching (v0.15.0+)
-
-The `vv run` command has its own cache layer:
-
-```bash
-# First run - cache miss
-vv run "npm test"  # Executes (~30s)
-
-# Repeat run - cache hit
-vv run "npm test"  # Instant (<200ms)
-```
-
-### Cache key for run command
-
-Tree hash + command string:
-```
-cache_key = hash(tree_hash + "npm test")
-```
-
-Stored in: `refs/notes/vibe-validate/run/<tree-hash>/<command-hash>`
-
-## Leveraging Caching for Speed
-
-### Pattern 1: Incremental Fixes
-
-```bash
-# First run: Full validation (~90s)
-vv validate
-
-# Fix 1-2 errors in one file
-# Second run: New tree hash, re-validate
-vv validate  # (~90s again, but working toward green)
-
-# Fix is correct, no more changes
-# Third run: Cache hit!
-vv validate  # (288ms - instant!)
-```
-
-### Pattern 2: Fast Feedback Loop
-
-```bash
-# Use `run` for tight feedback during development
-vv run "npm test -- src/feature.test.ts"  # First run (~5s)
-
-# Make change
-vv run "npm test -- src/feature.test.ts"  # Re-runs (~5s)
-
-# No changes, verify still passes
-vv run "npm test -- src/feature.test.ts"  # Cache hit! (200ms)
-```
-
-### Pattern 3: Branch Switching
-
-```bash
-# On feature branch
-vv validate  # Cache result for feature code
-
-# Switch to main
-git checkout main
-vv validate  # Cache result for main code
-
-# Switch back to feature
-git checkout feature
-vv validate  # Cache hit! (same tree hash as before)
-```
-
-## Cache Control
-
-### Check cache without running
-
-```bash
-# Check if validation is cached
-vv validate --check
-# Exit 0: cached (green)
-# Exit 1: not cached (need to run)
-
-# Check if run command is cached
-vv run --check "npm test"
-```
-
-### Force cache refresh
-
-```bash
-# Force re-validation (ignore cache)
-vv validate --force
-
-# Force re-run (ignore cache)
-vv run --force "npm test"
-```
-
-### View cache state
-
-```bash
-# Show current validation state
-vv state
-
-# List all cached validations
-vv history list
-
-# List cached run commands
-vv history list --run
-```
-
-### Prune old cache
-
-```bash
-# Clear all validation history
-vv history prune --all
-
-# Clear only run cache
-vv history prune --run --all
-
-# Clear run cache for specific tree hash
-vv history prune --run --tree <tree-hash>
-```
-
-## Cache Misses: Common Causes
-
-### 1. Timestamp-based files
-
-**Problem**: Build artifacts with timestamps always change tree hash
-
-```bash
-# dist/bundle.js includes timestamp
-# Tree hash changes every build even if source unchanged
-```
-
-**Solution**: Add to .gitignore
-```bash
-echo "dist/" >> .gitignore
-```
-
-### 2. Lock file changes
-
-**Problem**: `package-lock.json` or `pnpm-lock.yaml` updates cause cache invalidation
-
-**Solution**: This is intentional! Dependencies changed = new validation needed.
-
-### 3. Untracked generated files
-
-**Problem**: Test coverage files, .tsbuildinfo, etc.
-
-**Solution**: Add to .gitignore
-```bash
-.tsbuildinfo
-coverage/
-.vitest/
-```
-
-## Debugging Cache Issues
-
-### Validation always runs (never cached)
-
-```bash
-# Check if in git repository
-git status
-
-# Check current tree hash
-git write-tree
-
-# Check if validation cached for current tree
-vv validate --check
-echo $?  # 0 = cached, 1 = not cached
-
-# See what's changing
-git status --short
-git diff
-```
-
-### Cache seems stale
-
-```bash
-# Check current tree hash
-current=$(git write-tree)
-
-# Check cached tree hash
-vv state | grep treeHash
-
-# Compare
-if [ "$current" != "$cached" ]; then
-  echo "Tree changed - cache correctly invalidated"
-fi
-
-# Force refresh if needed
-vv validate --force
-```
-
-### Performance slower than expected
-
-```bash
-# Run with timing
-time vv validate
-
-# If > 1 second on cache hit:
-# 1. Check git objects size: du -sh .git/objects
-# 2. Run git gc: git gc --aggressive
-# 3. Check disk I/O: iostat
-
-# If still slow, check:
-vv doctor
-```
-
-## Advanced: Cache Implementation Details
-
-### Tree hash calculation
-
-```typescript
-// Simplified implementation - see packages/git/src/temp-index.ts
-function getTreeHash(): string {
-  // Work against a COPY of the index, so the real one is never modified
-  // and there is nothing to undo afterwards.
-  const tempIndex = join(gitDir, `vibe-validate-temp-index-${process.pid}`);
-  const realIndex = statSync(join(gitDir, 'index'));
-  copyFileSync(join(gitDir, 'index'), tempIndex);
-  // Keep the real index's mtime (floored to the second). Git compares each
-  // file's mtime with it to decide which files to re-read; the copy's fresh
-  // mtime would hide a same-second, same-size edit. (The real code also
-  // clears assume-unchanged, and skip-worktree on files present on disk, in
-  // the copy, and stamps through a descriptor opened without following links.)
-  const seconds = Math.floor(realIndex.mtimeMs / 1000);
-  utimesSync(tempIndex, seconds, seconds);
-  const env = { ...process.env, GIT_INDEX_FILE: tempIndex };
-
-  try {
-    // `--all`, NOT `--intent-to-add`: intent-to-add records an empty
-    // placeholder that `git write-tree` skips, which would drop unstaged
-    // modifications out of the key entirely. `--sparse` stages files outside
-    // a sparse-checkout cone; git older than 2.34 lacks it, and the real code
-    // retries without it there.
-    safeExecSync('git', ['add', '--all', '--sparse'], { cwd: repoRoot, env });
-
-    return safeExecSync('git', ['write-tree'], { cwd: repoRoot, env }).trim();
-  } finally {
-    unlinkSync(tempIndex);
-  }
-}
-```
-
-### Cache lookup
-
-```typescript
-function getCachedValidation(treeHash: string): ValidationResult | null {
-  const notesRef = `refs/notes/vibe-validate/validate`;
-
-  try {
-    const cached = execSync(
-      `git notes --ref=${notesRef} show ${treeHash}`
-    ).toString();
-
-    return JSON.parse(cached);
-  } catch {
-    return null; // Cache miss
-  }
-}
-```
-
-### Cache storage
-
-```typescript
-function cacheValidation(treeHash: string, result: ValidationResult): void {
-  const notesRef = `refs/notes/vibe-validate/validate`;
-  const data = JSON.stringify(result);
-
-  execSync(`git notes --ref=${notesRef} add -f -m '${data}' ${treeHash}`);
-}
-```
-
-## See Also
-
-- [Run Capability Guide](run-capability.md) - Deep dive on `vv run` caching
-- [CLI Reference](skills/vibe-validate/cli-reference.md) - Cache control flags
-- [Troubleshooting Guide](troubleshooting.md) - Cache issues
+- [Where results are stored](git-validation-tracking.md) - the ledger, `history` and pruning
+- [`vibe-validate run`](commands/run.md) - the cache for single commands
+- [Troubleshooting](troubleshooting.md)

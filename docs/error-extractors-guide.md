@@ -315,17 +315,17 @@ phases:
 - **Structured data** - Easy to parse programmatically
 - **Embedded output** - Error details included in validation state (no separate log files)
 - **No ambiguity** - Clear field boundaries (no color codes)
-- **Cacheable** - Stored in git notes (access via `vibe-validate state`)
+- **Kept** - Stored with the result of the run (`vibe-validate state` shows it again)
 
-### Using State File in Agent Workflows
+### Reading the errors again
 
 **Example usage in Claude Code:**
 ```bash
-# Check validation status
+# Is everything recorded as passed? Exit code 0 yes, 1 a step failed, 2 a step has no result
 vibe-validate validate --check
 
-# View state file with formatted errors
-vibe-validate state
+# Show the recorded errors, without running anything
+vibe-validate state --yaml
 
 # Claude Code reads extraction.errors and suggests fixes
 ```
@@ -465,11 +465,10 @@ vv run my-tool build
 
 #### Step 3: Verify Detection
 
-Check that your plugin was loaded and used:
+Check that your plugin was loaded and used, in the output of `vv run`:
 
 ```bash
-# Check extraction metadata in state
-vv state
+vv run my-tool build
 
 # Look for:
 # metadata:
@@ -649,11 +648,8 @@ steps: [
 Verify extractor works as expected:
 
 ```bash
-# Force validation to fail
-vibe-validate validate --force
-
-# Check formatted output
-vibe-validate state
+# Run a command that fails and look at the extracted errors
+vibe-validate run npm test
 ```
 
 ### 5. Contribute Extractors

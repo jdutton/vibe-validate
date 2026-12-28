@@ -38,7 +38,7 @@ validation:
 
 | Tag | Schema | File Type | Description |
 |-----|--------|-----------|-------------|
-| `validation-result:example` | ValidationResult | Validation State | State from git notes (validated) |
+| `validation-result:example` | ValidationResult | Validation State | Output of `vv validate --yaml` or `vv state --yaml` (validated) |
 | `validation-result:partial` | N/A | Documentation | Partial example (not validated) |
 | `state-file:example` | ValidationResult | Validation State | Alias for validation-result |
 | `config:example` | VibeValidateConfig | `vibe-validate.config.yaml` | Config file (validated) |

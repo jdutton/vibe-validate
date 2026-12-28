@@ -18,7 +18,6 @@ A **heterogeneous project** is a codebase that combines multiple programming lan
 Traditional validation tools struggle with heterogeneous projects:
 
 - **Inconsistent working directories**: Each subsystem expects to run from its own directory
-- **Poor cache hit rates**: Different invocation patterns invalidate caches
 - **Complex CI/CD**: Managing different build systems in workflows
 - **Fragile validation**: Brittle `cd` commands that break easily
 
@@ -49,7 +48,6 @@ validation:
 
 **Benefits**:
 - ✅ Consistent behavior regardless of where you invoke the command
-- ✅ Better cache hit rates (30-50% improvement)
 - ✅ Works the same locally and in CI
 - ✅ No brittle `cd` commands
 
@@ -77,35 +75,9 @@ phases:
 
 **Performance**: 3 independent test suites finish in the time of the slowest one, not the sum.
 
-### 3. **Content-Based Caching**
+### 3. **One Set of Results**
 
-Git tree hash caching works seamlessly across multiple directories:
-
-```bash
-# First run: Backend changes, frontend unchanged
-$ vv validate
-✓ lint-frontend (cached)    # Skipped - no changes
-✓ lint-backend (1.2s)       # Ran - detected changes
-```
-
-**Intelligence**: vibe-validate detects which subsystems changed and only re-validates those.
-
-### 4. **CI/CD Workflow Generation**
-
-Automatically generates GitHub Actions workflows that use `working-directory`:
-
-```yaml
-# Generated from your config
-- name: Test Backend
-  working-directory: services/backend
-  run: mvn test
-
-- name: Test Frontend
-  working-directory: services/frontend
-  run: npm test
-```
-
-**Consistency**: Your local validation and CI workflows stay in sync automatically.
+Every step that passed is recorded, whatever its language, and does not run again on the same content. The content is the whole repository, not the directory of the step: after a change in the backend, the frontend steps run again too. To avoid that work, let the build tool skip what it has done (Gradle, Maven, Turborepo and others do), or run fewer steps while you work, with [suites](./skills/setting-up-projects/configuration-reference.md).
 
 ---
 
@@ -113,14 +85,14 @@ Automatically generates GitHub Actions workflows that use `working-directory`:
 
 ### Use `cwd` Instead of `cd`
 
-**Anti-pattern** (brittle, breaks caching):
+**Avoid**:
 ```yaml
 steps:
   - name: test-backend
     command: cd services/backend && mvn test
 ```
 
-**Best practice** (robust, cache-friendly):
+**Better**:
 ```yaml
 steps:
   - name: test-backend
@@ -129,9 +101,8 @@ steps:
 ```
 
 **Why this matters**:
-- `cd` in commands breaks caching (different working directories)
-- `cd` commands are platform-specific (Windows vs Unix)
-- `cwd` field is resolved by vibe-validate consistently
+- `cd` and `&&` depend on the shell (Windows or Unix)
+- vibe-validate checks that the directory is inside the repository
 
 ### Group by Logical Phase, Not Technology
 
@@ -142,29 +113,29 @@ Organize validation by *purpose* (lint, test, build), not by *technology* (Java 
 phases:
   - name: java-validation
     steps:
-      - { cwd: backend, command: mvn checkstyle:check }
-      - { cwd: backend, command: mvn test }
+      - { name: lint backend, cwd: backend, command: mvn checkstyle:check }
+      - { name: test backend, cwd: backend, command: mvn test }
 
   - name: node-validation
     steps:
-      - { cwd: frontend, command: npm run lint }
-      - { cwd: frontend, command: npm test }
+      - { name: lint frontend, cwd: frontend, command: npm run lint }
+      - { name: test frontend, cwd: frontend, command: npm test }
 ```
 
-**Best practice** (parallel, fast):
+**Better** (parallel, fast):
 ```yaml
 phases:
   - name: lint
     parallel: true
     steps:
-      - { cwd: backend, command: mvn checkstyle:check }
-      - { cwd: frontend, command: npm run lint }
+      - { name: lint backend, cwd: backend, command: mvn checkstyle:check }
+      - { name: lint frontend, cwd: frontend, command: npm run lint }
 
   - name: test
     parallel: true
     steps:
-      - { cwd: backend, command: mvn test }
-      - { cwd: frontend, command: npm test }
+      - { name: test backend, cwd: backend, command: mvn test }
+      - { name: test frontend, cwd: frontend, command: npm test }
 ```
 
 **Performance**: Linting completes when both finish (not sequentially).
@@ -202,10 +173,10 @@ phases:
   - name: static-analysis
     parallel: true  # All can run simultaneously
     steps:
-      - { cwd: backend, command: mvn checkstyle:check }
-      - { cwd: frontend, command: npm run lint }
-      - { cwd: mobile, command: swiftlint }
-      - { cwd: docs, command: markdownlint . }
+      - { name: lint backend, cwd: backend, command: mvn checkstyle:check }
+      - { name: lint frontend, cwd: frontend, command: npm run lint }
+      - { name: lint mobile, cwd: mobile, command: swiftlint }
+      - { name: lint docs, cwd: docs, command: markdownlint . }
 ```
 
 **Rule of thumb**: If steps don't depend on each other's output, parallelize them.
@@ -232,38 +203,21 @@ validation:
 **Important**: Paths are resolved the same way regardless of where you invoke `vv validate`:
 
 ```bash
-# All of these resolve cwd identically:
+# Both resolve cwd identically:
 cd /Users/alice/projects/myapp && vv validate
 cd /Users/alice/projects/myapp/services/api && vv validate
-cd /tmp && vv validate  # (if inside git repo)
 ```
 
-### Security: Path Traversal Prevention
-
-vibe-validate validates all `cwd` paths to prevent directory traversal attacks:
-
-```yaml
-steps:
-  - cwd: ../../../etc/passwd  # ❌ ERROR: Path escapes git root
-    command: cat passwd
-
-  - cwd: /etc/passwd  # ❌ ERROR: Absolute paths not allowed
-    command: cat passwd
-
-  - cwd: packages/../services/api  # ✅ OK: Normalizes to services/api
-    command: npm test
-```
-
-**Protection**: All paths must resolve within the git repository.
+The directory must be inside the repository; otherwise the step does not run.
 
 ### Empty or Missing `cwd`
 
-If `cwd` is not specified, commands run from the git root:
+If `cwd` is not specified, the command runs in the directory of `vibe-validate.config.yaml`, usually the git root:
 
 ```yaml
 steps:
   - name: lint-dev-tools
-    # No cwd specified - runs from git root
+    # No cwd specified
     command: eslint packages/dev-tools/src/*.ts
 ```
 
@@ -336,140 +290,21 @@ steps:
 
 ---
 
-## CI/CD Workflow Generation
+## CI
 
-### Automatic `working-directory` Generation
+`vv generate-workflow` writes `.github/workflows/validate.yml`, with one job that runs `vibe-validate validate`. The job runs your phases and `cwd` settings as on your machine. It sets up Node.js only. For other languages, add their setup to the configuration and generate the workflow again:
 
-When you run `vv generate-workflow`, vibe-validate automatically generates `working-directory` fields:
-
-**Config**:
+<!-- config:partial -->
 ```yaml
-phases:
-  - name: test
-    steps:
-      - name: test-backend
-        cwd: services/backend
-        command: mvn test
+ci:
+  setupSteps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
 ```
 
-**Generated workflow**:
-```yaml
-- name: Test Backend
-  working-directory: services/backend
-  run: mvn test
-```
-
-**Benefit**: Your CI workflow matches your local validation exactly.
-
-### Parallelism in GitHub Actions
-
-vibe-validate respects your `parallel` settings when generating workflows:
-
-**Config**:
-```yaml
-phases:
-  - name: test
-    parallel: true
-    steps:
-      - { name: test-backend, cwd: backend, command: mvn test }
-      - { name: test-frontend, cwd: frontend, command: npm test }
-```
-
-**Generated workflow** (parallel jobs):
-```yaml
-jobs:
-  test-backend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test Backend
-        working-directory: backend
-        run: mvn test
-
-  test-frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test Frontend
-        working-directory: frontend
-        run: npm test
-```
-
-### Workflow Generation Command
-
-```bash
-# Generate GitHub Actions workflow
-vv generate-workflow --output .github/workflows/validation.yml
-
-# Preview without writing
-vv generate-workflow
-```
-
-**Recommendation**: Regenerate workflows after changing your validation config to keep them in sync.
-
----
-
-## Cache Optimization Strategies
-
-### How Caching Works in Heterogeneous Projects
-
-vibe-validate uses **git tree hashes** to cache validation results:
-
-1. Before running a step, it calculates a content hash of relevant files
-2. If the hash matches a previous run, the step is skipped (cache hit)
-3. If the hash differs, the step runs (cache miss)
-
-**Key insight**: `cwd` field improves cache hit rates by making invocations consistent.
-
-### Example: Before and After `cwd`
-
-**Before** (without `cwd` field):
-```bash
-# Developer A (from root):
-$ vv run "cd services/api && npm test"
-# Cache key: SHA256("cd services/api && npm test"__)
-
-# Developer B (from services/api):
-$ cd services/api && vv run "npm test"
-# Cache key: SHA256("npm test__services/api")
-
-# Result: CACHE MISS (different keys)
-```
-
-**After** (with `cwd` field):
-```bash
-# Developer A (from anywhere):
-$ vv run --cwd services/api "npm test"
-# Cache key: SHA256("npm test__services/api")
-
-# Developer B (from anywhere):
-$ vv run --cwd services/api "npm test"
-# Cache key: SHA256("npm test__services/api")
-
-# Result: CACHE HIT (same key)
-```
-
-**Impact**: 30-50% improvement in cache hit rates in monorepo scenarios.
-
-### Best Practices for Cache Optimization
-
-1. **Always use `cwd` field** - Don't embed `cd` in commands
-2. **Be consistent** - Use the same command strings across the team
-3. **Use `--cwd` flag** - When using `vv run` for ad-hoc commands
-4. **Group related files** - Keep subsystem files in dedicated directories
-
-### Checking Cache Status
-
-```bash
-# View current validation state (shows cached steps)
-vv state
-
-# Check if validation would pass (without running)
-vv validate --check
-
-# Force re-run (ignore cache)
-vv validate --force
-```
+`vv generate-workflow --dry-run` shows the result without writing it. If the workflow needs more than this, write it yourself and set `ci.disableWorkflowCheck: true`, so that `vv doctor` does not compare them.
 
 ---
 
@@ -539,15 +374,6 @@ validation:
         - name: test-ml-engine
           cwd: services/ml-engine
           command: pytest --cov=src
-
-# Optional: Agent-specific settings
-agent:
-  maxTokens: 4000
-  context: |
-    Multi-language monorepo:
-    - Backend: Java 17 + Maven
-    - Frontend: TypeScript + React + Vite
-    - ML: Python 3.11 + PyTorch
 ```
 
 ### Directory Structure
@@ -578,70 +404,12 @@ my-monorepo/
 # Run full validation (from any directory)
 vv validate
 
-# Run just linting phase
-vv validate --phase lint
-
 # Run ad-hoc command in specific subsystem
 vv run --cwd services/user-api "mvn verify"
 
-# Generate CI workflow
-vv generate-workflow --output .github/workflows/ci.yml
+# Generate CI workflow (.github/workflows/validate.yml)
+vv generate-workflow
 ```
-
----
-
-## Migration Guide: Adding `cwd` to Existing Configs
-
-If you're upgrading from v0.16.x, you may need to update your configuration.
-
-### Before (v0.16.x)
-
-```yaml
-steps:
-  - name: test-backend
-    command: cd services/backend && mvn test
-```
-
-**Issues**:
-- Brittle (breaks if directory structure changes)
-- Poor caching (command varies by invocation)
-- Platform-specific (`cd` behavior differs on Windows)
-
-### After (v0.17.0)
-
-```yaml
-steps:
-  - name: test-backend
-    cwd: services/backend
-    command: mvn test
-```
-
-**Benefits**:
-- Robust (explicit working directory)
-- Better caching (consistent command strings)
-- Cross-platform (vibe-validate handles path resolution)
-
-### Breaking Changes in v0.17.0
-
-**Default working directory changed**:
-- **Before**: Commands ran from `process.cwd()` (where you invoked the command)
-- **After**: Commands run from git root by default
-
-**Migration**: Add `cwd` field to steps that previously relied on running from subdirectories.
-
-**Example**:
-```yaml
-# If you previously ran this from services/api:
-# $ cd services/api && vv validate
-
-# Update your config:
-steps:
-  - name: test
-    cwd: services/api  # ← Add this
-    command: npm test
-```
-
-See `CHANGELOG.md` for complete breaking changes documentation.
 
 ---
 
@@ -665,8 +433,8 @@ phases:
   - name: test
     parallel: true
     steps:
-      - { cwd: packages/app-a, command: npm test }
-      - { cwd: packages/app-b, command: npm test }
+      - { name: test app-a, cwd: packages/app-a, command: npm test }
+      - { name: test app-b, cwd: packages/app-b, command: npm test }
 ```
 
 ### Pattern 2: Backend + Frontend + Mobile
@@ -676,16 +444,16 @@ phases:
   - name: lint
     parallel: true
     steps:
-      - { cwd: backend, command: mvn checkstyle:check }
-      - { cwd: frontend, command: npm run lint }
-      - { cwd: mobile-ios, command: swiftlint }
+      - { name: lint backend, cwd: backend, command: mvn checkstyle:check }
+      - { name: lint frontend, cwd: frontend, command: npm run lint }
+      - { name: lint mobile-ios, cwd: mobile-ios, command: swiftlint }
 
   - name: test
     parallel: true
     steps:
-      - { cwd: backend, command: mvn test }
-      - { cwd: frontend, command: npm test }
-      - { cwd: mobile-ios, command: swift test }
+      - { name: test backend, cwd: backend, command: mvn test }
+      - { name: test frontend, cwd: frontend, command: npm test }
+      - { name: test mobile-ios, cwd: mobile-ios, command: swift test }
 ```
 
 ### Pattern 3: Microservices
@@ -695,10 +463,10 @@ phases:
   - name: test
     parallel: true
     steps:
-      - { cwd: services/auth, command: go test ./... }
-      - { cwd: services/users, command: cargo test }
-      - { cwd: services/payments, command: npm test }
-      - { cwd: services/notifications, command: pytest }
+      - { name: test auth, cwd: services/auth, command: go test ./... }
+      - { name: test users, cwd: services/users, command: cargo test }
+      - { name: test payments, cwd: services/payments, command: npm test }
+      - { name: test notifications, cwd: services/notifications, command: pytest }
 ```
 
 ### Pattern 4: Incremental Migration
@@ -714,19 +482,19 @@ phases:
         command: ant test
 
       # New microservices (being extracted)
-      - { cwd: services/new-auth, command: npm test }
-      - { cwd: services/new-api, command: npm test }
+      - { name: test new-auth, cwd: services/new-auth, command: npm test }
+      - { name: test new-api, cwd: services/new-api, command: npm test }
 ```
 
 ---
 
 ## Troubleshooting
 
-### Issue: "Path escapes git repository"
+### Issue: "must be within git repository"
 
 **Error**:
 ```
-Error: Path escapes git repository: ../../../etc
+Invalid cwd: "../../other-repo/service" - must be within git repository
 ```
 
 **Cause**: `cwd` path contains `..` that resolves outside the git root.
@@ -770,24 +538,9 @@ cd services/backend
 mvn --version
 ```
 
-### Issue: Cache not working
+### Issue: Steps run again without a change
 
-**Symptom**: Steps always re-run despite no changes.
-
-**Possible causes**:
-1. Using `cd` in commands (breaks caching)
-2. Timestamps in commands (e.g., `date` in command)
-3. Non-deterministic commands
-
-**Fix**: Use `cwd` field and ensure commands are deterministic:
-```yaml
-# ❌ Bad (breaks caching)
-command: cd backend && echo $(date) && mvn test
-
-# ✅ Good (cache-friendly)
-cwd: backend
-command: mvn test
-```
+See [Steps run again although nothing changed](./troubleshooting.md#steps-run-again-although-nothing-changed).
 
 ### Issue: GitHub Actions workflow out of sync
 
@@ -797,12 +550,12 @@ command: mvn test
 
 1. **Try regenerating the workflow**:
    ```bash
-   vv generate-workflow --output .github/workflows/validation.yml
+   vv generate-workflow
    ```
 
 2. **Compare the generated workflow with your current one**:
    ```bash
-   git diff .github/workflows/validation.yml
+   git diff .github/workflows/validate.yml
    ```
 
 3. **Determine if auto-generation works for your project**:
@@ -810,40 +563,19 @@ command: mvn test
 **Case A: Generated workflow works** (simple Node.js/TypeScript project):
 ```bash
 # Accept the generated workflow
-git add .github/workflows/validation.yml
+git add .github/workflows/validate.yml
 git commit -m "chore: Regenerate workflow"
 ```
 
-**Case B: Generated workflow won't work** (multi-language, custom setup needs):
+**Case B: Your workflow needs more than vibe-validate generates**
 
-Your project may require manual workflow customization if it needs:
-- **Multiple language runtimes** (Java + Node.js, Python + TypeScript, etc.)
-- **Custom setup actions** (`setup-java`, `setup-python`, custom Docker images)
-- **Environment variables** (paths to built artifacts, test configuration)
-- **Cross-platform matrix testing** beyond what vibe-validate generates
+For other languages, first try `ci.setupSteps`, see [CI](#ci). If that is not enough, for example because you need several jobs or another CI provider, keep your own workflow and turn the comparison off:
 
-**Solution**: Disable automatic workflow sync checking:
-
+<!-- config:partial -->
 ```yaml
-# vibe-validate.config.yaml
 ci:
-  disableWorkflowCheck: true  # Suppress workflow sync warnings
-
-  # Your manual workflow stays as-is
-  # No more "out of sync" warnings from doctor
+  disableWorkflowCheck: true
 ```
-
-**When to use `disableWorkflowCheck: true`**:
-- ✅ Multi-language projects (Java + TypeScript, Python + Node.js)
-- ✅ Projects requiring `setup-java`, `setup-python`, or similar actions
-- ✅ Projects needing job-level environment variables
-- ✅ Custom CI providers (not GitHub Actions)
-
-**When NOT to use it**:
-- ❌ Pure Node.js/TypeScript projects (auto-generation works great)
-- ❌ Projects without special CI requirements
-
-After setting `disableWorkflowCheck: true`, run `vibe-validate doctor` again - the workflow warning will disappear.
 
 ---
 
@@ -896,7 +628,7 @@ steps:
       fi
 ```
 
-**Note**: vibe-validate's built-in caching is usually better than manual change detection.
+**Warning**: a step that skips its tests like this still counts as passed, and the pass is recorded. The recorded pass cannot see that `HEAD^` decided it.
 
 ### Docker-Based Validation
 
@@ -916,7 +648,7 @@ steps:
 - [Configuration Reference](./skills/setting-up-projects/configuration-reference.md) - Complete `cwd` field documentation
 - [CLI Reference](./skills/vibe-validate/cli-reference.md) - `--cwd` flag usage
 - [Workflow Generation](./skills/vibe-validate/cli-reference.md#generate-workflow) - GitHub Actions integration
-- [Caching Guide](./git-validation-tracking.md) - Deep dive on git tree hash caching
+- [Caching](./caching-internals.md) - What a recorded pass depends on
 
 ---
 

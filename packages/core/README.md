@@ -5,7 +5,7 @@ Core validation orchestration engine for vibe-validate.
 ## Features
 
 - **Parallel Execution**: Run multiple validation steps simultaneously
-- **Phase-Based Orchestration**: Define validation phases with dependencies
+- **Phases and Dependencies**: Phases run in order; `needs` keeps a step from running when a step it depends on did not pass
 - **Process Management**: Clean up child processes on interruption
 - **LLM-Optimized Output**: Format errors for AI consumption
 
@@ -48,7 +48,7 @@ This package publishes `validate-result.schema.json` for IDE autocomplete and va
 
 ```yaml
 # Version-pinned (recommended)
-$schema: https://unpkg.com/@vibe-validate/core@0.15.0/validate-result.schema.json
+$schema: https://unpkg.com/@vibe-validate/core@<version>/validate-result.schema.json
 
 # Latest version
 $schema: https://unpkg.com/@vibe-validate/core/validate-result.schema.json

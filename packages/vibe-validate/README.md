@@ -1,6 +1,6 @@
 # vibe-validate
 
-> Git-aware validation orchestration with 312x faster cached runs
+> Git-aware validation orchestration that skips what already passed
 
 [![npm version](https://img.shields.io/npm/v/vibe-validate.svg)](https://www.npmjs.com/package/vibe-validate)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -52,13 +52,15 @@ The vibe-validate ecosystem consists of:
 - **[@vibe-validate/config](https://www.npmjs.com/package/@vibe-validate/config)** - Configuration system
 - **[@vibe-validate/extractors](https://www.npmjs.com/package/@vibe-validate/extractors)** - Error formatting
 - **[@vibe-validate/git](https://www.npmjs.com/package/@vibe-validate/git)** - Git utilities
+- **[@vibe-validate/history](https://www.npmjs.com/package/@vibe-validate/history)** - Recorded results and history
+- **[@vibe-validate/utils](https://www.npmjs.com/package/@vibe-validate/utils)** - Command execution and path helpers
 
 ## Why vibe-validate?
 
 Built for **agentic coding workflows** with AI assistants like [Claude Code](https://claude.ai/code):
 
-- **312x faster cached validation** (288ms vs 90s when code unchanged)
-- **Git tree hash caching** - Content-based, deterministic
+- **Skips steps that already passed** - For the same files and runtime, by git tree hash. A failed step always runs again
+- **Suites** - A quick selection of steps for commits, everything in CI
 - **Parallel execution** - Run checks simultaneously
 - **Agent-optimized output** - Auto-detects Claude Code, Cursor, Aider, Continue
 - **Branch sync checking** - Pre-commit hook notices when your branch falls behind (warns by default; `block` or `off` on request)

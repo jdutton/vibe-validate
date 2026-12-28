@@ -54,9 +54,11 @@ gh workflow run debug-windows.yml -f node_version=22
 
 ### Other Scripts
 
-- `bump-version.js` - Update versions across monorepo
-- `duplication-check.js` - Check for code duplication (with Windows wrapper)
-- `generate-cli-docs.js` - Generate CLI documentation from help output
-- `pre-publish-check.js` - Validate packages before publishing
-- `publish-all.js` - Publish all packages to npm
-- `verify-npm-packages.js` - Verify published packages are installable
+In `src/`, among others:
+
+- `bump-version.ts` - Update versions across monorepo
+- `duplication-check.ts` - Check for code duplication (with Windows wrapper)
+- `generate-cli-docs.ts` - Generate CLI documentation from help output
+- `pre-publish-check.ts` - Validate packages before publishing
+- `publish-all.ts` - Publish all packages to npm
+- `verify-npm-packages.ts` - Verify published packages are installable

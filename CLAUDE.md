@@ -71,7 +71,7 @@ vibe-validate history   # View validation history
 pnpm pre-commit         # Branch sync + validation + secret scanning
 ```
 
-**State Management**: Validation state tracked via git notes. See [`docs/git-validation-tracking.md`](./docs/git-validation-tracking.md) for architecture.
+**State Management**: Results are recorded per step in the git ref `refs/vibe-validate/ledger`. See [`docs/git-validation-tracking.md`](./docs/git-validation-tracking.md) for architecture.
 
 ## Turborepo Integration
 

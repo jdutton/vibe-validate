@@ -41,7 +41,6 @@ This document compares vibe-validate with Turborepo to help you understand their
 - Error extraction from verbose tool output (95% token reduction)
 - Structured YAML output with actionable guidance
 - Language-agnostic (Python, Rust, Go, TypeScript, etc.)
-- Fail-safe philosophy (never blocks the user)
 - Phase-based validation workflow
 
 **Target Users**: Developers using AI coding assistants for development
@@ -53,11 +52,11 @@ This document compares vibe-validate with Turborepo to help you understand their
 | Feature | Turborepo | vibe-validate |
 |---------|-----------|---------------|
 | **Primary Goal** | Speed up builds/tests | Make validation AI-consumable |
-| **Caching Strategy** | Task output (local + remote) | Git tree hash (content-based) |
+| **Caching Strategy** | Task output (local + remote), per package | Which steps passed, for the whole repository |
 | **Language Support** | JavaScript/TypeScript focused | Language-agnostic |
 | **Output Format** | Standard terminal | YAML + extracted errors |
 | **Task Orchestration** | Parallel with dependency graph | Sequential phases + parallel steps |
-| **Remote Collaboration** | Remote cache (Vercel) | Git notes for state tracking |
+| **Remote Collaboration** | Remote cache (Vercel) | None; results stay on your machine |
 | **Error Handling** | Standard build errors | LLM-optimized extraction + guidance |
 | **Integration** | Replaces script orchestration | Wraps existing commands |
 | **Platform** | Any (Rust-based) | Any (Node.js-based) |
@@ -113,10 +112,9 @@ validation:
 2. **Git-Aware** - Uses tree hashes for deterministic caching (no timestamps)
 3. **Error Extraction** - Strips ANSI codes, extracts file/line/message
 4. **Language-Agnostic** - Works with ANY language/toolchain
-5. **Fail-Safe Philosophy** - Always proceeds, never blocks the user
-6. **Structured Output** - YAML format with actionable guidance
-7. **Pre-Commit Integration** - Built-in Git hooks for validation workflow
-8. **Validation State Tracking** - Git notes for persistent state across branches
+5. **Structured Output** - YAML format with actionable guidance
+6. **Pre-Commit Integration** - Built-in Git hooks for validation workflow
+7. **Recorded Results** - Kept in the local git repository, shared by all branches and worktrees
 
 ---
 
@@ -268,7 +266,7 @@ This project (vibe-validate) now uses Turborepo for build orchestration:
 | Local development speed | ✅ Primary | ⚠️ Optional | ✅ Best |
 | Context window efficiency | ❌ No benefit | ✅ Primary | ✅ Best |
 | Pre-commit validation | ⚠️ Manual | ✅ Built-in | ✅ Best |
-| Remote cache sharing | ✅ Built-in | ❌ Git only | ⚠️ Mixed |
+| Remote cache sharing | ✅ Built-in | ❌ Local only | ✅ For Turbo tasks |
 
 **Legend**:
 - ✅ Excellent fit
@@ -377,9 +375,9 @@ validation:
 
 **Similar but different:**
 - **Turbo**: Caches task outputs (build artifacts, test results)
-- **vibe-validate**: Caches validation *state* (pass/fail per tree hash)
+- **vibe-validate**: Records which steps *passed* for the content of the repository, and skips those
 
-Both use content-based hashing, but vibe-validate's caching is git-aware and tracks state via git notes.
+Turbo knows which packages a change affects; vibe-validate runs a step again after any change. That is why they work well together. See [Caching](../caching-internals.md).
 
 ### Which should I adopt first?
 
@@ -430,5 +428,5 @@ For **large JavaScript monorepos**, Turborepo provides build optimization that v
 
 ### vibe-validate
 - [Getting Started Guide](../getting-started.md)
-- [Git Validation Tracking](../git-validation-tracking.md)
+- [Caching](../caching-internals.md)
 - [Agent Integration Guide](../agent-integration-guide.md)

@@ -180,10 +180,8 @@ mv vibe-validate-plugin-<tool-name> vibe-validate-local-plugins/
 vv run <failing-command>
 ```
 
-**Check if extraction worked:**
-```bash
-vv state
-
+**Check if extraction worked, in its output:**
+```yaml
 # Look for:
 # metadata:
 #   detection:
@@ -631,8 +629,7 @@ cd ..
 mv vibe-validate-plugin-gradle vibe-validate-local-plugins/
 
 # 5. Verify
-vv run ./gradlew build
-vv state  # Should show extracted errors
+vv run ./gradlew build  # Should show extracted errors
 ```
 
 ### Workflow 2: Custom Internal Tool
@@ -683,8 +680,7 @@ mv vibe-validate-plugin-<name> vibe-validate-local-plugins/
 
 **Test:**
 ```bash
-vv run <failing-command>
-vv state  # Check extraction results
+vv run <failing-command>  # Shows the extraction results
 ```
 
 **Iterate:**

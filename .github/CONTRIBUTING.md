@@ -461,7 +461,7 @@ Before committing, ensure:
 
 3. **ALWAYS use functions from `@vibe-validate/git`:**
    - Low-level: `executeGitCommand()`, `execGitCommand()`, `tryGitCommand()`
-   - High-level: `addNote()`, `readNote()`, `listNotesRefs()`, `removeNotesRefs()`, etc.
+   - High-level: `getGitTreeHash()`, `getCurrentBranch()`, `addNote()`, `readNote()`, etc.
 
 4. **ALWAYS validate inputs using:**
    - `validateGitRef()` - for branch names, refs
@@ -475,13 +475,13 @@ Before committing, ensure:
 ```typescript
 // ❌ VULNERABLE - Command injection attack vector
 const treeHash = 'HEAD; rm -rf /';  // Malicious input
-execSync(`git notes --ref=vibe-validate/validate show ${treeHash}`);
+execSync(`git notes --ref=vibe-validate/run show ${treeHash}`);
 // Executes: git notes show HEAD; rm -rf /
 
 // ✅ SECURE - Validated and safe
 import { readNote, validateTreeHash } from '@vibe-validate/git';
 validateTreeHash(treeHash);  // THROWS: "must be hexadecimal"
-readNote('vibe-validate/validate', treeHash);  // Never reaches here
+readNote(notesRef, treeHash);  // Never reaches here
 ```
 
 ### Branded Types for Git Objects
@@ -502,7 +502,7 @@ addNote('vibe-validate/run/abc123', 'HEAD', noteContent);
 import { addNote, getGitTreeHash } from '@vibe-validate/git';
 import type { TreeHash, NotesRef } from '@vibe-validate/git';
 
-const treeHash = await getGitTreeHash();  // Returns TreeHash
+const { hash: treeHash } = await getGitTreeHash();  // hash is a TreeHash
 const notesRef = 'vibe-validate/run/abc123' as NotesRef;
 addNote(notesRef, treeHash, noteContent);  // Type-safe!
 
@@ -517,13 +517,13 @@ addNote(notesRef, treeHash, noteContent);  // Type-safe!
 import type { TreeHash, CommitSha, NotesRef } from '@vibe-validate/git';
 
 // TreeHash - for tree hashes from getGitTreeHash()
-const treeHash: TreeHash = await getGitTreeHash();
+const { hash }: { hash: TreeHash } = await getGitTreeHash();
 
 // CommitSha - for commit SHAs
 const commitSha: CommitSha = 'abc123def456...' as CommitSha;
 
 // NotesRef - for git notes references
-const notesRef: NotesRef = 'vibe-validate/validate' as NotesRef;
+const notesRef: NotesRef = `vibe-validate/run/${hash}/${cacheKey}` as NotesRef;
 ```
 
 ### Never Swallow Errors Silently
@@ -570,7 +570,7 @@ expect(addNote).toHaveBeenCalled();  // ✅ Test passes, ❌ Cache broken in pro
 
 // ✅ BETTER - Integration test verifies real side effects
 it('should write git notes refs when caching', async () => {
-  const treeHash = await getGitTreeHash();
+  const { hash: treeHash } = await getGitTreeHash();
   await cacheResult(treeHash, result);
 
   // Verify git notes actually exist

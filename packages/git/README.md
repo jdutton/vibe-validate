@@ -23,8 +23,8 @@ Calculate a content-based hash of the working tree including staged, unstaged, a
 ```typescript
 import { getGitTreeHash } from '@vibe-validate/git';
 
-const treeHash = await getGitTreeHash();
-console.log(`Tree hash: ${treeHash}`);
+const { hash } = await getGitTreeHash();
+console.log(`Tree hash: ${hash}`);
 // Deterministic - same content = same hash (no timestamp variance)
 ```
 
@@ -71,7 +71,12 @@ Returns a deterministic content-based hash of the working tree.
 - Covers tracked and untracked files, but **not ignored paths** (`.gitignore`,
   `.git/info/exclude`, or your global excludes file)
 
-**Returns:** `TreeHashResult` — the tree hash plus `submoduleHashes`, synchronously.
+**Returns:** `Promise<TreeHashResult>`:
+- `hash`: the tree hash, or `'unknown'` outside a repository
+- `topLevel`: the top level of the working tree
+- `submodules`: the hash of every submodule by path, or `'unknown'` when they
+  cannot all be read; `submoduleUnknownCause` then says why. `hash` does not
+  cover submodule content, so a cache key needs both
 
 ### `getGitTreeSnapshot({ cwd })`
 
@@ -205,7 +210,7 @@ When `getGitTreeHash()` runs, it:
 4. Runs `git write-tree` (creates git objects for all files)
 5. Deletes temp index (your real index remains untouched)
 
-**Critical insight**: Step 4 creates permanent git objects in `.git/objects/` for every file, even though the temp index is deleted. These objects remain accessible via the tree hash.
+Step 4 leaves git objects in `.git/objects/` for every file, even though the temp index is deleted. They stay readable through the tree hash until `git gc` prunes them (by default, unreferenced objects older than two weeks).
 
 ### What Gets Protected
 
@@ -248,8 +253,8 @@ $ git cat-file -p abc123def:new-feature.ts > new-feature.ts
 
 # Scenario: Want to see file content from 2 hours ago
 $ vv history list
-2025-12-02 14:30:15  abc123...  # 2 hours ago
-2025-12-02 16:45:22  def456...  # Current
+12/2/2025, 4:45:22 PM  def4567  main  ✓ PASSED  (6.8s)  suite=default  # Current
+12/2/2025, 2:30:15 PM  abc1234  main  ✓ PASSED  (7.1s)  suite=default  # 2 hours ago
 
 $ git cat-file -p abc123def:src/feature.ts  # View old version
 ```

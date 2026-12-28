@@ -1,227 +1,75 @@
-# VV_TEMP_DIR Environment Variable
+# Output files and `VV_TEMP_DIR`
 
-## Overview
+vibe-validate saves the complete output of commands to files and prints their paths, so that the short result can leave the rest out. `vibe-validate run` always does this. `validate` does it for steps that failed, and with `--debug` for all steps.
 
-The `VV_TEMP_DIR` environment variable allows you to customize where vibe-validate stores temporary output files (stdout, stderr, combined logs).
+## Where the files are
 
-## Default Behavior
+By default everything is in a folder of your own inside the system's temp folder:
 
-Without `VV_TEMP_DIR`, vibe-validate uses the operating system's temporary directory:
-- **macOS/Linux**: `/tmp/vibe-validate/`
-- **Windows**: `%TEMP%\vibe-validate\`
+| System | Folder |
+|---|---|
+| macOS, Linux | `$TMPDIR/vibe-validate-<user id>`, for example `/tmp/vibe-validate-1000` |
+| Windows | `%TEMP%\vibe-validate-<user name>` |
 
-## Directory Structure
-
-### Flat Structure (v0.20.0+)
-
-Output files use a flat structure to minimize permission prompts in AI coding assistants:
+On macOS `$TMPDIR` is usually a long path below `/private/var/folders`, not `/tmp`. Take the path from `outputFiles` in the result instead of building it yourself.
 
 ```
-${VV_TEMP_DIR}/vibe-validate/runs/2026-02-05/
-  ├── abc123-14-31-10-stdout.log
-  ├── abc123-14-31-10-stderr.log
-  ├── abc123-14-31-10-combined.jsonl
-  ├── def456-15-45-22-stdout.log
-  └── ...
+vibe-validate-1000/
+  runs/2026-02-05/abc123-14-31-10-combined.jsonl     # vibe-validate run
+  steps/2026-02-05/...                               # steps of validate and pre-commit
+  watch-pr-cache/, watch-pr-logs/                    # vibe-validate watch-pr
+  locks/                                             # see Locking
 ```
 
-**Benefits**:
-- One permission approval per day (not per run)
-- Files accessed directly by path pointer
-- No directory explosion
-- Automatic OS cleanup after 7 days (on most systems)
+Dates and times in the names are in UTC.
 
-**Filename Format**: `{treeHash}-{HH-mm-ss}-{suffix}.{ext}`
+Only you can read the folder, because output can contain secrets. vibe-validate checks that before each use. When the folder belongs to somebody else, is a link, or is open to others, it is not used: vibe-validate prints a warning and continues without output files and without the [lock](locking-configuration.md). Remove the folder, or set `TMPDIR` (`TEMP` on Windows) to a directory that only you can write.
 
-### Legacy Structure (v0.19.x)
+## Another place for the output
 
-Previous versions created nested directories per run:
-
-```
-/tmp/vibe-validate/runs/2026-02-05/abc123-14-31-10/
-  ├── stdout.log
-  ├── stderr.log
-  └── combined.jsonl
-```
-
-This caused permission prompts for each unique directory.
-
-## Usage
-
-### Set Globally
+With `VV_TEMP_DIR` set, output goes to `$VV_TEMP_DIR/vibe-validate/` instead:
 
 ```bash
-# Bash/Zsh
-export VV_TEMP_DIR="/path/to/custom/temp"
-
-# Fish
-set -x VV_TEMP_DIR "/path/to/custom/temp"
-
-# Windows (CMD)
-set VV_TEMP_DIR=C:\path\to\custom\temp
-
-# Windows (PowerShell)
-$env:VV_TEMP_DIR = "C:\path\to\custom\temp"
+export VV_TEMP_DIR="$HOME/.cache/vv"
 ```
-
-### Set Per-Command
-
-```bash
-VV_TEMP_DIR=/custom/temp vv validate
-```
-
-### Set in CI/CD
 
 ```yaml
 # GitHub Actions
 env:
-  VV_TEMP_DIR: ${{ runner.temp }}/vibe-validate
-
-# GitLab CI
-variables:
-  VV_TEMP_DIR: $CI_PROJECT_DIR/.vibe-validate-temp
+  VV_TEMP_DIR: ${{ runner.temp }}
 ```
 
-## Use Cases
+This is useful to upload the output of a CI job as an artifact, or to give a coding assistant one fixed folder to read.
 
-### 1. AI Coding Assistant Permissions
+- Choose a folder that only you can read. vibe-validate uses it as it is and does not check who else has access.
+- Use an absolute path.
+- Inside the repository, add it to `.gitignore`. Otherwise the output files change the content being validated, and no pass is recorded.
+- Locks and the cache of `watch-pr` stay in the default folder.
 
-Configure a stable directory to reduce permission prompts:
+## Letting a coding assistant read the files
 
-```bash
-# Claude Code - add to ~/.claude/settings.json
+Assistants ask before they read outside the project. In Claude Code, allow the folder in `settings.json`; an absolute path starts with two slashes:
+
+```json
 {
   "permissions": {
-    "allow": [
-      "Read(//tmp/vibe-validate/**)",
-      "Write(//tmp/vibe-validate/**)"
-    ]
+    "allow": ["Read(//Users/you/.cache/vv/vibe-validate/**)"]
   }
 }
-
-# Or use a custom directory
-export VV_TEMP_DIR="$HOME/.vibe-validate/temp"
 ```
 
-### 2. Project-Local Temp Directory
-
-Keep temp files with your project:
+## Cleaning up
 
 ```bash
-export VV_TEMP_DIR="$PWD/.vibe-validate/temp"
-
-# Add to .gitignore
-echo "/.vibe-validate/temp/" >> .gitignore
+vibe-validate cleanup-temp                  # output of `run` older than 7 days
+vibe-validate cleanup-temp --older-than 1
+vibe-validate cleanup-temp --all
+vibe-validate cleanup-temp --dry-run
 ```
 
-### 3. Shared CI Build Directory
+This covers the folder `runs` in the default place. The system usually empties its temp folder by itself. Files below `VV_TEMP_DIR` and in the other folders are yours to delete.
 
-Use CI-provided temp directories:
+## Related documentation
 
-```bash
-# GitHub Actions
-export VV_TEMP_DIR="${RUNNER_TEMP}/vibe-validate"
-
-# GitLab CI
-export VV_TEMP_DIR="${CI_PROJECT_DIR}/.vibe-validate-temp"
-```
-
-### 4. Network Storage
-
-Store logs on network storage for team access:
-
-```bash
-export VV_TEMP_DIR="/mnt/shared/vibe-validate-logs"
-```
-
-## Cleanup
-
-### Automatic OS Cleanup
-
-When using the default OS temp directory, most operating systems automatically clean files older than 7-30 days.
-
-### Manual Cleanup
-
-```bash
-# Clean old runs (older than 7 days)
-find "${VV_TEMP_DIR:-/tmp}/vibe-validate" -type f -mtime +7 -delete
-
-# Clean all temp files
-rm -rf "${VV_TEMP_DIR:-/tmp}/vibe-validate"
-```
-
-### Custom Cleanup Script
-
-```bash
-#!/bin/bash
-# cleanup-vv-temp.sh
-
-TEMP_DIR="${VV_TEMP_DIR:-/tmp}/vibe-validate"
-DAYS_OLD=7
-
-if [ -d "$TEMP_DIR" ]; then
-  echo "Cleaning files older than $DAYS_OLD days from $TEMP_DIR"
-  find "$TEMP_DIR" -type f -mtime +$DAYS_OLD -delete
-  find "$TEMP_DIR" -type d -empty -delete
-  echo "Cleanup complete"
-fi
-```
-
-## Troubleshooting
-
-### Permission Denied Errors
-
-If you see permission errors:
-
-1. **Check directory exists and is writable**:
-   ```bash
-   mkdir -p "$VV_TEMP_DIR"
-   chmod 755 "$VV_TEMP_DIR"
-   ```
-
-2. **Verify environment variable is set**:
-   ```bash
-   echo $VV_TEMP_DIR
-   ```
-
-3. **Use absolute paths** (avoid relative paths like `./temp`):
-   ```bash
-   export VV_TEMP_DIR="$(pwd)/.vibe-validate/temp"
-   ```
-
-### Disk Space Issues
-
-Large validation runs can accumulate many log files:
-
-```bash
-# Check disk usage
-du -sh "${VV_TEMP_DIR:-/tmp}/vibe-validate"
-
-# Clean files older than 1 day
-find "${VV_TEMP_DIR:-/tmp}/vibe-validate" -type f -mtime +1 -delete
-```
-
-### Files Not Being Created
-
-If output files aren't being created:
-
-1. **Verify directory is writable**:
-   ```bash
-   touch "$VV_TEMP_DIR/test.txt" && rm "$VV_TEMP_DIR/test.txt"
-   ```
-
-2. **Check for path issues**:
-   ```bash
-   ls -la "$VV_TEMP_DIR"
-   ```
-
-3. **Ensure directory exists**:
-   ```bash
-   mkdir -p "$VV_TEMP_DIR/vibe-validate/runs"
-   ```
-
-## See Also
-
-- [Configuration Reference](skills/setting-up-projects/configuration-reference.md)
-- [Error Extractors Guide](error-extractors-guide.md)
-- [Troubleshooting](troubleshooting.md)
+- [`vibe-validate run`](commands/run.md)
+- [Error extractors](error-extractors-guide.md)
