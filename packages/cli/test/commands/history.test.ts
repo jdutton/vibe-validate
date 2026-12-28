@@ -1,1043 +1,369 @@
-import * as git from '@vibe-validate/git';
-import * as history from '@vibe-validate/history';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { addNote, getGitTreeHash, LEDGER_REF, verifyRef, type NotesRef, type TreeHash } from '@vibe-validate/git';
+import { writeLedgerRecord, type LedgerRecord } from '@vibe-validate/history';
+import { mkdirSyncReal } from '@vibe-validate/utils';
+import { Command } from 'commander';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 import { historyCommand } from '../../src/commands/history.js';
-import * as configLoader from '../../src/utils/config-loader.js';
-import { setupCommanderTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
+import { executeCommandAndGetExitCode, setupCommanderTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
+import { flushStdout, printed, seedNote, setupLedgerRepo, written, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { gitIn } from '../helpers/marker-fixture.js';
+import { createRequest, recordFor } from '../helpers/suite-fixtures.js';
 
+const TREE_A = `aa${'1'.repeat(38)}`;
+const TREE_B = `bb${'2'.repeat(38)}`;
+const CURRENT_YEAR = new Date().getFullYear();
+const OLD_REF = 'refs/notes/vibe-validate/validate';
+const CONFIG = 'vibe-validate.config.yaml';
 
-// Mock the history module
-vi.mock('@vibe-validate/history', async () => {
-  const actual = await vi.importActual<typeof history>('@vibe-validate/history');
+/** A record of `outcomes` about `tree`, finished on 2 January of `year`. */
+function createRecord(tree: string, outcomes: Record<string, string>, overrides: Record<string, unknown> = {}, year = CURRENT_YEAR): LedgerRecord {
   return {
-    ...actual,
-    readHistoryNote: vi.fn(),
-    getAllHistoryNotes: vi.fn(),
-    getAllRunCacheForTree: vi.fn(),
-    pruneHistoryByAge: vi.fn(),
-    pruneAllHistory: vi.fn(),
-    checkHistoryHealth: vi.fn(),
-  };
-});
+    ...recordFor(createRequest(), outcomes),
+    display: { branch: 'main', headCommit: '9'.repeat(40), uncommittedChanges: false },
+    startedAt: `${year}-01-02T10:00:00Z`,
+    finishedAt: `${year}-01-02T10:00:05Z`,
+    tree,
+    ...overrides,
+  } as LedgerRecord;
+}
 
-// Mock config-loader module
-vi.mock('../../src/utils/config-loader.js', async () => {
-  const actual = await vi.importActual('../../src/utils/config-loader.js');
-  return {
-    ...actual,
-    findConfigPath: vi.fn(),
-  };
-});
+/** Append one such record to the ledger. */
+async function record(...args: Parameters<typeof createRecord>): Promise<void> {
+  const outcome = await writeLedgerRecord(args[0], () => createRecord(...args));
+  expect(outcome.kind).toBe('committed');
+}
 
-// Mock git module
-vi.mock('@vibe-validate/git', async () => {
-  const actual = await vi.importActual('@vibe-validate/git');
-  return {
-    ...actual,
-    getGitTreeHash: vi.fn(),
-  };
-});
+/** Store a `vv run` result for `tree`. */
+function cacheRun(tree: string, command: string, exitCode = 0): void {
+  const note = JSON.stringify({ treeHash: tree, command, workdir: '', timestamp: `${CURRENT_YEAR}-01-03T10:00:00Z`, exitCode, durationSecs: 2 });
+  addNote(`vibe-validate/run/${tree}/${encodeURIComponent(command)}` as NotesRef, tree as TreeHash, note);
+}
+
+/** A program of its own for each call: commander keeps the options of the last one. */
+const history = (...args: string[]): Promise<number> => {
+  const program = new Command().exitOverride();
+  historyCommand(program);
+  return executeCommandAndGetExitCode(program, ['history', ...args]);
+};
+
+/** The document of a `--yaml` run, whose stdout must hold nothing else. */
+async function historyYaml(...args: string[]): Promise<any> {
+  expect(await history(...args, '--yaml')).toBe(0);
+  expect(printed('log')).toBe('');
+  const stdout = written(process.stdout);
+  expect(stdout.startsWith('---\n')).toBe(true);
+  return parseYaml(stdout);
+}
 
 describe('history command', () => {
   let env: CommanderTestEnv;
+  let repo: LedgerRepo;
 
   beforeEach(() => {
+    repo = setupLedgerRepo();
     env = setupCommanderTest();
-
-    // Reset mocks
-    vi.mocked(history.readHistoryNote).mockReset();
-    vi.mocked(history.getAllHistoryNotes).mockReset();
-    vi.mocked(history.getAllRunCacheForTree).mockReset();
-    vi.mocked(history.pruneHistoryByAge).mockReset();
-    vi.mocked(history.pruneAllHistory).mockReset();
-    vi.mocked(history.checkHistoryHealth).mockReset();
-    vi.mocked(configLoader.findConfigPath).mockReset();
-    vi.mocked(git.getGitTreeHash).mockReset();
-
-    // Set default mock return values
-    vi.mocked(configLoader.findConfigPath).mockReturnValue('/path/to/config.yaml');
-    vi.mocked(git.getGitTreeHash).mockResolvedValue({ hash: 'abc123', hasSubmodules: false });
-    vi.mocked(history.getAllRunCacheForTree).mockResolvedValue([]);
+    flushStdout();
   });
 
   afterEach(() => {
     env.cleanup();
+    repo.cleanup();
   });
 
-  describe('command registration', () => {
-    it('should register history command', () => {
-      historyCommand(env.program);
+  /** The printed line about `tree`. */
+  const lineOf = (tree: string): string => printed('log').split('\n').find((line) => line.includes(tree.slice(0, 7))) ?? '';
 
-      const command = env.program.commands.find(cmd => cmd.name() === 'history');
-      expect(command).toBeDefined();
-    });
-
-    it('should have correct description', () => {
-      historyCommand(env.program);
-
-      const command = env.program.commands.find(cmd => cmd.name() === 'history');
-      expect(command?.description()).toBe('View and manage validation history stored in git notes');
-    });
-
-    it('should register list subcommand', () => {
-      historyCommand(env.program);
-
-      const historyCmd = env.program.commands.find(cmd => cmd.name() === 'history');
-      const listCmd = historyCmd?.commands.find(cmd => cmd.name() === 'list');
-      expect(listCmd).toBeDefined();
-    });
-
-    it('should register show subcommand', () => {
-      historyCommand(env.program);
-
-      const historyCmd = env.program.commands.find(cmd => cmd.name() === 'history');
-      const showCmd = historyCmd?.commands.find(cmd => cmd.name() === 'show');
-      expect(showCmd).toBeDefined();
-    });
-
-    it('should register prune subcommand', () => {
-      historyCommand(env.program);
-
-      const historyCmd = env.program.commands.find(cmd => cmd.name() === 'history');
-      const pruneCmd = historyCmd?.commands.find(cmd => cmd.name() === 'prune');
-      expect(pruneCmd).toBeDefined();
-    });
-
-    it('should register health subcommand', () => {
-      historyCommand(env.program);
-
-      const historyCmd = env.program.commands.find(cmd => cmd.name() === 'history');
-      const healthCmd = historyCmd?.commands.find(cmd => cmd.name() === 'health');
-      expect(healthCmd).toBeDefined();
+  it('should register its subcommands and their options', () => {
+    historyCommand(env.program);
+    const [command] = env.program.commands;
+    const options = Object.fromEntries((command?.commands ?? []).map((sub) => [sub.name(), sub.options.map(({ long }) => long)]));
+    expect(options).toEqual({
+      list: ['--limit', '--branch', '--run', '--yaml'],
+      show: ['--all', '--yaml'],
+      prune: ['--older-than', '--tree', '--all', '--run', '--dry-run'],
+      health: [],
     });
   });
 
-  describe('history list', () => {
-    it('should list validation history', async () => {
-      const mockNotes = [
-        {
-          treeHash: 'abc123',
-          runs: [
-            {
-              id: 'run-1',
-              timestamp: '2025-10-22T00:00:00.000Z',
-              duration: 5000,
-              passed: true,
-              branch: 'main',
-              headCommit: 'def456',
-              uncommittedChanges: false,
-              result: {
-                passed: true,
-                timestamp: '2025-10-22T00:00:00.000Z',
-                treeHash: 'abc123',
-                duration: 5000,
-                branch: 'main',
-                phases: [],
-              },
-            },
-          ],
-        },
-      ];
+  describe('list', () => {
+    it('should print one line per tree, the newest first, with its newest run', async () => {
+      await record(TREE_A, { lint: 'failed' }, {}, CURRENT_YEAR - 2);
+      await record(TREE_A, { lint: 'passed' }, { display: { branch: 'feat/x' }, request: { command: 'pre-commit', suite: 'commit', flags: [] } }, CURRENT_YEAR - 1);
+      await record(TREE_B, { lint: 'failed' });
 
-      vi.mocked(history.getAllHistoryNotes).mockResolvedValue(mockNotes);
+      expect(await history('list')).toBe(0);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list'], { from: 'user' });
-
-      expect(history.getAllHistoryNotes).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
+      const lines = printed('log').split('\n').filter((line) => line.includes('suite='));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/ {2}bb22222 {2}main {18}✗ FAILED {2}\(5\.0s\) {2}suite=default$/);
+      expect(lines[1]).toMatch(/ {2}aa11111 {2}feat\/x {16}✓ PASSED {2}\(5\.0s\) {2}suite=commit$/);
+      expect(printed('log')).toContain('Total validation runs: 3');
+      expect(printed('log')).toContain('Tree hashes tracked: 2');
     });
 
-    it('should filter by branch when --branch flag is provided', async () => {
-      const mockNotes = [
-        {
-          treeHash: 'abc123',
-          runs: [
-            {
-              id: 'run-1',
-              timestamp: '2025-10-22T00:00:00.000Z',
-              duration: 5000,
-              passed: true,
-              branch: 'main',
-              headCommit: 'def456',
-              uncommittedChanges: false,
-              result: {
-                passed: true,
-                timestamp: '2025-10-22T00:00:00.000Z',
-                treeHash: 'abc123',
-                duration: 5000,
-                branch: 'main',
-                phases: [],
-              },
-            },
-            {
-              id: 'run-2',
-              timestamp: '2025-10-22T01:00:00.000Z',
-              duration: 5000,
-              passed: true,
-              branch: 'feature/test',
-              headCommit: 'ghi789',
-              uncommittedChanges: false,
-              result: {
-                passed: true,
-                timestamp: '2025-10-22T01:00:00.000Z',
-                treeHash: 'abc123',
-                duration: 5000,
-                branch: 'feature/test',
-                phases: [],
-              },
-            },
-          ],
-        },
-      ];
-
-      vi.mocked(history.getAllHistoryNotes).mockResolvedValue(mockNotes);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list', '--branch', 'main'], { from: 'user' });
-
-      expect(history.getAllHistoryNotes).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
+    it.each([
+      ['whose passes were withheld', [createRecord(TREE_A, {}, { passesWithheld: 'tree-changed' })], 'passes not recorded: tree-changed'],
+      ['that a newer unreadable line follows', [createRecord(TREE_A, { lint: 'passed' }), '{"v":2,"runId":"newer"}'], 'not readable by this version: higher-version: 2'],
+      ['with an outcome only a newer version knows', [createRecord(TREE_A, { lint: 'passed', unit: 'deferred' })], 'outcome "deferred" is not known to this version'],
+    ])('should not show a run as passed %s', async (_what, lines, reason) => {
+      seedNote(TREE_A, ...lines);
+      expect(await history('list')).toBe(0);
+      expect(lineOf(TREE_A)).toContain(`? NOT VERIFIED (${reason})`);
+      expect(printed('log')).not.toContain('PASSED');
     });
 
-    it('should limit results when --limit flag is provided', async () => {
-      const mockNotes = [
-        {
-          treeHash: 'abc123',
-          runs: Array.from({ length: 30 }, (_, i) => ({
-            id: `run-${i}`,
-            timestamp: `2025-10-22T${String(i).padStart(2, '0')}:00:00.000Z`,
-            duration: 5000,
-            passed: true,
-            branch: 'main',
-            headCommit: 'def456',
-            uncommittedChanges: false,
-            result: {
-              passed: true,
-              timestamp: `2025-10-22T${String(i).padStart(2, '0')}:00:00.000Z`,
-              treeHash: 'abc123',
-              duration: 5000,
-              branch: 'main',
-              phases: [],
-            },
-          })),
-        },
-      ];
-
-      vi.mocked(history.getAllHistoryNotes).mockResolvedValue(mockNotes);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list', '--limit', '10'], { from: 'user' });
-
-      expect(history.getAllHistoryNotes).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
+    it('should show a note it cannot read at all as not verified', async () => {
+      seedNote(TREE_A, 'no record');
+      expect(await history('list')).toBe(0);
+      expect(lineOf(TREE_A)).toMatch(/^unknown time .*\? NOT VERIFIED \(not readable by this version: not-json\)/);
     });
 
-    it('should output YAML when --yaml flag is provided', async () => {
-      const mockNotes = [
-        {
-          treeHash: 'abc123',
-          runs: [
-            {
-              id: 'run-1',
-              timestamp: '2025-10-22T00:00:00.000Z',
-              duration: 5000,
-              passed: true,
-              branch: 'main',
-              headCommit: 'def456',
-              uncommittedChanges: false,
-              result: {
-                passed: true,
-                timestamp: '2025-10-22T00:00:00.000Z',
-                treeHash: 'abc123',
-                duration: 5000,
-                branch: 'main',
-                phases: [],
-              },
-            },
-          ],
-        },
-      ];
+    it('should filter by branch and stop at the limit', async () => {
+      await record(TREE_A, { lint: 'passed' }, {}, CURRENT_YEAR - 1);
+      await record(TREE_B, { lint: 'passed' }, { display: { branch: 'other' } });
 
-      vi.mocked(history.getAllHistoryNotes).mockResolvedValue(mockNotes);
+      expect(await history('list', '--branch', 'main')).toBe(0);
+      expect(lineOf(TREE_B)).toBe('');
+      expect(lineOf(TREE_A)).not.toBe('');
+      vi.mocked(console.log).mockClear();
 
-      historyCommand(env.program);
+      expect(await history('list', '--limit', '1')).toBe(0);
+      expect(lineOf(TREE_A)).toBe('');
+      expect(printed('log')).toContain('Showing 1 of 2 tree hashes');
+      vi.mocked(console.log).mockClear();
 
-      await env.program.parseAsync(['history', 'list', '--yaml'], { from: 'user' });
-
-      // Verify YAML separator was written
-      const writeCalls = vi.mocked(process.stdout.write).mock.calls;
-      const separatorCall = writeCalls.find(call => call[0] === '---\n');
-      expect(separatorCall).toBeDefined();
+      expect(await history('list', '--branch', 'nonexistent')).toBe(0);
+      expect(printed('log')).toBe('No validation history found for branch: nonexistent');
     });
 
-    it('should display message when no history found', async () => {
-      vi.mocked(history.getAllHistoryNotes).mockResolvedValue([]);
+    it('should print the same runs as YAML', async () => {
+      seedNote(TREE_B, createRecord(TREE_B, {}, { passesWithheld: 'no-lock' }));
+      await record(TREE_A, { lint: 'passed' }, {}, CURRENT_YEAR - 1);
 
-      historyCommand(env.program);
+      const [first, second] = await historyYaml('list');
 
-      await env.program.parseAsync(['history', 'list'], { from: 'user' });
-
-      expect(console.log).toHaveBeenCalledWith('No validation history found');
+      expect(first).toMatchObject({ treeHash: TREE_B, passed: false, verdict: 'not-verified', reason: 'passes not recorded: no-lock' });
+      expect(second).toMatchObject({
+        treeHash: TREE_A,
+        timestamp: `${CURRENT_YEAR - 1}-01-02T10:00:05Z`,
+        duration: 5000,
+        passed: true,
+        verdict: 'passed',
+        suite: 'default',
+        branch: 'main',
+        uncommittedChanges: false,
+        result: { passed: true, phases: [{ name: 'Checks', passed: true, durationSecs: 1, steps: [{ name: 'lint', outcome: 'passed' }] }] },
+      });
     });
 
-    it('should display message when no history for specified branch', async () => {
-      const mockNotes = [
-        {
-          treeHash: 'abc123',
-          runs: [
-            {
-              id: 'run-1',
-              timestamp: '2025-10-22T00:00:00.000Z',
-              duration: 5000,
-              passed: true,
-              branch: 'main',
-              headCommit: 'def456',
-              uncommittedChanges: false,
-              result: {
-                passed: true,
-                timestamp: '2025-10-22T00:00:00.000Z',
-                treeHash: 'abc123',
-                duration: 5000,
-                branch: 'main',
-                phases: [],
-              },
-            },
-          ],
-        },
-      ];
-
-      vi.mocked(history.getAllHistoryNotes).mockResolvedValue(mockNotes);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list', '--branch', 'nonexistent'], { from: 'user' });
-
-      expect(console.log).toHaveBeenCalledWith('No validation history found for branch: nonexistent');
+    it('should say when there is no history, in YAML as an empty list', async () => {
+      expect(await history('list')).toBe(0);
+      expect(printed('log')).toContain('No validation history found');
+      vi.mocked(console.log).mockClear();
+      expect(await historyYaml('list')).toEqual([]);
     });
 
-    it('should list run cache entries when --run flag is provided', async () => {
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          duration: 5000,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalCount: 0,
-            errorSummary: '',
-          },
-        },
-        {
-          treeHash: 'def456',
-          command: 'pnpm lint',
-          workdir: 'packages/cli',
-          timestamp: '2025-11-02T13:00:00.000Z',
-          exitCode: 1,
-          duration: 3000,
-          extraction: {
-            errors: [{ file: 'test.ts', line: 10, message: 'Unused variable' }],
-            summary: '1 lint error',
-            totalCount: 1,
-            errorSummary: 'test.ts:10 - Unused variable',
-          },
-        },
-      ];
-
-      // Mock getAllRunCacheEntries (will be implemented)
-      const getAllRunCacheEntries = vi.fn().mockResolvedValue(mockRunCacheEntries);
-      vi.mocked(history).getAllRunCacheEntries = getAllRunCacheEntries;
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list', '--run'], { from: 'user' });
-
-      expect(getAllRunCacheEntries).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
+    it.each(['-1', '1.5', 'all', ''])('should refuse --limit "%s"', async (limit) => {
+      expect(await history('list', `--limit=${limit}`)).toBe(1);
+      expect(printed('error')).toContain('--limit');
+      expect(printed('log')).toBe('');
     });
 
-    it('should filter run cache entries by command pattern with --run <command>', async () => {
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          duration: 5000,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalCount: 0,
-            errorSummary: '',
-          },
-        },
-        {
-          treeHash: 'def456',
-          command: 'pnpm lint',
-          workdir: 'packages/cli',
-          timestamp: '2025-11-02T13:00:00.000Z',
-          exitCode: 1,
-          duration: 3000,
-          extraction: {
-            errors: [{ file: 'test.ts', line: 10, message: 'Unused variable' }],
-            summary: '1 lint error',
-            totalCount: 1,
-            errorSummary: 'test.ts:10 - Unused variable',
-          },
-        },
-        {
-          treeHash: 'ghi789',
-          command: 'vitest run',
-          workdir: '',
-          timestamp: '2025-11-02T14:00:00.000Z',
-          exitCode: 0,
-          duration: 2000,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalCount: 0,
-            errorSummary: '',
-          },
-        },
-      ];
+    it('should list run cache entries with --run, filtered by command', async () => {
+      cacheRun(TREE_A, 'npm test');
+      cacheRun(TREE_B, 'npm run lint', 1);
 
-      const getAllRunCacheEntries = vi.fn().mockResolvedValue(mockRunCacheEntries);
-      vi.mocked(history).getAllRunCacheEntries = getAllRunCacheEntries;
+      expect(await history('list', '--run')).toBe(0);
+      expect(printed('log')).toContain('Total run cache entries: 2');
+      expect(lineOf(TREE_B)).toContain('✗ FAILED');
+      vi.mocked(console.log).mockClear();
 
-      historyCommand(env.program);
+      expect(await history('list', '--run', 'test')).toBe(0);
+      expect(printed('log')).toContain('Command: npm test');
+      expect(printed('log')).not.toContain('npm run lint');
+      vi.mocked(console.log).mockClear();
 
-      await env.program.parseAsync(['history', 'list', '--run', 'test'], { from: 'user' });
+      expect(await history('list', '--run', 'nonexistent')).toBe(0);
+      expect(printed('log')).toContain('No run cache entries found matching command: nonexistent');
+      vi.mocked(console.log).mockClear();
 
-      expect(getAllRunCacheEntries).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
-      // Should only show entries matching "test" (pnpm test, vitest run)
-    });
-
-    it('should show all run cache entries with --run', async () => {
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          duration: 5000,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalCount: 0,
-            errorSummary: '',
-          },
-        },
-      ];
-
-      const getAllRunCacheEntries = vi.fn().mockResolvedValue(mockRunCacheEntries);
-      vi.mocked(history).getAllRunCacheEntries = getAllRunCacheEntries;
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list', '--run'], { from: 'user' });
-
-      expect(getAllRunCacheEntries).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
-    });
-
-
-    it('should show helpful message when no matches found for command filter', async () => {
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          duration: 5000,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalCount: 0,
-            errorSummary: '',
-          },
-        },
-      ];
-
-      const getAllRunCacheEntries = vi.fn().mockResolvedValue(mockRunCacheEntries);
-      vi.mocked(history).getAllRunCacheEntries = getAllRunCacheEntries;
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'list', '--run', 'nonexistent'], { from: 'user' });
-
-      expect(getAllRunCacheEntries).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalledWith('No run cache entries found matching command: nonexistent');
+      expect(await historyYaml('list', '--run', 'lint')).toMatchObject([{ command: 'npm run lint', exitCode: 1 }]);
     });
   });
 
-  describe('history show', () => {
-    it('should show history for specific tree hash', async () => {
-      const mockNote = {
-        treeHash: 'abc123',
-        runs: [
-          {
-            id: 'run-1',
-            timestamp: '2025-10-22T00:00:00.000Z',
-            duration: 5000,
-            passed: true,
-            branch: 'main',
-            headCommit: 'def456',
-            uncommittedChanges: false,
-            result: {
-              passed: true,
-              timestamp: '2025-10-22T00:00:00.000Z',
-              treeHash: 'abc123',
-              duration: 5000,
-              branch: 'main',
-              phases: [],
-            },
-          },
-        ],
-      };
+  describe('show', () => {
+    it('should show the records in the order of the note, found by the abbreviated hash that list prints', async () => {
+      await record(TREE_A, { lint: 'passed', build: 'failed' }, { runId: 'run-one' });
+      await record(TREE_A, { lint: 'passed' }, { runId: 'run-two' }, CURRENT_YEAR - 3);
 
-      vi.mocked(history.readHistoryNote).mockResolvedValue(mockNote);
+      expect(await history('show', TREE_A.slice(0, 7))).toBe(0);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'show', 'abc123'], { from: 'user' });
-
-      expect(history.readHistoryNote).toHaveBeenCalledWith('abc123');
-      expect(console.log).toHaveBeenCalled();
+      const output = printed('log');
+      expect(output).toContain(`Validation History for Tree Hash: ${TREE_A}`);
+      expect(output).toContain('Total Runs: 2');
+      expect(output).toMatch(/Run #1 \(run-one\):\n {2}Status: ✗ FAILED[^]*✗ build: failed[^]*Run #2 \(run-two\):\n {2}Status: ✓ PASSED/);
     });
 
-    it('should output YAML when --yaml flag is provided', async () => {
-      const mockNote = {
-        treeHash: 'abc123',
-        runs: [
-          {
-            id: 'run-1',
-            timestamp: '2025-10-22T00:00:00.000Z',
-            duration: 5000,
-            passed: true,
-            branch: 'main',
-            headCommit: 'def456',
-            uncommittedChanges: false,
-            result: {
-              passed: true,
-              timestamp: '2025-10-22T00:00:00.000Z',
-              treeHash: 'abc123',
-              duration: 5000,
-              branch: 'main',
-              phases: [],
-            },
-          },
-        ],
-      };
-
-      vi.mocked(history.readHistoryNote).mockResolvedValue(mockNote);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'show', 'abc123', '--yaml'], { from: 'user' });
-
-      // Verify YAML separator was written
-      const writeCalls = vi.mocked(process.stdout.write).mock.calls;
-      const separatorCall = writeCalls.find(call => call[0] === '---\n');
-      expect(separatorCall).toBeDefined();
+    it('should show how to discard a note it cannot read', async () => {
+      seedNote(TREE_A, Buffer.from([0x7b, 0xc3, 0x28]));
+      expect(await history('show', TREE_A)).toBe(0);
+      expect(printed('log')).toMatch(/cannot be read \(not-utf8\)\. To discard it: \S+ history prune --tree aa1{38}/);
+      expect(await history('list')).toBe(0);
+      expect(lineOf(TREE_A)).toContain(TREE_A);
+      expect(printed('log')).toContain('? NOT VERIFIED (not readable by this version: not-utf8)');
     });
 
-    it('should exit with error when tree hash not found', async () => {
-      vi.mocked(history.readHistoryNote).mockResolvedValue(null);
-
-      // Mock process.exit to track exit code
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: ProcessExitCode) => {
-        throw new Error(`process.exit(${String(code)})`);
-      }) as any;
-
-      historyCommand(env.program);
-
-      try {
-        await env.program.parseAsync(['history', 'show', 'nonexistent'], { from: 'user' });
-      } catch (error) { // NOSONAR - Commander.js throws on exitOverride, caught to test exit codes
-        // Expected exception from Commander.js exitOverride
-        expect(error).toBeDefined();
-      }
-
-      expect(console.error).toHaveBeenCalledWith('No validation history or run cache found for tree hash: nonexistent');
-      expect(exitSpy).toHaveBeenCalledWith(1);
-
-      exitSpy.mockRestore();
+    it('should show a line it cannot read', async () => {
+      seedNote(TREE_A, 'no record', createRecord(TREE_A, { lint: 'passed' }));
+      expect(await history('show', TREE_A)).toBe(0);
+      expect(printed('log')).toMatch(/Run #1 \(ledger line 1\):\n {2}Status: \? NOT VERIFIED \(not readable by this version: not-json\)/);
     });
 
-    it('should default to current tree hash when no hash provided', async () => {
-      const mockNote = {
-        treeHash: 'abc123',
-        runs: [
-          {
-            id: 'run-1',
-            timestamp: '2025-10-22T00:00:00.000Z',
-            duration: 5000,
-            passed: true,
-            branch: 'main',
-            headCommit: 'def456',
-            uncommittedChanges: false,
-            result: {
-              passed: true,
-              timestamp: '2025-10-22T00:00:00.000Z',
-              treeHash: 'abc123',
-              duration: 5000,
-              branch: 'main',
-              phases: [],
-            },
-          },
-        ],
-      };
+    it('should print the records as YAML under validation.runs', async () => {
+      seedNote(TREE_A, createRecord(TREE_A, { lint: 'failed' }), 'no record');
 
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({ hash: 'abc123', hasSubmodules: false });
-      vi.mocked(history.readHistoryNote).mockResolvedValue(mockNote);
+      const { treeHash, validation, runCache } = await historyYaml('show', TREE_A);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'show'], { from: 'user' });
-
-      expect(git.getGitTreeHash).toHaveBeenCalled();
-      expect(history.readHistoryNote).toHaveBeenCalledWith('abc123');
-      expect(console.log).toHaveBeenCalled();
+      expect(treeHash).toBe(TREE_A);
+      expect(runCache).toBeUndefined();
+      expect(validation.runs).toMatchObject([
+        { passed: false, verdict: 'failed', result: { phases: [{ steps: [{ name: 'lint', passed: false, outcome: 'failed' }] }] } },
+        { line: 2, passed: false, verdict: 'not-verified' },
+      ]);
     });
 
-    it('should show run cache when no validation history but run cache exists (YAML)', async () => {
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          cacheKey: 'test-cache-key',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          durationSecs: 5,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalErrors: 0,
-            errorSummary: '',
-            metadata: {
-              confidence: 100,
-              completeness: 100,
-              issues: [],
-              detection: {
-                extractor: 'vitest',
-                confidence: 100,
-                patterns: [],
-                reason: 'test',
-              },
-            },
-          },
-        },
-      ];
-
-      vi.mocked(configLoader.findConfigPath).mockReturnValue(null); // No config file
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({ hash: 'abc123', hasSubmodules: false });
-      vi.mocked(history.readHistoryNote).mockResolvedValue(null);
-      vi.mocked(history.getAllRunCacheForTree).mockResolvedValue(mockRunCacheEntries);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'show', '--yaml'], { from: 'user' });
-
-      expect(history.getAllRunCacheForTree).toHaveBeenCalledWith('abc123');
-
-      // Verify YAML separator was written
-      const writeCalls = vi.mocked(process.stdout.write).mock.calls;
-      const separatorCall = writeCalls.find(call => call[0] === '---\n');
-      expect(separatorCall).toBeDefined();
+    it('should default to the current tree', async () => {
+      const { hash } = await getGitTreeHash();
+      await record(hash, { lint: 'passed' });
+      expect(await history('show')).toBe(0);
+      expect(printed('log')).toContain(`Tree Hash: ${hash}`);
     });
 
-    it('should show run cache when no validation history but run cache exists (pretty print)', async () => {
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          cacheKey: 'test-cache-key',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          durationSecs: 5,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalErrors: 0,
-            errorSummary: '',
-            metadata: {
-              confidence: 100,
-              completeness: 100,
-              issues: [],
-              detection: {
-                extractor: 'vitest',
-                confidence: 100,
-                patterns: [],
-                reason: 'test',
-              },
-            },
-          },
-        },
-      ];
+    it('should show the run cache with --all, and on its own in a project without a config', async () => {
+      cacheRun(TREE_A, 'npm test');
+      expect(await historyYaml('show', TREE_A)).toMatchObject({ treeHash: TREE_A, runCache: [{ command: 'npm test' }] });
 
-      vi.mocked(configLoader.findConfigPath).mockReturnValue(null); // No config file
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({ hash: 'abc123', hasSubmodules: false });
-      vi.mocked(history.readHistoryNote).mockResolvedValue(null);
-      vi.mocked(history.getAllRunCacheForTree).mockResolvedValue(mockRunCacheEntries);
+      writeFileSync(join(repo.dir, CONFIG), 'validation:\n  phases: []\n');
+      expect(await history('show', TREE_A)).toBe(1);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'show'], { from: 'user' });
-
-      expect(history.getAllRunCacheForTree).toHaveBeenCalledWith('abc123');
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Run Cache for Tree Hash'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Total Cached Commands: 1'));
+      await record(TREE_A, { lint: 'passed' });
+      expect(await history('show', TREE_A, '--all')).toBe(0);
+      expect(printed('log')).toContain('Validation History for Tree Hash');
+      expect(printed('log')).toContain('Total Cached Commands: 1');
     });
 
-    it('should show run cache with --all flag even when validation history exists', async () => {
-      const mockNote = {
-        treeHash: 'abc123',
-        runs: [
-          {
-            id: 'run-1',
-            timestamp: '2025-10-22T00:00:00.000Z',
-            duration: 5000,
-            passed: true,
-            branch: 'main',
-            headCommit: 'def456',
-            uncommittedChanges: false,
-            result: {
-              passed: true,
-              timestamp: '2025-10-22T00:00:00.000Z',
-              treeHash: 'abc123',
-              duration: 5000,
-              branch: 'main',
-              phases: [],
-            },
-          },
-        ],
-      };
-
-      const mockRunCacheEntries = [
-        {
-          treeHash: 'abc123',
-          cacheKey: 'test-cache-key',
-          command: 'pnpm test',
-          workdir: '',
-          timestamp: '2025-11-02T12:00:00.000Z',
-          exitCode: 0,
-          durationSecs: 5,
-          extraction: {
-            errors: [],
-            summary: 'All tests passed',
-            totalErrors: 0,
-            errorSummary: '',
-            metadata: {
-              confidence: 100,
-              completeness: 100,
-              issues: [],
-              detection: {
-                extractor: 'vitest',
-                confidence: 100,
-                patterns: [],
-                reason: 'test',
-              },
-            },
-          },
-        },
-      ];
-
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({ hash: 'abc123', hasSubmodules: false });
-      vi.mocked(history.readHistoryNote).mockResolvedValue(mockNote);
-      vi.mocked(history.getAllRunCacheForTree).mockResolvedValue(mockRunCacheEntries);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'show', '--all'], { from: 'user' });
-
-      expect(history.getAllRunCacheForTree).toHaveBeenCalledWith('abc123');
-      expect(console.log).toHaveBeenCalled();
+    it.each(['nonexistent', TREE_B, 'bb22222'])('should exit 1 when nothing is recorded for %s', async (tree) => {
+      await record(TREE_A, { lint: 'passed' });
+      expect(await history('show', tree)).toBe(1);
+      expect(printed('error')).toContain(`No validation history or run cache found for tree hash: ${tree}`);
     });
   });
 
-  describe('history prune', () => {
-    it('should prune history by age with default days', async () => {
-      const mockResult = {
-        notesPruned: 5,
-        runsPruned: 10,
-        notesRemaining: 15,
-      };
+  describe('prune', () => {
+    const treesLeft = (): string[] => gitIn(repo.dir, 'ls-tree', '-r', '--name-only', LEDGER_REF).split('\n').map((path) => path.replace('/', ''));
 
-      vi.mocked(history.pruneHistoryByAge).mockResolvedValue(mockResult);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'prune'], { from: 'user' });
-
-      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(90, {}, false);
-      expect(console.log).toHaveBeenCalled();
+    beforeEach(async () => {
+      await record(TREE_A, { lint: 'passed' }, {}, CURRENT_YEAR - 2);
+      await record(TREE_B, { lint: 'passed' }, { finishedAt: new Date().toISOString() });
     });
 
-    it('should prune history with custom days', async () => {
-      const mockResult = {
-        notesPruned: 3,
-        runsPruned: 6,
-        notesRemaining: 20,
-      };
+    it('should remove the notes older than 90 days, after a dry run that removes nothing', async () => {
+      expect(await history('prune', '--dry-run')).toBe(0);
+      expect(printed('log')).toContain('Would prune 1 tree hashes');
+      expect(treesLeft()).toEqual([TREE_A, TREE_B]);
 
-      vi.mocked(history.pruneHistoryByAge).mockResolvedValue(mockResult);
+      expect(await history('prune')).toBe(0);
+      expect(printed('log')).toContain('Pruned 1 tree hashes');
+      expect(treesLeft()).toEqual([TREE_B]);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'prune', '--older-than', '30'], { from: 'user' });
-
-      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(30, {}, false);
+      expect(await history('prune', '--older-than', '30')).toBe(0);
+      expect(printed('log')).toContain('No history older than 30 days found');
     });
 
-    it('should prune all history when --all flag is provided', async () => {
-      const mockResult = {
-        notesPruned: 25,
-        runsPruned: 50,
-        notesRemaining: 0,
-      };
-
-      vi.mocked(history.pruneAllHistory).mockResolvedValue(mockResult);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'prune', '--all'], { from: 'user' });
-
-      expect(history.pruneAllHistory).toHaveBeenCalledWith({}, false);
-      expect(console.log).toHaveBeenCalled();
+    it('should remove the note of one tree', async () => {
+      expect(await history('prune', '--tree', TREE_B)).toBe(0);
+      expect(treesLeft()).toEqual([TREE_A]);
+      expect(await history('prune', '--tree', TREE_B)).toBe(0);
+      expect(printed('log')).toContain(`No history found for tree hash: ${TREE_B}`);
     });
 
-    it('should perform dry run when --dry-run flag is provided', async () => {
-      const mockResult = {
-        notesPruned: 5,
-        runsPruned: 10,
-        notesRemaining: 15,
-      };
-
-      vi.mocked(history.pruneHistoryByAge).mockResolvedValue(mockResult);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'prune', '--dry-run'], { from: 'user' });
-
-      expect(history.pruneHistoryByAge).toHaveBeenCalledWith(90, {}, true);
+    it.each([
+      ['--older-than=-1'],
+      ['--older-than=90 days'],
+      ['--tree=aa11111'],
+      [`--tree=${TREE_A}`, '--all'],
+      [`--tree=${TREE_A}`, '--run'],
+      ['--older-than=x', '--all'],
+    ])('should exit 1 on %s %s, and remove nothing', async (...args) => {
+      expect(await history('prune', ...args.filter((arg) => typeof arg === 'string'))).toBe(1);
+      expect(printed('error')).toMatch(/--(older-than|tree)/);
+      expect(printed('log')).toBe('');
+      expect(treesLeft()).toEqual([TREE_A, TREE_B]);
     });
 
-    it('should display message when no history to prune', async () => {
-      const mockResult = {
-        notesPruned: 0,
-        runsPruned: 0,
-        notesRemaining: 20,
-      };
+    it('should delete only the ledger with --all, and say what it kept', async () => {
+      cacheRun(TREE_A, 'npm test');
+      gitIn(repo.dir, 'update-ref', OLD_REF, 'HEAD');
 
-      vi.mocked(history.pruneHistoryByAge).mockResolvedValue(mockResult);
+      expect(await history('prune', '--all', '--dry-run')).toBe(0);
+      expect(printed('log')).toContain('Would prune 2 tree hashes');
+      expect(verifyRef(LEDGER_REF)).toBe(true);
 
-      historyCommand(env.program);
+      expect(await history('prune', '--all')).toBe(0);
 
-      await env.program.parseAsync(['history', 'prune'], { from: 'user' });
-
-      expect(console.log).toHaveBeenCalledWith('No history older than 90 days found');
+      expect(verifyRef(LEDGER_REF)).toBe(false);
+      expect(printed('log')).toContain('Kept: the run cache');
+      expect(printed('log')).toContain(`Kept: ${OLD_REF}`);
+      expect(gitIn(repo.dir, 'for-each-ref', '--format=%(refname)', 'refs/notes/').split('\n')).toHaveLength(2);
+      vi.mocked(console.log).mockClear();
+      expect(await history('prune', '--all')).toBe(0);
+      expect(printed('log')).toContain('No history to prune');
     });
 
-    it('should display message when no history to prune (--all)', async () => {
-      const mockResult = {
-        notesPruned: 0,
-        runsPruned: 0,
-        notesRemaining: 0,
-      };
-
-      vi.mocked(history.pruneAllHistory).mockResolvedValue(mockResult);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'prune', '--all'], { from: 'user' });
-
-      expect(console.log).toHaveBeenCalledWith('No history to prune');
+    it('should remove the run cache with --run, and leave the ledger', async () => {
+      cacheRun(TREE_A, 'npm test');
+      expect(await history('prune', '--run')).toBe(0);
+      expect(printed('log')).toContain('Pruned 1 cached command(s)');
+      expect(treesLeft()).toEqual([TREE_A, TREE_B]);
     });
 
-    it('should prune run cache when --run flag is provided', async () => {
-      const mockResult = {
-        notesPruned: 10,
-        runsPruned: 10,
-        notesRemaining: 0,
-      };
+    it('should exit 1 and name the lock file that is in the way', async () => {
+      const lock = join(repo.dir, '.git', 'refs', 'vibe-validate', 'ledger.lock');
+      writeFileSync(lock, '');
+      const then = new Date(Date.now() - 120_000);
+      utimesSync(lock, then, then);
 
-      const pruneAllRunCache = vi.fn().mockResolvedValue(mockResult);
-      vi.mocked(history).pruneAllRunCache = pruneAllRunCache;
+      expect(await history('prune', '--tree', TREE_A)).toBe(1);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'prune', '--run', '--all'], { from: 'user' });
-
-      expect(pruneAllRunCache).toHaveBeenCalledWith(false);
-      expect(console.log).toHaveBeenCalled();
-    });
+      expect(printed('error')).toMatch(/nothing was removed: .*ledger\.lock is 1[2-9]\ds old/);
+      expect(treesLeft()).toEqual([TREE_A, TREE_B]);
+    }, 30_000);
   });
 
-  describe('history health', () => {
-    it('should check history health', async () => {
-      const mockHealth = {
-        totalNotes: 25,
-        oldNotesCount: 5,
-        shouldWarn: false,
-        warningMessage: '',
-      };
-
-      vi.mocked(history.checkHistoryHealth).mockResolvedValue(mockHealth);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'health'], { from: 'user' });
-
-      expect(history.checkHistoryHealth).toHaveBeenCalled();
-      expect(console.log).toHaveBeenCalled();
+  describe('health', () => {
+    it('should count the notes', async () => {
+      await record(TREE_A, { lint: 'passed' });
+      expect(await history('health')).toBe(0);
+      expect(printed('log')).toContain('Total tree hashes: 1');
+      expect(printed('log')).toContain('✓ History is healthy');
     });
 
-    it('should display warning when history health is poor', async () => {
-      const mockHealth = {
-        totalNotes: 150,
-        oldNotesCount: 100,
-        shouldWarn: true,
-        warningMessage: 'Consider pruning old history with: vibe-validate history prune',
-      };
+    it('should not call a ledger healthy, or empty, that git cannot read', async () => {
+      await record(TREE_A, { lint: 'passed' });
+      rmSync(join(repo.dir, '.git', 'objects'), { recursive: true });
+      mkdirSyncReal(join(repo.dir, '.git', 'objects'));
 
-      vi.mocked(history.checkHistoryHealth).mockResolvedValue(mockHealth);
+      expect(await history('health')).toBe(1);
+      expect(await history('list')).toBe(1);
 
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'health'], { from: 'user' });
-
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Consider pruning old history')
-      );
-    });
-
-    it('should display healthy message when history is good', async () => {
-      const mockHealth = {
-        totalNotes: 25,
-        oldNotesCount: 5,
-        shouldWarn: false,
-        warningMessage: '',
-      };
-
-      vi.mocked(history.checkHistoryHealth).mockResolvedValue(mockHealth);
-
-      historyCommand(env.program);
-
-      await env.program.parseAsync(['history', 'health'], { from: 'user' });
-
-      expect(console.log).toHaveBeenCalledWith('\n✓ History is healthy');
-    });
-  });
-
-  describe('error handling', () => {
-    it('should handle list errors gracefully', async () => {
-      const error = new Error('Git command failed');
-      vi.mocked(history.getAllHistoryNotes).mockRejectedValue(error);
-
-      // Mock process.exit to track exit code
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: ProcessExitCode) => {
-        throw new Error(`process.exit(${String(code)})`);
-      }) as any;
-
-      historyCommand(env.program);
-
-      try {
-        await env.program.parseAsync(['history', 'list'], { from: 'user' });
-      } catch (error) { // NOSONAR - Commander.js throws on exitOverride, caught to test exit codes
-        // Expected exception from Commander.js exitOverride
-        expect(error).toBeDefined();
-      }
-
-      expect(console.error).toHaveBeenCalledWith('Error listing history: Git command failed');
-      expect(exitSpy).toHaveBeenCalledWith(1);
-
-      exitSpy.mockRestore();
-    });
-
-    it('should handle show errors gracefully', async () => {
-      const error = new Error('Git command failed');
-      vi.mocked(history.readHistoryNote).mockRejectedValue(error);
-
-      // Mock process.exit to track exit code
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: ProcessExitCode) => {
-        throw new Error(`process.exit(${String(code)})`);
-      }) as any;
-
-      historyCommand(env.program);
-
-      try {
-        await env.program.parseAsync(['history', 'show', 'abc123'], { from: 'user' });
-      } catch (error) { // NOSONAR - Commander.js throws on exitOverride, caught to test exit codes
-        // Expected exception from Commander.js exitOverride
-        expect(error).toBeDefined();
-      }
-
-      expect(console.error).toHaveBeenCalledWith('Error showing history: Git command failed');
-      expect(exitSpy).toHaveBeenCalledWith(1);
-
-      exitSpy.mockRestore();
-    });
-
-    it('should handle prune errors gracefully', async () => {
-      const error = new Error('Git command failed');
-      vi.mocked(history.pruneHistoryByAge).mockRejectedValue(error);
-
-      // Mock process.exit to track exit code
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: ProcessExitCode) => {
-        throw new Error(`process.exit(${String(code)})`);
-      }) as any;
-
-      historyCommand(env.program);
-
-      try {
-        await env.program.parseAsync(['history', 'prune'], { from: 'user' });
-      } catch (error) { // NOSONAR - Commander.js throws on exitOverride, caught to test exit codes
-        // Expected exception from Commander.js exitOverride
-        expect(error).toBeDefined();
-      }
-
-      expect(console.error).toHaveBeenCalledWith('Error pruning history: Git command failed');
-      expect(exitSpy).toHaveBeenCalledWith(1);
-
-      exitSpy.mockRestore();
-    });
-
-    it('should handle health check errors gracefully', async () => {
-      const error = new Error('Git command failed');
-      vi.mocked(history.checkHistoryHealth).mockRejectedValue(error);
-
-      // Mock process.exit to track exit code
-      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: ProcessExitCode) => {
-        throw new Error(`process.exit(${String(code)})`);
-      }) as any;
-
-      historyCommand(env.program);
-
-      try {
-        await env.program.parseAsync(['history', 'health'], { from: 'user' });
-      } catch (error) { // NOSONAR - Commander.js throws on exitOverride, caught to test exit codes
-        // Expected exception from Commander.js exitOverride
-        expect(error).toBeDefined();
-      }
-
-      expect(console.error).toHaveBeenCalledWith('Error checking history health: Git command failed');
-      expect(exitSpy).toHaveBeenCalledWith(1);
-
-      exitSpy.mockRestore();
+      expect(printed('error')).toContain(`Error checking history health: ${LEDGER_REF} cannot be read`);
+      expect(printed('error')).toContain(`Error listing history: ${LEDGER_REF}`);
+      expect(printed('log')).toBe('');
     });
   });
 });

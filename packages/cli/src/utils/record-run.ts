@@ -13,7 +13,7 @@ import { readCliVersion } from './cli-version.js';
 import { hashWorkingTree, isHashed, messageOf, type WorkingTree } from './ledger-answer.js';
 import type { BuiltRequest } from './request.js';
 import type { RunLock } from './validation-lock-wrapper.js';
-import type { NotRecorded } from './verdict.js';
+import { describeWriteFailed, type NotRecorded } from './verdict.js';
 
 const WRITE_FAILED = 'write-failed';
 
@@ -132,8 +132,7 @@ export async function recordRun(run: FinishedRun): Promise<NotRecorded[]> {
     const record = withholdPasses(buildRecord(run, submodules), withheld.map(({ reason }) => reason));
     const written = await writeLedgerRecord(hashBefore.hash, () => record);
     if (written.kind !== WRITE_FAILED) return withheld;
-    const locks = written.lockFiles.map(({ path, ageSecs }) => `; lock file ${path} is ${ageSecs}s old`).join('');
-    return [...withheld, { reason: WRITE_FAILED, cause: written.cause + locks }];
+    return [...withheld, { reason: WRITE_FAILED, cause: describeWriteFailed(written) }];
   } catch (error) {
     return [...withheld, { reason: WRITE_FAILED, cause: messageOf(error) }];
   }

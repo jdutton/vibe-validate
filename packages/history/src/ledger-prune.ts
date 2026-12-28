@@ -22,17 +22,17 @@ import {
   deleteRefCas,
   LEDGER_NOTE_MAX_BYTES,
   LEDGER_REF,
-  listRefs,
   mkTree,
   notePath,
-  openLedgerSession,
   refLockFiles,
   updateRefCas,
+  verifyRef,
+  verifyRefOrThrow,
   type LedgerSession,
   type TreeEntry,
 } from '@vibe-validate/git';
 
-import { readNoteForDisplay } from './ledger-display.js';
+import { readSessionNote, withSession } from './ledger-list.js';
 import { RETRY_POLICY, withCasRetry, type WriteOutcome, type WriterDeps } from './ledger-writer.js';
 
 /** `--older-than`: digits only (2.12); main's `parseInt` took `-1` and removed every note. */
@@ -105,24 +105,12 @@ function writeFailed(cause: string): WriteOutcome {
   return { kind: 'write-failed', cause, lockFiles };
 }
 
-/** Run `read` against a session pinned to the current tip, closing it whatever happens. */
-async function withSession<T>(read: (session: LedgerSession) => Promise<T>): Promise<T> {
-  const session = await openLedgerSession();
-  try {
-    return await read(session);
-  } finally {
-    await session.close();
-  }
-}
-
 /**
  * The newest `finishedAt` among a note's readable records, in ms; `null` when
  * no record is dated. `'unreadable'` for a note unreadable as a whole.
  */
 async function noteDate(session: LedgerSession, entry: TreeEntry, tree: string, maxBytes: number): Promise<number | null | 'unreadable'> {
-  const read = await session.readBlob(entry.oid, maxBytes);
-  if (read.kind === 'oversize') return 'unreadable';
-  const note = readNoteForDisplay(read.bytes, tree, maxBytes);
+  const note = await readSessionNote(session, entry, tree, maxBytes);
   if (note.unreadable) return 'unreadable';
   let newest: number | null = null;
   for (const line of note.records) {
@@ -260,13 +248,13 @@ export async function pruneLedgerTree(tree: string, deps: PruneDeps = {}): Promi
 
 /**
  * Delete the whole ledger (`history prune --all`): `update-ref -d
- * refs/vibe-validate/ledger <O>` at the tip just listed. Only the ledger ref;
- * run-cache and old notes refs are untouched.
+ * refs/vibe-validate/ledger <O>` at the tip just read. Only the ledger ref;
+ * run-cache and old notes refs are untouched. It works on a ledger whose
+ * objects are missing, which `for-each-ref` cannot list.
  *
  * @returns `true` when no ledger remains (deleted, or there was none);
  *   `false` when the delete failed, e.g. a writer moved the tip meanwhile
  */
 export function deleteLedger(): boolean {
-  const ledger = listRefs(LEDGER_REF).find((entry) => entry.ref === LEDGER_REF);
-  return ledger === undefined || deleteRefCas(LEDGER_REF, ledger.oid);
+  return !verifyRef(LEDGER_REF) || deleteRefCas(LEDGER_REF, verifyRefOrThrow(LEDGER_REF));
 }

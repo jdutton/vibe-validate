@@ -5,12 +5,16 @@
  * Helps users understand their work protection state and how to recover if needed.
  */
 
-import { getGitTreeHash } from '@vibe-validate/git';
-import { hasHistoryForTree, readHistoryNote } from '@vibe-validate/history';
+import { DEFAULT_SUITE } from '@vibe-validate/config';
+import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
+import { readLedgerNoteForDisplay } from '@vibe-validate/history';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
+import { isHashed, messageOf } from '../utils/ledger-answer.js';
 import { inRepository } from '../utils/project-dir.js';
+import { newestRun, type RecordedRun } from '../utils/recorded-runs.js';
+import { stateCommandFor } from '../utils/suite-option.js';
 
 export function snapshotCommand(program: Command): void {
   program
@@ -19,7 +23,7 @@ export function snapshotCommand(program: Command): void {
     .option('-v, --verbose', 'Show detailed snapshot information')
     .action(async (options) => {
       try {
-        await inRepository(() => executeSnapshotCommand(options, program.name()));
+        await inRepository(() => executeSnapshotCommand(options));
       } catch (error) {
         // Re-throw if this is from process.exit (test mock)
         if (error instanceof Error && error.message.startsWith('process.exit')) {
@@ -31,38 +35,40 @@ export function snapshotCommand(program: Command): void {
     });
 }
 
+const STATUS = { passed: chalk.green('✅ Passed'), failed: chalk.red('❌ Failed'), 'not-verified': chalk.yellow('❔ Not verified') };
+
+/** The newest record of a tree; null when it has none. */
+function readNewestRun(treeHash: string): RecordedRun | null {
+  try {
+    const note = readLedgerNoteForDisplay(treeHash);
+    return note && newestRun(note);
+  } catch (error) {
+    // The snapshot is there to recover files, which needs no ledger
+    return { passed: false, verdict: 'not-verified', reason: `the ledger could not be read: ${messageOf(error)}` };
+  }
+}
+
 /**
- * Display validation history for a tree hash
+ * Display what is recorded of a tree hash
  */
-async function displayValidationHistory(treeHash: string, programName: string): Promise<void> {
-  const hasHistory = await hasHistoryForTree(treeHash);
-  if (!hasHistory) {
+function displayValidationHistory(tree: TreeHashResult): void {
+  const run = isHashed(tree) ? readNewestRun(tree.hash) : null;
+  if (run === null) {
     console.log(chalk.gray('  Validation Status: Not yet validated'));
     return;
   }
 
-  const historyNote = await readHistoryNote(treeHash);
-  if (!historyNote || historyNote.runs.length === 0) {
-    console.log(chalk.gray('  Validation Status: Not yet validated'));
-    return;
-  }
-
-  const mostRecentRun = historyNote.runs.at(-1);
-  if (!mostRecentRun) return;
-
-  const passed = mostRecentRun.result.passed;
-  const status = passed ? chalk.green('✅ Passed') : chalk.red('❌ Failed');
+  const { verdict, reason, timestamp, suite = DEFAULT_SUITE } = run;
+  const status = reason === undefined ? STATUS[verdict] : `${STATUS[verdict]} (${reason})`;
   console.log(chalk.gray(`  Validation Status: ${status}`));
-  console.log(chalk.gray(`  Last validated: ${new Date(mostRecentRun.result.timestamp).toLocaleString()}`));
-  if (!passed) {
-    console.log(chalk.yellow(`  Run '${programName} state' for detailed error information`));
-  }
+  if (timestamp !== undefined) console.log(chalk.gray(`  Last validated: ${new Date(timestamp).toLocaleString()} (suite ${suite})`));
+  if (verdict === 'failed') console.log(chalk.yellow(`  Run '${stateCommandFor(suite)}' for detailed error information`));
 }
 
 /**
  * Execute the snapshot command logic
  */
-async function executeSnapshotCommand(options: { verbose?: boolean }, programName: string): Promise<void> {
+async function executeSnapshotCommand(options: { verbose?: boolean }): Promise<void> {
   console.log(chalk.blue('📸 Current Worktree Snapshot\n'));
 
   // Get current snapshot
@@ -80,7 +86,7 @@ async function executeSnapshotCommand(options: { verbose?: boolean }, programNam
   }
 
   // Check if snapshot has validation history
-  await displayValidationHistory(treeHash, programName);
+  displayValidationHistory(treeHashResult);
 
   // Show recovery instructions
   console.log(chalk.blue('\n🔧 Recovery Instructions\n'));
@@ -205,8 +211,9 @@ git checkout-index -f -a
 
 The \`snapshot\` command shows the validation status for the current snapshot:
 
-- **✅ Passed** - This snapshot passed validation, safe to commit
-- **❌ Failed** - This snapshot has validation errors, run \`vv state\` for details
+- **✅ Passed** - Every step of the last recorded run passed. The suite it ran is shown; \`vv state\` shows every suite
+- **❌ Failed** - The last recorded run failed; the \`vv state\` command for its errors is shown
+- **❔ Not verified** - The last record says nothing certain about this snapshot; the reason is shown
 - **Not yet validated** - No validation history for this snapshot
 
 Note: The snapshot itself is always valid (it's a record of your current files). The "Validation Status" tells you whether these files passed validation checks (linting, tests, etc.).
@@ -248,7 +255,7 @@ $ vibe-validate snapshot
 📸 Current Worktree Snapshot
 ✓ Snapshot: abc123def456...
   Validation Status: ✅ Passed
-  Last validated: 12/5/2025, 10:30:15 AM
+  Last validated: 12/5/2025, 10:30:15 AM (suite default)
 
 # View detailed validation state
 $ vibe-validate state

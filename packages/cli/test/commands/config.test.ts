@@ -1,7 +1,9 @@
 import { join } from 'node:path';
 
 import type { VibeValidateConfig } from '@vibe-validate/config';
+import type { Command } from 'commander';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 import { configCommand } from '../../src/commands/config.js';
 import * as configLoader from '../../src/utils/config-loader.js';
@@ -13,6 +15,8 @@ import {
   type CommanderTestEnv,
   type TempDirTestEnv,
 } from '../helpers/commander-test-setup.js';
+import { printed } from '../helpers/ledger-repo.js';
+import { createSuiteConfig } from '../helpers/suite-fixtures.js';
 
 // Mock the config loader
 vi.mock('../../src/utils/config-loader.js', async () => {
@@ -102,6 +106,14 @@ function expectErrorMessage(expectedText: string): void {
  */
 function expectLogMessage(expectedText: string): void {
   expect(console.log).toHaveBeenCalledWith(expect.stringContaining(expectedText));
+}
+
+/** Print `config`, and return what was printed. */
+async function showConfig(program: Command, dir: string, config: VibeValidateConfig): Promise<string> {
+  mockValidConfig(config, join(dir, 'vibe-validate.config.yaml'));
+  configCommand(program);
+  expect(await executeCommandAndGetExitCode(program, ['config'])).toBe(0);
+  return printed('log');
 }
 
 describe('config command', () => {
@@ -223,6 +235,25 @@ describe('config command', () => {
       expect(exitCode).toBe(0);
       expectLogMessage('validation:');
       expectLogMessage('Vibe-Validate Configuration');
+    });
+  });
+
+  describe('suites', () => {
+    it('shows each suite, the hook\'s suite, and that validate runs default', async () => {
+      const output = await showConfig(env.program, tempEnv.testDir, createSuiteConfig());
+
+      expect(parseYaml(output)).toMatchObject({
+        validation: { suites: { commit: {}, default: { includes: ['commit'] } } },
+        hooks: { preCommit: { suite: 'commit' } },
+      });
+      expect(output).toMatch(/# `\S+ validate` runs suite default; `\S+ pre-commit` runs suite commit/);
+    });
+
+    it('says both commands run default when no suites are declared', async () => {
+      const output = await showConfig(env.program, tempEnv.testDir, createTestConfig());
+
+      expect(parseYaml(output)).toEqual({ validation: { phases: [{ name: 'Test Phase', parallel: true, steps: 1 }] } });
+      expect(output).toMatch(/# `\S+ validate` runs suite default; `\S+ pre-commit` runs suite default/);
     });
   });
 

@@ -8,8 +8,8 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { validateConfig, type VibeValidateConfig } from '@vibe-validate/config';
-import { getGitTreeHash } from '@vibe-validate/git';
-import { writeLedgerRecord } from '@vibe-validate/history';
+import { commitTree, getGitTreeHash, hashObject, LEDGER_REF, mkTree, updateRefCas } from '@vibe-validate/git';
+import { serializeRecord, writeLedgerRecord, type LedgerRecord } from '@vibe-validate/history';
 import { afterAll, vi } from 'vitest';
 
 import { buildRequest } from '../../src/utils/request.js';
@@ -72,6 +72,17 @@ export async function recordOutcomes(
   const hash = await getGitTreeHash();
   const record = recordFor(buildRequest(config, process.cwd(), 'default', hash), outcomes, overrides);
   await writeLedgerRecord(hash.hash, () => record);
+}
+
+/** Make a ledger of one note with these lines, in a repository without one: the ledger writer refuses lines it cannot read back. */
+export function seedNote(tree: string, ...lines: Array<LedgerRecord | string> | [Buffer]): void {
+  const bytes = lines.map((line) => {
+    if (line instanceof Buffer) return line;
+    return Buffer.from(typeof line === 'string' ? `${line}\n` : `${serializeRecord(line)}\n`);
+  });
+  const file = mkTree([{ mode: '100644', type: 'blob', oid: hashObject(Buffer.concat(bytes)), name: tree.slice(2) }]);
+  const top = mkTree([{ mode: '040000', type: 'tree', oid: file, name: tree.slice(0, 2) }]);
+  updateRefCas(LEDGER_REF, commitTree(top, 'seed'), null, 'seed');
 }
 
 /** Everything written to a console method, one line per call. */

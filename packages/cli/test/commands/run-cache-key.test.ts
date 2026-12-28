@@ -54,10 +54,10 @@ const CACHE_MISS = 'No cached result found';
 
 /** Notes by ref path, as git would hold them */
 let notes: Map<string, string>;
-/** The worktree's current submodule hashes (undefined: no submodules) */
-let submodules: Record<string, git.TreeHash> | undefined;
+/** The worktree's current submodule hashes (undefined: no submodules), or 'unknown' */
+let submodules: Record<string, git.TreeHash> | 'unknown' | undefined;
 
-function setTree(submoduleHashes?: Record<string, git.TreeHash>): void {
+function setTree(submoduleHashes?: Record<string, git.TreeHash> | 'unknown'): void {
   submodules = submoduleHashes;
 }
 
@@ -66,10 +66,11 @@ function setTree(submoduleHashes?: Record<string, git.TreeHash>): void {
  * Installed per run: setupCommanderTest's cleanup restores every mock.
  */
 function installFakeGit(): void {
-  vi.mocked(git.getGitTreeHash).mockImplementation(async () => ({
-    hash: TREE,
-    ...(submodules ? { submoduleHashes: submodules } : {}),
-  }));
+  vi.mocked(git.getGitTreeHash).mockImplementation(async () => {
+    if (submodules === undefined) return { hash: TREE };
+    if (submodules === 'unknown') return { hash: TREE, submodules, submoduleUnknownCause: "unmapped gitlink at 'libs/shared'" };
+    return { hash: TREE, submodules, submoduleHashes: submodules };
+  });
   vi.mocked(git.addNote).mockImplementation((ref, _object, content) => {
     notes.set(ref, content);
     return true;
@@ -199,6 +200,32 @@ describe('vv run cache key and lookup', () => {
     expect(check.stderr).toContain(CACHE_MISS);
     expect(check.stdout).not.toContain(CACHE_HIT);
     expect(await runOnce()).toBe(true);
+  });
+
+  it('neither stores nor reads a pass while the submodule state is unknown', async () => {
+    setTree();
+    expect(await runOnce()).toBe(true);
+    const stored = new Map(notes);
+
+    setTree('unknown');
+    expect((await vvRun(['--check', COMMAND])).stderr).toContain(CACHE_MISS);
+    expect(await runOnce()).toBe(true);
+    expect(notes).toEqual(stored);
+  });
+
+  it('hashes the tree once, before the command, and names that tree in the result', async () => {
+    setTree();
+    const env = setupCommanderTest();
+    installFakeGit();
+    vi.mocked(git.getGitTreeHash).mockClear();
+    runCommand(env.program);
+    await env.program.parseAsync(['run', COMMAND], { from: 'user' }).catch(() => {});
+    const stdout = vi.mocked(process.stdout.write).mock.calls.map(([chunk]) => String(chunk)).join('');
+    const hashes = vi.mocked(git.getGitTreeHash).mock.calls.length;
+    env.cleanup();
+
+    expect(stdout).toContain(`treeHash: ${TREE}`);
+    expect(hashes).toBe(1);
   });
 
   it('a forced red removes the green it re-checked, so the next run executes', async () => {

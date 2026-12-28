@@ -6,7 +6,7 @@
  * - git log on the notes ref: single spawn to check last modification time
  */
 
-import { listNoteObjects, executeGitCommand, LEDGER_REF, lsTreeNames } from '@vibe-validate/git';
+import { listNoteObjects, executeGitCommand, LEDGER_REF, lsTreeNames, verifyRef } from '@vibe-validate/git';
 import type { NotesRef } from '@vibe-validate/git';
 
 import type { HealthCheckResult, HistoryConfig } from './types.js';
@@ -102,22 +102,25 @@ export async function checkHistoryHealth(
  * the warning is count-only (ambiguity 9) and `oldNotesCount` is always 0.
  *
  * @param warnAfterCount - Warn above this many notes (default 1000, as main)
- * @returns Never throws; with no ledger (or any listing failure) there is nothing to warn about
+ * @returns Never throws; `readError` when there is a ledger and it cannot be read
  */
 export function checkLedgerHealth(
   warnAfterCount: number = DEFAULT_HISTORY_CONFIG.retention.warnAfterCount
 ): HealthCheckResult {
   let totalNotes = 0;
+  let readError: string | undefined;
   try {
     totalNotes = lsTreeNames(LEDGER_REF).length;
-  } catch {
-    // No ledger yet: ls-tree exits non-zero. Health is a hint, never a failure.
+  } catch (error) {
+    // ls-tree fails without a ledger too, which is nothing to report
+    if (verifyRef(LEDGER_REF)) readError = error instanceof Error ? error.message : String(error);
   }
   const shouldWarn = totalNotes > warnAfterCount;
   return {
     totalNotes,
     oldNotesCount: 0,
     shouldWarn,
+    ...(readError === undefined ? {} : { readError }),
     ...(shouldWarn
       ? {
           warningMessage:

@@ -1,229 +1,109 @@
-import { getGitTreeHash } from '@vibe-validate/git';
-import type { HistoryNote } from '@vibe-validate/history';
-import { hasHistoryForTree, readHistoryNote } from '@vibe-validate/history';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { commitTree, getGitTreeHash, LEDGER_REF, mkTree, updateRefCas, type TreeHashResult } from '@vibe-validate/git';
+import type { LedgerRecord } from '@vibe-validate/history';
+import type { Command } from 'commander';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { snapshotCommand } from '../../src/commands/snapshot.js';
-import { setupCommanderTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
-import { setupHistoryMocks } from '../helpers/mock-helpers.js';
+import { buildRequest } from '../../src/utils/request.js';
+import {
+  executeCommandAndGetExitCode,
+  getCommandByName,
+  setupCommanderTest,
+  type CommanderTestEnv,
+} from '../helpers/commander-test-setup.js';
+import { createLedgerConfig, printed, seedNote, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { recordFor } from '../helpers/suite-fixtures.js';
 
-
-// Mock dependencies
-vi.mock('@vibe-validate/git', () => ({
-  getGitTreeHash: vi.fn(),
-  projectGitEnv: () => process.env,
-}));
-
-vi.mock('@vibe-validate/history', () => ({
-  hasHistoryForTree: vi.fn(),
-  readHistoryNote: vi.fn(),
-}));
-
-// Helper to get all console.log output as strings
-function getLogOutput(): string[] {
-  return vi.mocked(console.log).mock.calls.map(call => call.join(' '));
+/** A record of `suite` for the current tree. */
+function createRecord(hash: TreeHashResult, suite: string, outcomes: Record<string, string>, overrides: Record<string, unknown> = {}): LedgerRecord {
+  return { ...recordFor(buildRequest(createLedgerConfig(), process.cwd(), suite, hash), outcomes), ...overrides } as LedgerRecord;
 }
 
-// Helper to create mock history note
-function createMockHistory(passed: boolean): HistoryNote {
-  return {
-    runs: [
-      {
-        result: {
-          passed,
-          timestamp: '2025-12-05T10:30:15.000Z',
-          treeHash: 'abc123def456789012345678901234567890abcd',
-          summary: passed ? 'Validation passed' : 'Validation failed',
-          phases: [],
-        },
-      },
-    ],
-  };
-}
-
-/**
- * Helper to run snapshot command and extract exit code
- */
-async function runSnapshotCommand(env: CommanderTestEnv, args: string[] = ['snapshot']): Promise<number> {
-  try {
-    await env.program.parseAsync(args, { from: 'user' });
-    return 0;
-  } catch (err: unknown) {
-    // Extract exit code from process.exit mock error
-    if (err instanceof Error && err.message.startsWith('process.exit')) {
-      const match = /process\.exit\((\d+)\)/.exec(err.message);
-      return match ? Number.parseInt(match[1], 10) : 1;
-    }
-    if (err && typeof err === 'object' && 'exitCode' in err) {
-      return (err as { exitCode: number }).exitCode;
-    }
-    throw err;
-  }
-}
-
-/**
- * Helper to test validation status display
- * Reduces duplication in validation status tests
- */
-async function expectValidationStatus(
-  env: CommanderTestEnv,
-  passed: boolean,
-  expectedStatusText: string
-): Promise<void> {
-  vi.mocked(hasHistoryForTree).mockResolvedValue(true);
-  vi.mocked(readHistoryNote).mockResolvedValue(createMockHistory(passed));
-
-  snapshotCommand(env.program);
-  const exitCode = await runSnapshotCommand(env);
-  expect(exitCode).toBe(0);
-
-  const output = getLogOutput();
-  expect(output.some(call => call.includes('Validation Status:') && call.includes(expectedStatusText))).toBe(true);
-}
-
-/**
- * Helper to test error handling
- * Reduces duplication in error handling tests
- */
-async function expectSnapshotError(env: CommanderTestEnv): Promise<void> {
-  snapshotCommand(env.program);
-  const exitCode = await runSnapshotCommand(env);
-  expect(exitCode).toBe(1);
-  expect(console.error).toHaveBeenCalledWith(
-    expect.stringContaining('Failed to get snapshot'),
-    expect.any(Error)
-  );
+async function snapshot(program: Command, ...args: string[]): Promise<string> {
+  expect(await executeCommandAndGetExitCode(program, ['snapshot', ...args])).toBe(0);
+  return printed('log');
 }
 
 describe('snapshot command', () => {
   let env: CommanderTestEnv;
-  const mockTreeHash = 'abc123def456789012345678901234567890abcd';
+  let repo: LedgerRepo;
+  let hash: TreeHashResult;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    repo = setupLedgerRepo();
+    hash = await getGitTreeHash();
     env = setupCommanderTest();
-    setupHistoryMocks(mockTreeHash);
+    snapshotCommand(env.program);
   });
 
   afterEach(() => {
     env.cleanup();
-    vi.restoreAllMocks();
+    repo.cleanup();
   });
 
-  describe('command registration', () => {
-    it('should register snapshot command with correct name', () => {
-      snapshotCommand(env.program);
-
-      const commands = env.program.commands;
-      const snapshotCmd = commands.find(cmd => cmd.name() === 'snapshot');
-
-      expect(snapshotCmd).toBeDefined();
-      expect(snapshotCmd?.description()).toBe('Show current worktree snapshot and recovery instructions');
-    });
-
-    it('should register --verbose option', () => {
-      snapshotCommand(env.program);
-
-      const snapshotCmd = env.program.commands.find(cmd => cmd.name() === 'snapshot');
-      const options = snapshotCmd?.options;
-
-      expect(options?.some(opt => opt.flags === '-v, --verbose')).toBe(true);
-    });
+  it('should register the command with --verbose', () => {
+    const command = getCommandByName(env.program, 'snapshot');
+    expect(command?.description()).toBe('Show current worktree snapshot and recovery instructions');
+    expect(command?.options.map(({ flags }) => flags)).toEqual(['-v, --verbose']);
   });
 
-  describe('snapshot display', () => {
-    it('should display snapshot hash', async () => {
-      snapshotCommand(env.program);
-      const exitCode = await runSnapshotCommand(env);
-      expect(exitCode).toBe(0);
-      expect(getLogOutput().some(call => call.includes(mockTreeHash))).toBe(true);
-    });
-
-    it('should show "Validation Status: Not yet validated" when no history', async () => {
-      snapshotCommand(env.program);
-      const exitCode = await runSnapshotCommand(env);
-      expect(exitCode).toBe(0);
-      expect(getLogOutput().some(call => call.includes('Validation Status:') && call.includes('Not yet validated'))).toBe(true);
-    });
-
-    it('should show recovery instructions', async () => {
-      snapshotCommand(env.program);
-      const exitCode = await runSnapshotCommand(env);
-      expect(exitCode).toBe(0);
-
-      const output = getLogOutput();
-      expect(output.some(call => call.includes('Recovery Instructions'))).toBe(true);
-      expect(output.some(call => call.includes('git ls-tree'))).toBe(true);
-      expect(output.some(call => call.includes('git show'))).toBe(true);
-      expect(output.some(call => call.includes('git read-tree'))).toBe(true);
-    });
+  it('should show the tree hash and how to recover files from it', async () => {
+    const output = await snapshot(env.program);
+    expect(output).toContain(`Snapshot: ${hash.hash}`);
+    expect(output).toContain('Validation Status: Not yet validated');
+    for (const command of ['git ls-tree', 'git show', 'git read-tree']) expect(output).toContain(command);
+    expect(output).not.toContain('What is a snapshot?');
   });
 
-  describe('validation status display', () => {
-    it('should show "Validation Status: ✅ Passed" when validation passed', async () => {
-      await expectValidationStatus(env, true, 'Passed');
-
-      const output = getLogOutput();
-      expect(output.some(call => call.includes('Last validated:'))).toBe(true);
-    });
-
-    it('should show "Validation Status: ❌ Failed" and suggest running state when validation failed', async () => {
-      await expectValidationStatus(env, false, 'Failed');
-
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('state'));
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('detailed error information'));
-    });
-
-    it('should use program name in state suggestion', async () => {
-      vi.mocked(hasHistoryForTree).mockResolvedValue(true);
-      vi.mocked(readHistoryNote).mockResolvedValue(createMockHistory(false));
-
-      env.program.name('vv');
-      snapshotCommand(env.program);
-      const exitCode = await runSnapshotCommand(env);
-      expect(exitCode).toBe(0);
-      expect(getLogOutput().some(call => call.includes("'vv state'"))).toBe(true);
-    });
+  it('should explain snapshots with --verbose', async () => {
+    expect(await snapshot(env.program, '--verbose')).toContain('What is a snapshot?');
   });
 
-  describe('verbose mode', () => {
-    it('should show additional information in verbose mode', async () => {
-      snapshotCommand(env.program);
-      const exitCode = await runSnapshotCommand(env, ['snapshot', '--verbose']);
-      expect(exitCode).toBe(0);
-
-      const output = getLogOutput();
-      expect(output.some(call => call.includes('Additional Information'))).toBe(true);
-      expect(output.some(call => call.includes('What is a snapshot?'))).toBe(true);
-      expect(output.some(call => call.includes('When are snapshots created?'))).toBe(true);
-    });
+  it('should show the newest record as passed, with its suite', async () => {
+    seedNote(hash.hash, createRecord(hash, 'default', { lint: 'failed' }), createRecord(hash, 'commit', { lint: 'passed' }));
+    const output = await snapshot(env.program);
+    expect(output).toMatch(/Validation Status: .*✅ Passed/);
+    expect(output).toMatch(/Last validated: .* \(suite commit\)/);
+    expect(output).not.toContain('detailed error information');
   });
 
-  describe('error handling', () => {
-    it('should handle getGitTreeHash errors gracefully', async () => {
-      vi.mocked(getGitTreeHash).mockRejectedValue(new Error('Git tree hash failed'));
-      await expectSnapshotError(env);
-    });
-
-    it('should handle readHistoryNote errors gracefully', async () => {
-      vi.mocked(hasHistoryForTree).mockResolvedValue(true);
-      vi.mocked(readHistoryNote).mockRejectedValue(new Error('Failed to read history'));
-      await expectSnapshotError(env);
-    });
+  it('should show the newest record as failed, with the state command of its suite', async () => {
+    seedNote(hash.hash, createRecord(hash, 'default', { lint: 'passed' }), createRecord(hash, 'commit', { lint: 'failed' }));
+    const output = await snapshot(env.program);
+    expect(output).toMatch(/Validation Status: .*❌ Failed/);
+    expect(output).toMatch(/Run '\S+ state --suite commit' for detailed error information/);
   });
 
-  describe('exit codes', () => {
-    it('should exit with code 0 on success', async () => {
-      snapshotCommand(env.program);
-      const exitCode = await runSnapshotCommand(env);
-      expect(exitCode).toBe(0);
-    });
+  it.each([
+    ['a pass that was withheld', (): Parameters<typeof seedNote>[1] => createRecord(hash, 'default', {}, { passesWithheld: 'tree-changed' }), 'passes not recorded: tree-changed'],
+    ['a line it cannot read', () => 'no record', 'not readable by this version: not-json'],
+    ['a note it cannot read', () => Buffer.from([0x7b, 0xc3, 0x28]), 'not readable by this version: not-utf8'],
+  ])('should not show %s as passed', async (_what, line, reason) => {
+    seedNote(hash.hash, line() as string);
+    const output = await snapshot(env.program);
+    expect(output).toMatch(/Validation Status: .*❔ Not verified/);
+    expect(output).toContain(reason);
+    expect(output).not.toContain('Passed');
+  });
 
-    it('should exit with code 1 on error', async () => {
-      vi.mocked(getGitTreeHash).mockRejectedValue(new Error('Git tree hash failed'));
-      snapshotCommand(env.program);
+  it('should still show how to recover files when the ledger cannot be read', async () => {
+    // A directory where the note should be
+    const directory = (name: string, oid: string): string => mkTree([{ mode: '040000', type: 'tree', oid, name }]);
+    const top = directory(hash.hash.slice(0, 2), directory(hash.hash.slice(2), mkTree([])));
+    updateRefCas(LEDGER_REF, commitTree(top, 'damaged'), null, 'damaged');
 
-      const exitCode = await runSnapshotCommand(env);
-      expect(exitCode).toBe(1);
-    });
+    const output = await snapshot(env.program);
+
+    expect(output).toMatch(/Validation Status: .*❔ Not verified \(the ledger could not be read: /);
+    expect(output).toContain('git read-tree');
+    expect(output).not.toContain('Passed');
+  });
+
+  it('should exit 1 when git cannot hash the tree', async () => {
+    writeFileSync(join(repo.dir, '.git', 'index'), 'damaged');
+    expect(await executeCommandAndGetExitCode(env.program, ['snapshot'])).toBe(1);
   });
 });

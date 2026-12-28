@@ -20,11 +20,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { runDoctor, type DoctorCheckResult } from '../../src/commands/doctor.js';
 import { checkSync } from '../../src/commands/generate-workflow.js';
-import { loadConfig, findConfigPath, loadConfigWithErrors } from '../../src/utils/config-loader.js';
+import { findConfigPath, loadConfigWithErrors } from '../../src/utils/config-loader.js';
 import {
   mockDoctorEnvironment,
   mockDoctorFileSystem,
   mockDoctorGit,
+  mockLoadedConfig,
   findCheck,
   assertCheck,
   assertAllPackageManagerCommands
@@ -34,7 +35,6 @@ import {
 vi.mock('fs', () => ({
   existsSync: vi.fn(),
   readFileSync: vi.fn(() => 'npm run pre-commit'), // Mock pre-commit hook content
-  readdirSync: vi.fn(() => []), // Mock empty directory for template discovery
 }));
 
 vi.mock('child_process', async () => {
@@ -99,6 +99,18 @@ vi.mock('@vibe-validate/git', async () => {
 
 vi.mock('../../src/utils/config-loader.js');
 vi.mock('../../src/commands/generate-workflow.js');
+vi.mock('../../src/utils/template-discovery.js', () => ({ formatTemplateList: () => ['minimal.yaml'] }));
+// They read a real repository: doctor-repository-checks.test.ts
+vi.mock('../../src/utils/doctor-repository-checks.js', () => {
+  const passed = (name: string) => ({ name, passed: true, message: 'ok' });
+  return {
+    CHECK_CI_SUITE: 'CI suite',
+    checkCiSuite: () => passed('CI suite'),
+    checkLedger: () => passed('Validation history'),
+    checkOldHistory: () => passed('Validation history from 0.20 or older'),
+    checkSubmodules: async () => passed('Submodule state'),
+  };
+});
 
 /** @deprecated State file deprecated in v0.12.0 - validation now uses git notes */
 const DEPRECATED_STATE_FILE = '.vibe-validate-state.yaml';
@@ -142,17 +154,17 @@ async function mockCliBuildSyncFs(sourcePackage: { name: string; version: string
     }
     return 'npm run pre-commit';
   });
-  vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+  mockLoadedConfig(mockConfig);
 }
 
 /**
- * Setup all doctor mocks with defaults and configure loadConfig/checkSync
+ * Setup all doctor mocks with defaults and configure the config and checkSync
  */
 async function mockDoctorDefaults() {
   await mockDoctorFileSystem();
   await mockDoctorGit();
   await mockDoctorEnvironment();
-  vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+  mockLoadedConfig(mockConfig);
   vi.mocked(checkSync).mockReturnValue({ inSync: true });
 }
 
@@ -160,6 +172,7 @@ describe('doctor command', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockLoadedConfig(null);
   });
 
   afterEach(() => {
@@ -181,20 +194,20 @@ describe('doctor command', () => {
           },
         },
       };
-      vi.mocked(loadConfig).mockResolvedValue(configWithDepCheck);
+      mockLoadedConfig(configWithDepCheck);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
 
       expect(result.allPassed).toBe(true);
-      expect(result.checks).toHaveLength(20);
+      expect(result.checks).toHaveLength(22);
       expect(result.checks.every(c => c.passed)).toBe(true);
     });
 
     it('should detect Node.js version too old', async () => {
       await mockDoctorEnvironment({}, { nodeVersion: 'v18.0.0' });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
@@ -219,7 +232,7 @@ describe('doctor command', () => {
       });
 
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -232,7 +245,7 @@ describe('doctor command', () => {
     it('should detect missing configuration file', async () => {
       vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
       vi.mocked(existsSync).mockReturnValue(false); // No config file
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -242,10 +255,10 @@ describe('doctor command', () => {
       });
     });
 
-    it('should detect missing configuration file', async () => {
+    it('should suggest a config template when there is no config', async () => {
       vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(null); // Config failed to load
+      mockLoadedConfig(null); // Config failed to load
       vi.mocked(findConfigPath).mockReturnValue(null); // No config file found
 
       const result = await runDoctor({ verbose: true });
@@ -257,30 +270,9 @@ describe('doctor command', () => {
       });
     });
 
-    it('should detect invalid configuration file with helpful guidance', async () => {
-      vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
-      vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(null); // Config failed validation
-      vi.mocked(findConfigPath).mockReturnValue('/path/to/vibe-validate.config.yaml'); // File exists but invalid
-      vi.mocked(loadConfigWithErrors).mockResolvedValue({
-        config: null,
-        errors: null,
-        filePath: '/path/to/vibe-validate.config.yaml'
-      });
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Configuration valid', {
-        passed: false,
-        messageContains: 'Found vibe-validate.config.yaml but it contains validation errors',
-        suggestionContains: ['configuration docs', 'JSON Schema', 'Example']
-      });
-    });
-
     it('should show specific validation errors when available', async () => {
       vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(null); // Config failed validation
       vi.mocked(findConfigPath).mockReturnValue('/path/to/vibe-validate.config.yaml');
       vi.mocked(loadConfigWithErrors).mockResolvedValue({
         config: null,
@@ -306,7 +298,6 @@ describe('doctor command', () => {
       vi.mocked(existsSync).mockImplementation((path: string) =>
         path.toString() !== DEPRECATED_STATE_FILE
       );
-      vi.mocked(loadConfig).mockResolvedValue(null); // Config failed validation
       vi.mocked(findConfigPath).mockReturnValue('/path/to/vibe-validate.config.yaml');
       vi.mocked(loadConfigWithErrors).mockResolvedValue({
         config: null,
@@ -317,8 +308,7 @@ describe('doctor command', () => {
       // Use verbose mode to see all checks
       const result = await runDoctor({ verbose: true });
 
-      // Verify that all 16 checks ran (not just the config check)
-      expect(result.checks).toHaveLength(20);
+      expect(result.checks).toHaveLength(22);
 
       // Config check should fail
       assertCheck(result, 'Configuration valid', {
@@ -332,10 +322,10 @@ describe('doctor command', () => {
       assertCheck(result, 'Git installed', { passed: true });
       assertCheck(result, 'Git repository', { passed: true });
 
-      // Summary should show 19/20 passed (only config check fails)
+      // Only the config check fails
       expect(result.allPassed).toBe(false);
-      expect(result.totalChecks).toBe(20);
-      expect(result.passedChecks).toBe(19);
+      expect(result.totalChecks).toBe(22);
+      expect(result.passedChecks).toBe(21);
     });
 
     it('should detect not in git repository', async () => {
@@ -346,7 +336,7 @@ describe('doctor command', () => {
       vi.mocked(isGitRepository).mockReturnValue(false);
 
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -359,7 +349,7 @@ describe('doctor command', () => {
     it('should detect workflow out of sync', async () => {
       vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       // Mock checkSync to return out of sync
       vi.mocked(checkSync).mockReturnValue({ inSync: false, diff: 'Out of sync' });
@@ -381,7 +371,7 @@ describe('doctor command', () => {
         ...mockConfig,
         ci: { disableWorkflowCheck: true }
       };
-      vi.mocked(loadConfig).mockResolvedValue(configWithDisabled);
+      mockLoadedConfig(configWithDisabled);
 
       // Mock checkSync to return out of sync (but should be ignored)
       vi.mocked(checkSync).mockReturnValue({ inSync: false, diff: 'Out of sync' });
@@ -399,7 +389,7 @@ describe('doctor command', () => {
       await mockDoctorEnvironment({}, { nodeVersion: 'v18.0.0' });
 
       vi.mocked(existsSync).mockReturnValue(false); // No config
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -417,7 +407,7 @@ describe('doctor command', () => {
       });
 
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -458,12 +448,12 @@ describe('doctor command', () => {
       await mockDoctorFileSystem({ gitignoreContent: `${DEPRECATED_STATE_FILE}\n` });
       await mockDoctorEnvironment();
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
 
-      expect(result.checks).toHaveLength(20);
+      expect(result.checks).toHaveLength(22);
       expect(result.verboseMode).toBe(true);
     });
 
@@ -480,7 +470,7 @@ describe('doctor command', () => {
           },
         },
       };
-      vi.mocked(loadConfig).mockResolvedValue(configWithDepCheck);
+      mockLoadedConfig(configWithDepCheck);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: false });
@@ -497,7 +487,7 @@ describe('doctor command', () => {
     it('should show only failing checks in non-verbose mode', async () => {
       await mockDoctorEnvironment({}, { nodeVersion: 'v18.0.0' });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: false });
@@ -516,14 +506,14 @@ describe('doctor command', () => {
       await mockDoctorFileSystem({ gitignoreContent: `${DEPRECATED_STATE_FILE}\n` });
       await mockDoctorEnvironment({}, { nodeVersion: 'v18.0.0' });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
 
       // Verbose mode should show ALL 16 checks (including passing ones)
       expect(result.verboseMode).toBe(true);
-      expect(result.checks).toHaveLength(20); // All checks
+      expect(result.checks).toHaveLength(22); // All checks
       expect(result.allPassed).toBe(false); // Has failures
 
       const failedChecks = result.checks.filter(c => !c.passed);
@@ -569,7 +559,7 @@ describe('doctor command', () => {
 
       await mockDoctorFileSystem();
       await mockDoctorEnvironment();
-      vi.mocked(loadConfig).mockResolvedValue(configWithDisabledHook);
+      mockLoadedConfig(configWithDisabledHook);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
@@ -588,7 +578,7 @@ describe('doctor command', () => {
         const isPreCommitHook = pathStr.includes('.husky/pre-commit') || pathStr.includes(String.raw`.husky\pre-commit`);
         return !isPreCommitHook;
       });
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig); // Default: hooks.preCommit.enabled = true
+      mockLoadedConfig(mockConfig); // Default: hooks.preCommit.enabled = true
 
       const result = await runDoctor({ verbose: true });
 
@@ -625,7 +615,7 @@ describe('doctor command', () => {
           },
         },
       };
-      vi.mocked(loadConfig).mockResolvedValue(configWithDepCheck);
+      mockLoadedConfig(configWithDepCheck);
 
       const result = await runDoctor({ verbose: true });
 
@@ -648,7 +638,7 @@ describe('doctor command', () => {
         return 'npm run pre-commit' as any; // Pre-commit hook runs via npm
       });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -670,7 +660,7 @@ describe('doctor command', () => {
         return 'pnpm pre-commit' as any; // Pre-commit hook runs via pnpm
       });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -684,7 +674,7 @@ describe('doctor command', () => {
       const { readFileSync } = await import('node:fs');
       vi.mocked(readFileSync).mockReturnValue('npm test\nnpm run lint\nnpm run format' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -701,7 +691,7 @@ describe('doctor command', () => {
         throw new Error('EACCES: permission denied');
       });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -726,7 +716,7 @@ describe('doctor command', () => {
 
       vi.mocked(readFileSync).mockReturnValue('npm run custom-hook' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(configWithCustomCommand);
+      mockLoadedConfig(configWithCustomCommand);
 
       const result = await runDoctor({ verbose: true });
 
@@ -750,7 +740,7 @@ describe('doctor command', () => {
       await mockDoctorGit();
       await mockDoctorEnvironment();
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
     });
 
@@ -791,7 +781,7 @@ describe('doctor command', () => {
 
   describe('gitignore state file check', () => {
     beforeEach(() => {
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
     });
 
@@ -882,7 +872,7 @@ describe('doctor command', () => {
         return true;
       });
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
@@ -902,7 +892,7 @@ describe('doctor command', () => {
         if (path.toString() === 'vibe-validate.config.js') return false;
         return true;
       });
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -921,9 +911,7 @@ describe('doctor command', () => {
     it('should pass when using YAML format', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue({
-        validation: { phases: [] },
-      } as any);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -938,7 +926,7 @@ describe('doctor command', () => {
       vi.mocked(existsSync).mockImplementation((path: string) =>
         path.toString() !== 'vibe-validate.config.yaml'
       );
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -965,7 +953,7 @@ describe('doctor command', () => {
 
       vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfigNoScanning);
+      mockLoadedConfig(mockConfigNoScanning);
 
       const result = await runDoctor({ verbose: true });
 
@@ -994,7 +982,7 @@ describe('doctor command', () => {
         'gitleaks --version': 'v8.18.0'
       });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfigWithScanning);
+      mockLoadedConfig(mockConfigWithScanning);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1028,7 +1016,7 @@ describe('doctor command', () => {
           'gitleaks --version': new Error('Command not found')
         });
         vi.mocked(existsSync).mockReturnValue(true);
-        vi.mocked(loadConfig).mockResolvedValue(mockConfigWithScanning);
+        mockLoadedConfig(mockConfigWithScanning);
 
         const result = await runDoctor({ verbose: true });
 
@@ -1061,7 +1049,7 @@ describe('doctor command', () => {
 
       vi.mocked(execSync).mockReturnValue('v22.0.0' as any);
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfigNoHooks);
+      mockLoadedConfig(mockConfigNoHooks);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1091,7 +1079,7 @@ describe('doctor command', () => {
         'detect-secrets --version': '1.4.0'
       });
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfigDetectSecrets);
+      mockLoadedConfig(mockConfigDetectSecrets);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1101,137 +1089,6 @@ describe('doctor command', () => {
       // Custom tools (detect-secrets) are categorized as secretlint by autodetect
       expect(secretCheck.message).toContain('Secret scanning enabled');
       expect(secretCheck.message).toMatch(/gitleaks|secretlint/);
-    });
-  });
-
-  describe('validation history format detection', () => {
-    /**
-     * TDD Tests for correct validation history format detection
-     *
-     * CONTEXT: The doctor command checks for legacy validation history format.
-     *
-     * FORMATS:
-     * - PRE-v0.15.0 (OLD/DEPRECATED): refs/notes/vibe-validate/runs/* (plural "runs")
-     * - v0.15.0+ (CURRENT): refs/notes/vibe-validate/validate (validation history)
-     * - v0.15.0+ (CURRENT): refs/notes/vibe-validate/run/{tree}/{key} (run cache)
-     *
-     * The doctor should ONLY warn if the OLD "runs" namespace exists.
-     * It should NOT warn about the current "validate" or "run" refs.
-     */
-
-    beforeEach(async () => {
-      // Setup common mocks for all validation history tests
-      const { readFileSync } = await import('node:fs');
-      vi.mocked(readFileSync).mockImplementation((path: any) => {
-        if (path.toString().includes('package.json')) {
-          return JSON.stringify({ version: '0.17.0' }) as any;
-        }
-        if (path.toString().includes('.gitignore')) {
-          return 'node_modules\ndist\n' as any;
-        }
-        return 'npx vibe-validate pre-commit' as any;
-      });
-
-      vi.mocked(existsSync).mockImplementation((path: string) => {
-        if (path.toString() === DEPRECATED_STATE_FILE) return false;
-        if (path.toString() === 'vibe-validate.config.yaml') return true;
-        return true;
-      });
-
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
-    });
-
-    it('should PASS when only current validation history format exists (refs/notes/vibe-validate/validate)', async () => {
-      // ARRANGE: Mock git commands to show CURRENT format only (no old refs)
-      await mockDoctorGit({
-        validationHistoryRefs: []  // No old format refs
-      });
-      await mockDoctorEnvironment({}, { vibeVersion: '0.17.0' });
-
-      // ACT
-      const result = await runDoctor({ verbose: true });
-
-      // ASSERT
-      assertCheck(result, 'Validation history migration', {
-        passed: true,
-        messageContains: 'Using current validation history format'
-      });
-      const migrationCheck = findCheck(result, 'Validation history migration');
-      expect(migrationCheck.suggestion).toBeUndefined();
-    });
-
-    it('should PASS when only run cache exists (refs/notes/vibe-validate/run/*)', async () => {
-      // ARRANGE: Mock git commands to show run cache only
-      await mockDoctorGit({
-        validationHistoryRefs: [],  // No old format refs
-        runCacheRefs: ['refs/notes/vibe-validate/run/tree123/key456']
-      });
-      await mockDoctorEnvironment({}, { vibeVersion: '0.17.0' });
-
-      // ACT
-      const result = await runDoctor({ verbose: true });
-
-      // ASSERT
-      assertCheck(result, 'Validation history migration', {
-        passed: true,
-        messageContains: 'Using current validation history format'
-      });
-      const migrationCheck = findCheck(result, 'Validation history migration');
-      expect(migrationCheck.suggestion).toBeUndefined();
-    });
-
-    it('should automatically clean up OLD format when it exists (refs/notes/vibe-validate/runs)', async () => {
-      // Setup git mocks with old validation history refs
-      await mockDoctorGit({
-        validationHistoryRefs: ['refs/notes/vibe-validate/runs']
-      });
-      // Setup environment mocks
-      await mockDoctorEnvironment({}, { vibeVersion: '0.17.0' });
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Validation history migration', {
-        passed: true,
-        messageContains: 'Automatically removed old validation history format (pre-v0.15.0)'
-      });
-      const migrationCheck = findCheck(result, 'Validation history migration');
-      expect(migrationCheck.suggestion).toBeUndefined();
-    });
-
-    it('should PASS when no git notes exist at all', async () => {
-      // Setup git mocks with no refs
-      await mockDoctorGit({
-        validationHistoryRefs: []
-      });
-      await mockDoctorEnvironment({}, { vibeVersion: '0.17.0' });
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Validation history migration', {
-        passed: true,
-        messageContains: 'Using current validation history format'
-      });
-      const migrationCheck = findCheck(result, 'Validation history migration');
-      expect(migrationCheck.suggestion).toBeUndefined();
-    });
-
-    it('should handle git command errors gracefully', async () => {
-      // Setup git mocks to throw errors
-      await mockDoctorGit({
-        customCommands: {
-          'for-each-ref --format=%(refname) refs/notes/vibe-validate/runs': new Error('Git command failed')
-        }
-      });
-      await mockDoctorEnvironment({}, { vibeVersion: '0.17.0' });
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Validation history migration', {
-        passed: true,
-        messageContains: 'No validation history to migrate'
-      });
-      const migrationCheck = findCheck(result, 'Validation history migration');
-      expect(migrationCheck.suggestion).toBeUndefined();
     });
   });
 
@@ -1248,7 +1105,7 @@ describe('doctor command', () => {
 
       const result = await runDoctor({ verbose: true, versionChecker: mockVersionChecker });
 
-      expect(result.checks).toHaveLength(20);
+      expect(result.checks).toHaveLength(22);
       assertCheck(result, 'vibe-validate version', { passed: true });
     });
 
@@ -1270,7 +1127,7 @@ describe('doctor command', () => {
 
       expect(duration).toBeLessThan(5000); // Should be fast (<5s without network)
       assertCheck(result, 'vibe-validate version', { passed: true });
-      expect(result.checks).toHaveLength(20);
+      expect(result.checks).toHaveLength(22);
     });
   });
 
@@ -1282,7 +1139,7 @@ describe('doctor command', () => {
     it('should skip check when not in vibe-validate source tree', async () => {
       // Mock being in a different project (no packages/cli/package.json)
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1329,7 +1186,7 @@ describe('doctor command', () => {
     it('should handle malformed node version output', async () => {
       await mockDoctorEnvironment({}, { nodeVersion: 'invalid-version' });
       await mockDoctorFileSystem();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1342,7 +1199,7 @@ describe('doctor command', () => {
     it('should handle empty node version output', async () => {
       await mockDoctorEnvironment({}, { nodeVersion: '' });
       await mockDoctorFileSystem();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1355,7 +1212,7 @@ describe('doctor command', () => {
     it('should handle node version without "v" prefix and dots', async () => {
       await mockDoctorEnvironment({}, { nodeVersion: '22' });
       await mockDoctorFileSystem();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1401,56 +1258,6 @@ describe('doctor command', () => {
     });
   });
 
-  describe('checkConfigValid() - Exception handling', () => {
-    it('should handle unexpected exception during config validation', async () => {
-      await mockDoctorFileSystem();
-      await mockDoctorEnvironment();
-
-      vi.mocked(loadConfig).mockRejectedValue(new Error('YAML parser crashed: unexpected token'));
-      vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Configuration valid', {
-        passed: false,
-        messageContains: 'Found vibe-validate.config.yaml but it contains validation errors',
-        suggestionContains: 'Fix syntax/validation errors'
-      });
-    });
-
-    it('should handle config validation throwing TypeError', async () => {
-      await mockDoctorFileSystem();
-      await mockDoctorEnvironment();
-
-      vi.mocked(loadConfig).mockRejectedValue(new TypeError('Cannot read property of undefined'));
-      vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Configuration valid', {
-        passed: false,
-        messageContains: 'Found vibe-validate.config.yaml but it contains validation errors'
-      });
-    });
-  });
-
-  describe('checkPackageManager() - Config check failure', () => {
-    it('should gracefully skip package manager check when config processing throws', async () => {
-      await mockDoctorEnvironment();
-
-      vi.mocked(loadConfig).mockImplementation(() => {
-        throw new Error('Config processing crashed');
-      });
-
-      const result = await runDoctor({ verbose: true });
-
-      const pmCheck = findCheck(result, 'Package manager');
-      expect(pmCheck.passed).toBe(true);
-      expect(pmCheck.message).toContain('Skipped');
-      expect(pmCheck.message).toContain('no config');
-    });
-  });
-
   describe('checkWorkflowSync() - Exception handling', () => {
     it('should handle exception when checking workflow sync', async () => {
       await mockDoctorFileSystem();
@@ -1458,7 +1265,7 @@ describe('doctor command', () => {
 
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockImplementation(() => {
         throw new Error('YAML parse error in workflow file');
       });
@@ -1488,7 +1295,7 @@ describe('doctor command', () => {
 
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       await mockDoctorEnvironment();
 
       const result = await runDoctor({ verbose: true });
@@ -1513,7 +1320,7 @@ describe('doctor command', () => {
       process.env.VV_CONTEXT = 'local';
       await mockDoctorFileSystem({ packageVersion: '0.9.10' });
       await mockDoctorEnvironment();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true, versionChecker: mockOutdatedChecker });
 
@@ -1535,7 +1342,7 @@ describe('doctor command', () => {
       process.env.VV_CONTEXT = 'global';
       await mockDoctorFileSystem({ packageVersion: '0.9.10' });
       await mockDoctorEnvironment();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true, versionChecker: mockOutdatedChecker });
 
@@ -1557,7 +1364,7 @@ describe('doctor command', () => {
       process.env.VV_CONTEXT = 'dev';
       await mockDoctorFileSystem({ packageVersion: '0.9.10' });
       await mockDoctorEnvironment();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true, versionChecker: mockOutdatedChecker });
 
@@ -1606,32 +1413,6 @@ describe('doctor command', () => {
     });
   });
 
-  describe('checkHistoryHealth() - Exception handling', () => {
-    it('should handle validation history health check throwing error', async () => {
-      await mockDoctorFileSystem();
-      await mockDoctorEnvironment();
-      await mockDoctorGit();
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
-
-      // Import and mock the history health check function dynamically
-      const historyModule = await import('@vibe-validate/history');
-      const mockCheckHealth = vi.spyOn(historyModule, 'checkHistoryHealth');
-      mockCheckHealth.mockRejectedValue(
-        new Error('Git notes corrupted: invalid object format')
-      );
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Validation history', {
-        passed: true,
-        messageContains: 'History unavailable'
-      });
-      expect(findCheck(result, 'Validation history').message).toContain('Git notes corrupted');
-
-      mockCheckHealth.mockRestore();
-    });
-  });
-
   describe('checkRemoteMainBranch() - Network failures', () => {
     it('should handle network error when checking remote branch', async () => {
       await mockDoctorFileSystem();
@@ -1654,7 +1435,7 @@ describe('doctor command', () => {
       });
 
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1685,7 +1466,7 @@ describe('doctor command', () => {
       });
 
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1723,7 +1504,7 @@ describe('doctor command', () => {
           }
         }
       };
-      vi.mocked(loadConfig).mockResolvedValue(configWithScanning);
+      mockLoadedConfig(configWithScanning);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1748,7 +1529,7 @@ describe('doctor command', () => {
       };
 
       await mockDoctorDefaults();
-      vi.mocked(loadConfig).mockResolvedValue(configWithoutDepCheck);
+      mockLoadedConfig(configWithoutDepCheck);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1770,7 +1551,7 @@ describe('doctor command', () => {
       };
 
       await mockDoctorDefaults();
-      vi.mocked(loadConfig).mockResolvedValue(configWithUndefinedRunOn);
+      mockLoadedConfig(configWithUndefinedRunOn);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1792,7 +1573,7 @@ describe('doctor command', () => {
       };
 
       await mockDoctorDefaults();
-      vi.mocked(loadConfig).mockResolvedValue(configWithValidate);
+      mockLoadedConfig(configWithValidate);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1813,7 +1594,7 @@ describe('doctor command', () => {
       };
 
       await mockDoctorDefaults();
-      vi.mocked(loadConfig).mockResolvedValue(configWithPreCommit);
+      mockLoadedConfig(configWithPreCommit);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1834,7 +1615,7 @@ describe('doctor command', () => {
       };
 
       await mockDoctorDefaults();
-      vi.mocked(loadConfig).mockResolvedValue(configWithDisabled);
+      mockLoadedConfig(configWithDisabled);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1846,7 +1627,7 @@ describe('doctor command', () => {
 
     it('should skip check when no config is loaded', async () => {
       await mockDoctorDefaults();
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1877,7 +1658,7 @@ describe('doctor command', () => {
       });
 
       vi.mocked(findConfigPath).mockReturnValue(null); // No config
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1904,7 +1685,7 @@ describe('doctor command', () => {
       });
 
       vi.mocked(findConfigPath).mockReturnValue(null);
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      mockLoadedConfig(null);
 
       const result = await runDoctor({ verbose: true });
 
@@ -1923,8 +1704,7 @@ describe('doctor command', () => {
     it('should skip workflow check when config is invalid', async () => {
       await mockDoctorEnvironment();
 
-      vi.mocked(findConfigPath).mockReturnValue(null);
-      vi.mocked(loadConfig).mockResolvedValue(null);
+      vi.mocked(loadConfigWithErrors).mockResolvedValue({ config: null, errors: ['git: Required'], filePath: '/repo/vibe-validate.config.yaml' });
       vi.mocked(existsSync).mockImplementation((path: string) => {
         const pathStr = path.toString();
         if (pathStr.includes('.github/workflows/validate.yml')) return true;
@@ -1937,8 +1717,11 @@ describe('doctor command', () => {
       assertCheck(result, 'Configuration valid', { passed: false });
       assertCheck(result, 'GitHub Actions workflow', {
         passed: true,
-        messageContains: 'Skipped (no config)'
+        messageContains: 'Skipped (the config is invalid)'
       });
+      // Not "no config", and no advice about a hook the config may have disabled
+      expect(result.checks.filter(({ message }) => message.includes('no config'))).toEqual([]);
+      assertCheck(result, 'Pre-commit hook', { passed: true, messageContains: 'Skipped (the config is invalid)' });
     });
 
     it('should check workflow when config is valid', async () => {
@@ -1949,7 +1732,7 @@ describe('doctor command', () => {
         return path.toString().includes('.github/workflows/validate.yml') || true;
       });
       vi.mocked(findConfigPath).mockReturnValue('vibe-validate.config.yaml');
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
+      mockLoadedConfig(mockConfig);
       vi.mocked(checkSync).mockReturnValue({ inSync: true });
 
       const result = await runDoctor({ verbose: true });
@@ -1959,42 +1742,6 @@ describe('doctor command', () => {
         passed: true,
         messageContains: 'in sync'
       });
-    });
-  });
-
-  describe('Integration: Cache migration + history health together', () => {
-    it('should handle both legacy cache migration and large history', async () => {
-      await mockDoctorFileSystem();
-      await mockDoctorEnvironment();
-      await mockDoctorGit({
-        validationHistoryRefs: ['refs/notes/vibe-validate/runs'], // Old format
-        runCacheRefs: [] // No new cache
-      });
-      vi.mocked(loadConfig).mockResolvedValue(mockConfig);
-
-      // Import and mock the history health check function dynamically
-      const historyModule = await import('@vibe-validate/history');
-      const mockCheckHealth = vi.spyOn(historyModule, 'checkHistoryHealth');
-      mockCheckHealth.mockResolvedValue({
-        totalNotes: 500,
-        oldNotesCount: 450,
-        shouldWarn: true,
-        message: '500 tree hashes tracked, 450 can be cleaned up'
-      } as any);
-
-      const result = await runDoctor({ verbose: true });
-
-      assertCheck(result, 'Validation history migration', {
-        passed: true,
-        messageContains: 'Automatically removed'
-      });
-
-      assertCheck(result, 'Validation history', {
-        passed: true,
-        messageContains: '500 tree hashes tracked'
-      });
-
-      mockCheckHealth.mockRestore();
     });
   });
 

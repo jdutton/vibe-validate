@@ -348,7 +348,7 @@ describe('bin.ts - CLI entry point', () => {
       // entries don't share an object-literal structure that CPD can slide-match.
       type SubHelpRow = readonly [header: string, contains: readonly string[]];
       const subcommandHelpCases: Record<typeof subcommands[number], SubHelpRow> = {
-        'history': ['# history Command Reference', ['> View and manage validation history stored in git notes', '## Overview', '## Subcommands', '### `list` - List validation history', '### `show` - Show detailed history for a tree hash', '### `prune` - Remove old validation history', '### `health` - Check history health', '## Storage Details', '## Exit Codes', '## Common Workflows', '## Integration with CI']],
+        'history': ['# history Command Reference', ['> View and manage validation history stored in git', '## Overview', '## Subcommands', '### `list` - List validation history', '### `show` - Show detailed history for a tree hash', '### `prune` - Remove old validation history', '### `health` - Check history health', '## Storage Details', '## Exit Codes', '## Common Workflows', '## Integration with CI']],
         'validate': ['# validate Command Reference', ['> Run validation with git tree hash caching', '## Overview', '## How It Works', '## Options', '## Exit Codes', '## Caching Behavior']],
         'init': ['# init Command Reference', ['> Initialize vibe-validate configuration', '## Templates', '## Pre-commit Hook Setup']],
         'state': ['# state Command Reference', ['> View current validation state', '## Overview', '## When to Use']],

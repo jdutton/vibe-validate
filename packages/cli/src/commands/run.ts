@@ -151,7 +151,7 @@ export function runCommand(program: Command): void {
 
         // Handle --check flag (cache status check only)
         if (actualOptions.check) {
-          const cachedResult = await tryGetCachedResult(await findCacheSlot(commandString, actualOptions.cwd));
+          const cachedResult = await tryGetCachedResult(findCacheSlot(await hashTree(), commandString, actualOptions.cwd));
           if (cachedResult) {
             // Cache hit - output cached result and exit with code 0
             process.stdout.write('---\n');
@@ -172,15 +172,16 @@ export function runCommand(program: Command): void {
 
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || is correct here: force flag can be explicitly false, and we need to check env var as fallback
         const shouldForce = actualOptions.force || process.env.VV_FORCE_EXECUTION === '1';
-        // Hashed once, before the command runs: the lookup, the store and the
-        // removal all use this key
-        const slot = await findCacheSlot(commandString, actualOptions.cwd);
+        // Hashed once, before the command runs: the lookup, the store, the
+        // removal and the result all name this tree
+        const tree = await hashTree();
+        const slot = findCacheSlot(tree, commandString, actualOptions.cwd);
         // Try cache first (a forced run skips it)
         const cachedResult = shouldForce ? null : await tryGetCachedResult(slot);
         if (cachedResult) {
           result = cachedResult;
         } else {
-          const executeResult = await stoppingOnSignals(() => executeAndExtract(commandString, actualOptions.cwd));
+          const executeResult = await stoppingOnSignals(() => executeAndExtract(commandString, tree?.hash ?? `nogit-${Date.now()}`, actualOptions.cwd));
           result = executeResult.result;
           context = executeResult.context;
 
@@ -322,18 +323,33 @@ interface CacheSlot {
   refPath: NotesRef;
 }
 
-/**
- * Find the cache slot for a command on the current tree
- * Returns null if not in a git repository, or if the tree cannot be hashed
- */
-async function findCacheSlot(commandString: string, explicitCwd?: string): Promise<CacheSlot | null> {
+/** Hash the working tree; null when git cannot, and the command then runs without the cache */
+async function hashTree(): Promise<TreeHashResult | null> {
   try {
-    const treeHashResult = await getGitTreeHash();
+    return await getGitTreeHash();
+  } catch (error) {
+    logWarning('cache', 'Tree hash failed - proceeding without the cache', error as Error);
+    return null;
+  }
+}
+
+/**
+ * Find the cache slot for a command on a tree
+ * Returns null outside a git repository, and when the tree or its submodules cannot be hashed
+ */
+function findCacheSlot(treeHashResult: TreeHashResult | null, commandString: string, explicitCwd?: string): CacheSlot | null {
+  if (!treeHashResult) return null;
+  try {
     const treeHash = treeHashResult.hash;
 
     // Skip caching if not in git repository
     if (treeHash === 'unknown') {
       logDebug('cache', 'Caching skipped: not in git repository');
+      return null;
+    }
+    // No key can say what the submodules hold
+    if (treeHashResult.submodules === 'unknown') {
+      logDebug('cache', `Caching skipped: submodule state unknown: ${treeHashResult.submoduleUnknownCause ?? 'no cause given'}`);
       return null;
     }
 
@@ -579,8 +595,10 @@ interface RunContext {
 
 /**
  * Execute a command and extract errors from its output
+ *
+ * @param treeHash - The tree the command runs on
  */
-async function executeAndExtract(commandString: string, explicitCwd?: string): Promise<{
+async function executeAndExtract(commandString: string, treeHash: string, explicitCwd?: string): Promise<{
   result: RunResult;
   context: RunContext;
 }> {
@@ -676,13 +694,8 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
       }, exitCode);
       const extraction = (exitCode !== 0 || rawExtraction.totalErrors > 0) ? rawExtraction : undefined;
 
-      // Without a tree hash, fall back to a time-based one
-      getGitTreeHash()
-        .then(treeHashResult => treeHashResult.hash)
-        .catch(() => `nogit-${Date.now()}`)
-        .then(async treeHash => {
-          const outputFiles = await writeRunOutputFiles(treeHash, stdout, stderr, combinedLines);
-
+      writeRunOutputFiles(treeHash, stdout, stderr, combinedLines)
+        .then((outputFiles) => {
           const result: RunResult = {
             command: commandString,
             exitCode,
@@ -705,15 +718,6 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
   });
 }
 
-/**
- * Infer a step name from the command for smart extraction
- *
- * Examples:
- * - "npx vitest" → "test"
- * - "npx tsc --noEmit" → "typecheck"
- * - "pnpm lint" → "lint"
- * - "pnpm --filter @pkg test" → "test"
- */
 /**
  * Merge nested YAML output with outer run metadata
  *

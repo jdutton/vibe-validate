@@ -2,124 +2,48 @@
  * History command - View and manage validation history
  */
 
-import { getGitTreeHash } from '@vibe-validate/git';
+import { LEDGER_REF, getGitTreeHash, lsTreeNames, verifyRef } from '@vibe-validate/git';
 import {
-  readHistoryNote,
-  getAllHistoryNotes,
-  getAllRunCacheForTree,
+  checkLedgerHealth,
+  deleteLedger,
   getAllRunCacheEntries,
-  pruneHistoryByAge,
-  pruneAllHistory,
-  pruneLegacyNotes,
+  getAllRunCacheForTree,
+  listLedgerNotes,
+  listOldRefs,
+  OLD_REF_IDLE_DAYS,
+  parseOlderThan,
+  parsePruneTree,
   pruneAllRunCache,
-  checkHistoryHealth,
-  type HistoryNote,
+  pruneLedgerByAge,
+  pruneLedgerTree,
+  readLedgerNoteForDisplay,
+  type DisplayNote,
+  type PruneOutcome,
   type RunCacheNote,
 } from '@vibe-validate/history';
 import { type Command } from 'commander';
-import { stringify as stringifyYaml } from 'yaml';
 
 import { getCommandName } from '../utils/command-name.js';
 import { findConfigPath } from '../utils/config-loader.js';
+import { messageOf } from '../utils/ledger-answer.js';
 import { inRepository } from '../utils/project-dir.js';
+import { describeRun, newestRun, runsOf, type RecordedRun } from '../utils/recorded-runs.js';
 import { cleanRunCacheEntries } from '../utils/tree-hash-output.js';
+import { describeWriteFailed } from '../utils/verdict.js';
+import { outputYamlDocument } from '../utils/yaml-output.js';
 
-// Type for flattened validation run with tree hash
-type ValidationRun = HistoryNote['runs'][0] & { treeHash: string };
+const FULL_TREE_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** As short as git itself accepts an abbreviated id */
+const SHORT_TREE_HASH = /^[0-9a-f]{4,63}$/;
 
-/**
- * Display error samples from extraction result
- *
- * @param extraction - The extraction result containing errors
- */
-function displayErrorSamples(extraction: RunCacheNote['extraction']): void {
-  if (!extraction || extraction.errors.length === 0) {
-    return;
+/** Run a subcommand on the repository around the current directory; an error is one line on stderr and exit 1. */
+async function run(doing: string, command: () => Promise<void>): Promise<void> {
+  try {
+    await inRepository(command);
+  } catch (error) {
+    console.error(`Error ${doing}: ${messageOf(error)}`);
+    process.exit(1);
   }
-
-  // Show first 3 error samples
-  for (const error of extraction.errors.slice(0, 3)) {
-    const file = error.file ?? '(no file)';
-    const lineInfo = error.line ? `:${error.line}` : '';
-    console.log(`    - ${file}${lineInfo} - ${error.message.substring(0, 80)}`);
-  }
-
-  if (extraction.errors.length > 3) {
-    console.log(`    ... and ${extraction.errors.length - 3} more errors`);
-  }
-}
-
-/**
- * Display phases from a validation run
- *
- * @param phases - The phases from a validation result
- */
-function displayRunPhases(phases: Array<{ name: string; passed: boolean; durationSecs: number }> | undefined): void {
-  if (!phases) return;
-
-  console.log(`  Phases:`);
-  for (const phase of phases) {
-    const phaseStatus = phase.passed ? '✓' : '✗';
-    console.log(`    ${phaseStatus} ${phase.name} (${phase.durationSecs.toFixed(1)}s)`);
-  }
-}
-
-/**
- * Display prune results summary
- *
- * @param result - The prune operation result
- * @param dryRun - Whether this was a dry run
- * @param showRemaining - Whether to show remaining count
- */
-function displayPruneResults(
-  result: { notesPruned: number; runsPruned: number; notesRemaining?: number },
-  dryRun: boolean,
-  showRemaining: boolean = false
-): void {
-  console.log(`${dryRun ? 'Would prune' : 'Pruned'} ${result.notesPruned} tree hashes`);
-  console.log(`${dryRun ? 'Would remove' : 'Removed'} ${result.runsPruned} validation runs`);
-  if (showRemaining && result.notesRemaining !== undefined) {
-    console.log(`Remaining: ${result.notesRemaining} tree hashes`);
-  }
-}
-
-/**
- * Display a single run cache entry in human-readable format
- *
- * @param entry - The run cache entry to display
- * @param index - The index of the entry (for numbering)
- * @param detailed - If true, show additional details like exit code and error samples
- */
-function displayRunCacheEntry(entry: RunCacheNote, index: number, detailed = false): void {
-  const timestamp = new Date(entry.timestamp).toLocaleString();
-  const status = entry.exitCode === 0 ? '✓ PASSED' : '✗ FAILED';
-  const duration = entry.durationSecs.toFixed(1);
-
-  console.log(`Cache Entry #${index + 1}:`);
-  console.log(`  Command: ${entry.command}`);
-  if (entry.workdir) {
-    console.log(`  Working Directory: ${entry.workdir}`);
-  }
-  console.log(`  Timestamp: ${timestamp}`);
-  console.log(`  Status: ${status}`);
-
-  if (detailed) {
-    console.log(`  Exit Code: ${entry.exitCode}`);
-    if (entry.durationSecs > 0) {
-      console.log(`  Duration: ${duration}s`);
-    }
-  } else {
-    console.log(`  Duration: ${duration}s`);
-  }
-
-  if (entry.extraction && entry.extraction.errors.length > 0) {
-    console.log(`  Errors: ${entry.extraction.errors.length}`);
-    if (detailed) {
-      displayErrorSamples(entry.extraction);
-    }
-  }
-
-  console.log('');
 }
 
 /**
@@ -128,565 +52,320 @@ function displayRunCacheEntry(entry: RunCacheNote, index: number, detailed = fal
 export function historyCommand(program: Command): void {
   const history = program
     .command('history')
-    .description('View and manage validation history stored in git notes');
+    .description('View and manage validation history stored in git');
 
-  // history list
   history
     .command('list')
-    .description('List validation history')
+    .description('List validation history, one line per tree hash')
     .option('-l, --limit <number>', 'Limit number of results', '20')
     .option('-b, --branch <name>', 'Filter by branch name')
     .option('-r, --run [command]', 'List run cache entries, optionally filtered by command pattern')
     .option('--yaml', 'Output in YAML format (default: table)')
-    .action(async (options) => {
-      await listHistory(options);
-    });
+    .action((options: ListOptions) => run('listing history', () => listHistory(options)));
 
-  // history show
   history
     .command('show [tree-hash]')
     .description('Show validation history (defaults to current tree hash if not specified)')
     .option('--all', 'Show all validation runs AND run cache entries')
     .option('--yaml', 'Output in YAML format (default: pretty print)')
-    .action(async (treeHash, options) => {
-      await inRepository(() => showHistory(treeHash, options));
-    });
+    .action((treeHash: string | undefined, options: ShowOptions) => run('showing history', () => showHistory(treeHash, options)));
 
-  // history prune
   history
     .command('prune')
     .description('Prune old validation history')
     .option('--older-than <days>', 'Remove notes older than N days (e.g., "90")', '90')
+    .option('--tree <hash>', 'Remove the note of one tree hash (all 40 or 64 digits)')
     .option('--all', 'Remove all history')
     .option('--run', 'Prune run cache entries instead of validation history')
     .option('--dry-run', 'Show what would be deleted without actually deleting')
-    .action(async (options) => {
-      await pruneHistory(options);
-    });
+    .action((options: PruneOptions) => run('pruning history', () => pruneHistory(options)));
 
-  // history health
   history
     .command('health')
     .description('Check validation history health')
-    .action(async () => {
-      await healthCheck();
-    });
+    .action(() => run('checking history health', async () => checkHealth()));
 }
 
-/**
- * Output history in YAML format
- */
-async function outputHistoryYaml(runs: ValidationRun[]): Promise<void> {
-  // Small delay to ensure stderr is flushed
-  await new Promise(resolve => setTimeout(resolve, 10));
-
-  // RFC 4627 separator
-  process.stdout.write('---\n');
-
-  // Remove duplicate treeHash from nested result (it's at run level)
-  const cleanedRuns = runs.map(run => ({
-    ...run,
-    result: {
-      ...run.result,
-      treeHash: undefined, // Remove duplicate (already at run level)
-    },
-  }));
-
-  // Write pure YAML
-  process.stdout.write(stringifyYaml(cleanedRuns));
-
-  // CRITICAL: Wait for stdout to flush before exiting
-  await new Promise<void>(resolve => {
-    if (process.stdout.write('')) {
-      resolve();
-    } else {
-      process.stdout.once('drain', resolve);
-    }
-  });
-}
-
-/**
- * Output history in pretty table format
- */
-function outputHistoryTable(
-  runs: ValidationRun[],
-  allRunsCount: number,
-  notesCount: number,
-  filteredCount: number,
-  branchFilter?: string
-): void {
-  console.log(`\nValidation History (showing ${runs.length} most recent)\n`);
-
-  for (const run of runs) {
-    const timestamp = new Date(run.timestamp).toLocaleString();
-    const hash = run.treeHash.slice(0, 7);
-    const status = run.passed ? '✓ PASSED' : '✗ FAILED';
-    const duration = (run.duration / 1000).toFixed(1);
-
-    console.log(`${timestamp}  ${hash}  ${run.branch.padEnd(20)}  ${status}  (${duration}s)`);
-  }
-
-  console.log(`\nTotal validation runs: ${allRunsCount}`);
-  console.log(`Tree hashes tracked: ${notesCount}`);
-
-  if (filteredCount < allRunsCount && !branchFilter) {
-    const cmd = getCommandName();
-    console.log(`\nShowing ${runs.length} of ${filteredCount} runs`);
-    console.log(`Use --limit to see more: ${cmd} history list --limit 50`);
-  }
-}
-
-/**
- * Output run cache entries as YAML
- */
-async function outputRunCacheYaml(entries: RunCacheNote[]): Promise<void> {
-  // Small delay to ensure stderr is flushed
-  await new Promise(resolve => setTimeout(resolve, 10));
-
-  // RFC 4627 separator
-  process.stdout.write('---\n');
-
-  // Use shared cleaning logic
-  const cleanedEntries = cleanRunCacheEntries(entries);
-
-  // Write pure YAML
-  process.stdout.write(stringifyYaml(cleanedEntries));
-
-  // CRITICAL: Wait for stdout to flush before exiting
-  await new Promise<void>(resolve => {
-    if (process.stdout.write('')) {
-      resolve();
-    } else {
-      process.stdout.once('drain', resolve);
-    }
-  });
-}
-
-/**
- * Output run cache entries as table
- */
-function outputRunCacheTable(
-  entries: RunCacheNote[],
-  totalCount: number
-): void {
-  console.log(`\nRun Cache History (showing ${entries.length} most recent)\n`);
-
-  for (const entry of entries) {
-    const timestamp = new Date(entry.timestamp).toLocaleString();
-    // Note: treeHash is always populated by getAllRunCacheForTree
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    const hash = entry.treeHash!.slice(0, 7);
-    const status = entry.exitCode === 0 ? '✓ PASSED' : '✗ FAILED';
-    const duration = entry.durationSecs ? entry.durationSecs.toFixed(1) : '0.0';
-    const workdirDisplay = entry.workdir ? ` (${entry.workdir})` : '';
-
-    console.log(`${timestamp}  ${hash}  ${status}  ${duration}s`);
-    console.log(`  Command: ${entry.command}${workdirDisplay}`);
-    if (entry.extraction && entry.extraction.errors.length > 0) {
-      console.log(`  Errors: ${entry.extraction.errors.length}`);
-    }
-    console.log('');
-  }
-
-  console.log(`Total run cache entries: ${totalCount}`);
-
-  if (entries.length < totalCount) {
-    const cmd = getCommandName();
-    console.log(`\nShowing ${entries.length} of ${totalCount} entries`);
-    console.log(`Use --limit to see more: ${cmd} history list --run --limit 50`);
-  }
-}
-
-/**
- * List run cache entries
- */
-async function listRunCacheHistory(
-  limit: number,
-  commandFilter: string | undefined,
-  yaml: boolean
-): Promise<void> {
-  const runCacheEntries = await getAllRunCacheEntries();
-
-  if (runCacheEntries.length === 0) {
-    const cmd = getCommandName();
-    console.log('No run cache entries found');
-    console.log(`\nRun cache is created automatically when you use \`${cmd} run <command>\``);
-    return;
-  }
-
-  // Filter by command pattern if specified
-  let filteredEntries = runCacheEntries;
-  if (commandFilter) {
-    filteredEntries = runCacheEntries.filter((entry) =>
-      entry.command.includes(commandFilter)
-    );
-
-    if (filteredEntries.length === 0) {
-      const cmd = getCommandName();
-      console.log(`No run cache entries found matching command: ${commandFilter}`);
-      console.log(`\nTry a shorter pattern or check: ${cmd} history list --run`);
-      return;
-    }
-  }
-
-  const limitedEntries = filteredEntries.slice(0, limit);
-
-  if (yaml) {
-    await outputRunCacheYaml(limitedEntries);
-  } else {
-    outputRunCacheTable(limitedEntries, filteredEntries.length);
-  }
-}
-
-/**
- * List validation history entries
- */
-async function listValidationHistory(
-  limit: number,
-  branchFilter: string | undefined,
-  yaml: boolean
-): Promise<void> {
-  const allNotes = await getAllHistoryNotes();
-
-  if (allNotes.length === 0) {
-    const cmd = getCommandName();
-    console.log('No validation history found');
-    console.log(`\nHistory is recorded automatically when you run \`${cmd} validate\``);
-    return;
-  }
-
-  // Flatten all runs from all notes
-  // Note: treeHash is always populated by readHistoryNote (falls back to ref path)
-  const allRuns = allNotes.flatMap((note) =>
-    note.runs.map((run) => ({
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      treeHash: note.treeHash!,
-      ...run,
-    }))
-  );
-
-  // Sort by timestamp (newest first)
-  allRuns.sort(
-    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-  );
-
-  // Filter by branch if specified
-  let filteredRuns = allRuns;
-  if (branchFilter) {
-    filteredRuns = allRuns.filter((run) => run.branch === branchFilter);
-
-    if (filteredRuns.length === 0) {
-      console.log(`No validation history found for branch: ${branchFilter}`);
-      return;
-    }
-  }
-
-  // Limit results
-  const limitedRuns = filteredRuns.slice(0, limit);
-
-  if (yaml) {
-    await outputHistoryYaml(limitedRuns);
-  } else {
-    outputHistoryTable(limitedRuns, allRuns.length, allNotes.length, filteredRuns.length, branchFilter);
-  }
-}
-
-/**
- * List validation history
- */
-async function listHistory(options: {
+interface ListOptions {
   limit: string;
   branch?: string;
   run?: boolean | string;
   yaml?: boolean;
-}): Promise<void> {
-  try {
-    const limit = Number.parseInt(options.limit, 10);
+}
 
-    // Check if --run flag is present (with or without command)
-    if (options.run === undefined) {
-      await listValidationHistory(limit, options.branch, options.yaml ?? false);
-    } else {
-      // Determine command filter
-      // - If --run has a string value, use it as filter
-      // - If --run is true (boolean), show all (no filter)
-      const commandFilter = typeof options.run === 'string' ? options.run : undefined;
+/** The line, duration and errors every run cache listing shows. */
+function displayRunCacheErrors({ extraction }: RunCacheNote, samples: number): void {
+  if (!extraction || extraction.errors.length === 0) return;
+  console.log(`  Errors: ${extraction.errors.length}`);
+  for (const error of extraction.errors.slice(0, samples)) {
+    const lineInfo = error.line ? `:${error.line}` : '';
+    console.log(`    - ${error.file ?? '(no file)'}${lineInfo} - ${error.message.substring(0, 80)}`);
+  }
+  if (samples > 0 && extraction.errors.length > samples) console.log(`    ... and ${extraction.errors.length - samples} more errors`);
+}
 
-      await listRunCacheHistory(limit, commandFilter, options.yaml ?? false);
-    }
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(`Error listing history: ${errorMessage}`);
-    process.exit(1);
+function runCacheStatus({ exitCode }: RunCacheNote): string {
+  return exitCode === 0 ? '✓ PASSED' : '✗ FAILED';
+}
+
+function displayLimitHint(shown: number, total: number, what: string, command: string): void {
+  if (shown >= total) return;
+  console.log(`\nShowing ${shown} of ${total} ${what}`);
+  console.log(`Use --limit to see more: ${getCommandName()} ${command} --limit 50`);
+}
+
+async function listRunCache(limit: number, commandFilter: string | undefined, yaml: boolean): Promise<void> {
+  const all = await getAllRunCacheEntries();
+  const matching = commandFilter === undefined ? all : all.filter(({ command }) => command.includes(commandFilter));
+  const entries = matching.slice(0, limit);
+  if (yaml) {
+    // treeHash stays: the entries are about different trees
+    await outputYamlDocument(entries);
+    return;
+  }
+  const cmd = getCommandName();
+  if (all.length === 0) {
+    console.log('No run cache entries found');
+    console.log(`\nRun cache is created automatically when you use \`${cmd} run <command>\``);
+    return;
+  }
+  if (matching.length === 0) {
+    console.log(`No run cache entries found matching command: ${commandFilter ?? ''}`);
+    console.log(`\nTry a shorter pattern or check: ${cmd} history list --run`);
+    return;
+  }
+
+  console.log(`\nRun Cache History (showing ${entries.length} most recent)\n`);
+  for (const entry of entries) {
+    const hash = (entry.treeHash ?? 'unknown').slice(0, 7);
+    console.log(`${new Date(entry.timestamp).toLocaleString()}  ${hash}  ${runCacheStatus(entry)}  ${(entry.durationSecs ?? 0).toFixed(1)}s`);
+    const directory = entry.workdir && ` (${entry.workdir})`;
+    console.log(`  Command: ${entry.command}${directory}`);
+    displayRunCacheErrors(entry, 0);
+    console.log('');
+  }
+  console.log(`Total run cache entries: ${matching.length}`);
+  displayLimitHint(entries.length, matching.length, 'entries', 'history list --run');
+}
+
+function formatDuration({ duration }: RecordedRun): string {
+  return duration === undefined ? 'unknown' : `${(duration / 1000).toFixed(1)}s`;
+}
+
+function formatTime({ timestamp }: RecordedRun): string {
+  return timestamp === undefined ? 'unknown time' : new Date(timestamp).toLocaleString();
+}
+
+/** The newest run of every note, newest first; a note with no readable run comes last. */
+async function listNotes(limit: number, branch: string | undefined, yaml: boolean): Promise<void> {
+  const notes = await listLedgerNotes();
+  const finished = ({ timestamp }: RecordedRun): number => (timestamp === undefined ? 0 : Date.parse(timestamp));
+  const all = notes
+    .map(({ tree, note }) => ({ treeHash: tree, ...newestRun(note) }))
+    .sort((a, b) => finished(b) - finished(a));
+  const matching = branch === undefined ? all : all.filter((entry) => entry.branch === branch);
+  const entries = matching.slice(0, limit);
+  if (yaml) {
+    await outputYamlDocument(entries);
+    return;
+  }
+  if (all.length === 0) {
+    console.log('No validation history found');
+    console.log(`\nHistory is recorded automatically when you run \`${getCommandName()} validate\``);
+    return;
+  }
+  if (matching.length === 0) {
+    console.log(`No validation history found for branch: ${branch ?? ''}`);
+    return;
+  }
+
+  console.log(`\nValidation History (showing ${entries.length} most recent)\n`);
+  for (const entry of entries) {
+    const what = `${describeRun(entry)}  (${formatDuration(entry)})  suite=${entry.suite ?? 'unknown'}`;
+    console.log(`${formatTime(entry)}  ${entry.treeHash.slice(0, 7)}  ${(entry.branch ?? '-').padEnd(20)}  ${what}`);
+  }
+  console.log(`\nTotal validation runs: ${notes.reduce((total, { note }) => total + note.records.length, 0)}`);
+  console.log(`Tree hashes tracked: ${notes.length}`);
+  displayLimitHint(entries.length, matching.length, 'tree hashes', 'history list');
+}
+
+async function listHistory({ limit: rawLimit, branch, run: runs, yaml = false }: ListOptions): Promise<void> {
+  if (!/^\d+$/.test(rawLimit)) throw new Error(`--limit takes a whole number (digits only), got ${JSON.stringify(rawLimit)}`);
+  const limit = Number(rawLimit);
+  if (runs === undefined) await listNotes(limit, branch, yaml);
+  else await listRunCache(limit, typeof runs === 'string' ? runs : undefined, yaml);
+}
+
+interface ShowOptions {
+  all?: boolean;
+  yaml?: boolean;
+}
+
+/** The full hash of the tree asked for: `history list` prints abbreviated ones. */
+async function resolveTree(requested: string | undefined): Promise<string> {
+  if (requested === undefined) return (await getGitTreeHash()).hash;
+  if (FULL_TREE_HASH.test(requested) || !SHORT_TREE_HASH.test(requested) || !verifyRef(LEDGER_REF)) return requested;
+  const matches = lsTreeNames(LEDGER_REF).map((path) => path.replace('/', '')).filter((tree) => tree.startsWith(requested));
+  if (matches.length > 1) throw new Error(`tree hash ${requested} is ambiguous: ${matches.join(', ')}`);
+  return matches[0] ?? requested;
+}
+
+function displayPhases({ result }: RecordedRun): void {
+  if (!result || result.phases.length === 0) return;
+  console.log('  Phases:');
+  for (const phase of result.phases) {
+    console.log(`    ${phase.passed ? '✓' : '✗'} ${phase.name} (${phase.durationSecs.toFixed(1)}s)`);
+    for (const step of phase.steps.filter(({ passed }) => !passed)) console.log(`      ✗ ${step.name}: ${step.outcome}`);
   }
 }
 
-/**
- * Show history for specific tree hash (or current tree if not specified)
- */
-// eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity acceptable for history display command (coordinates YAML vs pretty-print output, validation+run cache display, error handling, metadata formatting, and smart fallback logic)
-async function showHistory(
-  treeHash: string | undefined,
-  options: { all?: boolean; yaml?: boolean }
-): Promise<void> {
-  try {
-    // If no tree hash specified, use current tree hash
-    if (!treeHash) {
-      const treeHashResult = await getGitTreeHash();
-      treeHash = treeHashResult.hash;
-    }
+function displayRun(run: RecordedRun, index: number): void {
+  const { id = `ledger line ${String(run.line)}` } = run;
+  console.log(`Run #${index + 1} (${id}):`);
+  console.log(`  Status: ${describeRun(run)}`);
+  if (run.id !== undefined) {
+    console.log(`  Timestamp: ${formatTime(run)}`);
+    console.log(`  Duration: ${formatDuration(run)}`);
+    console.log(`  Suite: ${run.suite ?? 'unknown'}`);
+    console.log(`  Branch: ${run.branch ?? '-'}`);
+    console.log(`  Commit: ${run.headCommit ?? '-'}`);
+    if (run.uncommittedChanges !== undefined) console.log(`  Uncommitted Changes: ${run.uncommittedChanges ? 'yes' : 'no'}`);
+  }
+  displayPhases(run);
+  console.log('');
+}
 
-    const note = await readHistoryNote(treeHash);
-    let runCacheEntries: RunCacheNote[] = [];
+function displayNote(treeHash: string, { unreadable }: DisplayNote, runs: RecordedRun[]): void {
+  console.log(`\nValidation History for Tree Hash: ${treeHash}`);
+  if (unreadable !== undefined) {
+    console.log(`The note cannot be read (${unreadable}). To discard it: ${getCommandName()} history prune --tree ${treeHash}\n`);
+    return;
+  }
+  console.log(`Total Runs: ${runs.length}\n`);
+  for (const [index, run] of runs.entries()) displayRun(run, index);
+}
 
-    // Load run cache if --all flag is specified OR if no validation config exists (smart fallback)
-    const hasConfig = findConfigPath() !== null;
-    if (options.all || (!hasConfig && !note)) {
-      runCacheEntries = await getAllRunCacheForTree(treeHash);
-    }
-
-    if (!note && runCacheEntries.length === 0) {
-      const cmd = getCommandName();
-      console.error(`No validation history or run cache found for tree hash: ${treeHash}`);
-      console.error(`\nRun '${cmd} history list' to see available tree hashes`);
-      process.exit(1);
-    }
-
-    // Smart fallback: If no validation history but have run cache, show run cache
-    if (!note && runCacheEntries.length > 0) {
-      if (options.yaml) {
-        // YAML mode: Output run cache only with treeHash at root
-        await new Promise(resolve => setTimeout(resolve, 10));
-        process.stdout.write('---\n');
-
-        // Use shared cleaning logic
-        const cleanedRunCache = cleanRunCacheEntries(runCacheEntries);
-
-        process.stdout.write(stringifyYaml({
-          treeHash,
-          runCache: cleanedRunCache,
-        }));
-        await new Promise<void>(resolve => {
-          if (process.stdout.write('')) {
-            resolve();
-          } else {
-            process.stdout.once('drain', resolve);
-          }
-        });
-      } else {
-        // Pretty print run cache only
-        console.log(`\nRun Cache for Tree Hash: ${treeHash}`);
-        console.log(`Total Cached Commands: ${runCacheEntries.length}\n`);
-
-        for (const [i, runCacheEntry] of runCacheEntries.entries()) {
-          displayRunCacheEntry(runCacheEntry, i);
-        }
-      }
-      return;
-    }
-
-    if (options.yaml) {
-      // YAML mode: Output structured result to stdout
-      // Small delay to ensure stderr is flushed
-      await new Promise(resolve => setTimeout(resolve, 10));
-
-      // RFC 4627 separator
-      process.stdout.write('---\n');
-
-      // Build output structure with treeHash at root
-      const output: Record<string, unknown> = {
-        treeHash,
-      };
-
-      // Add validation section if config exists and note exists
-      if (hasConfig && note) {
-        // Omit treeHash from validation.runs[].result (it's at root level)
-        const cleanedRuns = note.runs.map(run => ({
-          ...run,
-          result: {
-            ...run.result,
-            treeHash: undefined, // Remove duplicate treeHash
-          },
-        }));
-
-        output.validation = {
-          ...note,
-          treeHash: undefined, // Remove duplicate treeHash
-          runs: cleanedRuns,
-        };
-      }
-
-      // Add runCache section if --all or if it's the only data available
-      if (options.all || (!hasConfig && runCacheEntries.length > 0)) {
-        // Use shared cleaning logic
-        output.runCache = cleanRunCacheEntries(runCacheEntries);
-      }
-
-      process.stdout.write(stringifyYaml(output));
-
-      // CRITICAL: Wait for stdout to flush before exiting
-      await new Promise<void>(resolve => {
-        if (process.stdout.write('')) {
-          resolve();
-        } else {
-          process.stdout.once('drain', resolve);
-        }
-      });
-    } else {
-      // Pretty print
-      if (note) {
-        console.log(`\nValidation History for Tree Hash: ${note.treeHash ?? 'unknown'}`);
-        console.log(`Total Runs: ${note.runs.length}\n`);
-
-        for (let i = 0; i < note.runs.length; i++) {
-          const run = note.runs[i];
-          const timestamp = new Date(run.timestamp).toLocaleString();
-          const status = run.passed ? '✓ PASSED' : '✗ FAILED';
-          const duration = (run.duration / 1000).toFixed(1);
-
-          console.log(`Run #${i + 1} (${run.id}):`);
-          console.log(`  Timestamp: ${timestamp}`);
-          console.log(`  Status: ${status}`);
-          console.log(`  Duration: ${duration}s`);
-          console.log(`  Branch: ${run.branch}`);
-          console.log(`  Commit: ${run.headCommit}`);
-          console.log(`  Uncommitted Changes: ${run.uncommittedChanges ? 'yes' : 'no'}`);
-
-          displayRunPhases(run.result.phases);
-
-          console.log('');
-        }
-      }
-
-      // Show run cache if --all flag is specified
-      if (options.all && runCacheEntries.length > 0) {
-        console.log('\n' + '='.repeat(60));
-        console.log(`Run Cache for Tree Hash: ${treeHash}`);
-        console.log(`Total Cached Commands: ${runCacheEntries.length}\n`);
-
-        for (const [i, runCacheEntry] of runCacheEntries.entries()) {
-          displayRunCacheEntry(runCacheEntry, i, true);
-        }
-      } else if (options.all && runCacheEntries.length === 0) {
-        console.log('\nNo run cache entries found for this tree hash.');
-      }
-    }
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(`Error showing history: ${errorMessage}`);
-    process.exit(1);
+function displayRunCache(treeHash: string, entries: RunCacheNote[]): void {
+  console.log(`\nRun Cache for Tree Hash: ${treeHash}`);
+  console.log(`Total Cached Commands: ${entries.length}\n`);
+  for (const [index, entry] of entries.entries()) {
+    console.log(`Cache Entry #${index + 1}:`);
+    console.log(`  Command: ${entry.command}`);
+    if (entry.workdir) console.log(`  Working Directory: ${entry.workdir}`);
+    console.log(`  Timestamp: ${new Date(entry.timestamp).toLocaleString()}`);
+    console.log(`  Status: ${runCacheStatus(entry)}`);
+    console.log(`  Exit Code: ${entry.exitCode}`);
+    console.log(`  Duration: ${(entry.durationSecs ?? 0).toFixed(1)}s`);
+    displayRunCacheErrors(entry, 3);
+    console.log('');
   }
 }
 
-/**
- * Prune validation history
- */
-// eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 19 acceptable for history prune command (handles multiple pruning modes including run cache, dry-run logic, and result formatting)
-async function pruneHistory(options: {
-  olderThan?: string;
+/** Show the records of one tree in the order of its note, and with `--all`, or in a project without a config, its run cache. */
+async function showHistory(requested: string | undefined, { all = false, yaml = false }: ShowOptions): Promise<void> {
+  const treeHash = await resolveTree(requested);
+  const note = FULL_TREE_HASH.test(treeHash) ? readLedgerNoteForDisplay(treeHash) : null;
+  const wantsRunCache = all || (note === null && findConfigPath() === null);
+  const runCache = wantsRunCache ? await getAllRunCacheForTree(treeHash) : [];
+
+  if (note === null && runCache.length === 0) {
+    console.error(`No validation history or run cache found for tree hash: ${treeHash}`);
+    console.error(`\nRun '${getCommandName()} history list' to see available tree hashes`);
+    process.exit(1);
+  }
+
+  const runs = note === null ? [] : runsOf(note);
+  if (yaml) {
+    await outputYamlDocument({
+      treeHash,
+      ...(note === null ? {} : { validation: { unreadable: note.unreadable, runs } }),
+      ...(wantsRunCache ? { runCache: cleanRunCacheEntries(runCache) } : {}),
+    });
+    return;
+  }
+  if (note !== null) displayNote(treeHash, note, runs);
+  if (runCache.length > 0) displayRunCache(treeHash, runCache);
+  else if (all) console.log('\nNo run cache entries found for this tree hash.');
+}
+
+interface PruneOptions {
+  olderThan: string;
+  tree?: string;
   all?: boolean;
   run?: boolean;
   dryRun?: boolean;
-}): Promise<void> {
-  try {
-    const dryRun = options.dryRun ?? false;
+}
 
-    // If --run flag is provided, prune run cache instead
-    if (options.run) {
-      console.log(dryRun ? 'Pruning run cache (DRY RUN)...\n' : 'Pruning run cache...\n');
-
-      const result = await pruneAllRunCache(dryRun);
-
-      if (result.notesPruned === 0) {
-        console.log('No run cache to prune');
-        return;
-      }
-
-      console.log(`${dryRun ? 'Would prune' : 'Pruned'} ${result.notesPruned} cached command(s)`);
-
-      if (dryRun) {
-        const cmd = getCommandName();
-        console.log(`\nRun without --dry-run to execute: ${cmd} history prune --run --all`);
-      }
-
+/** Say how a prune ended. @throws Error when the ledger could not be written */
+function displayPruned(outcome: PruneOutcome, count: number, nothing: string, command: string): void {
+  switch (outcome.kind) {
+    case 'write-failed':
+      throw new Error(`nothing was removed: ${describeWriteFailed(outcome)}`);
+    case 'skipped-empty':
+      console.log(nothing);
       return;
-    }
-
-    // Default behavior: prune validation history
-    if (options.all) {
-      console.log(dryRun ? 'Pruning all history (DRY RUN)...\n' : 'Pruning all history...\n');
-
-      const result = await pruneAllHistory({}, dryRun);
-
-      if (result.notesPruned === 0) {
-        console.log('No history to prune');
-        return;
-      }
-
-      displayPruneResults(result, dryRun);
-
-      if (dryRun) {
-        const cmd = getCommandName();
-        console.log(`\nRun without --dry-run to execute: ${cmd} history prune --all`);
-      }
-
-      // Also clean up legacy notes from pre-0.15.0
-      const legacyResult = await pruneLegacyNotes(dryRun);
-      if (legacyResult.notesPruned > 0) {
-        console.log(`\n${dryRun ? 'Would clean up' : 'Cleaned up'} ${legacyResult.notesPruned} legacy notes from pre-0.15.0`);
-      }
-    } else {
-      const days = options.olderThan ? Number.parseInt(options.olderThan, 10) : 90;
-
-      console.log(
-        dryRun
-          ? `Pruning history older than ${days} days (DRY RUN)...\n`
-          : `Pruning history older than ${days} days...\n`
-      );
-
-      const result = await pruneHistoryByAge(days, {}, dryRun);
-
-      if (result.notesPruned === 0) {
-        console.log(`No history older than ${days} days found`);
-        return;
-      }
-
-      displayPruneResults(result, dryRun, true);
-
-      if (dryRun) {
-        const cmd = getCommandName();
-        console.log(`\nRun without --dry-run to execute: ${cmd} history prune --older-than ${days}`);
-      }
-    }
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(`Error pruning history: ${errorMessage}`);
-    process.exit(1);
+    case 'dry-run':
+      console.log(`Would prune ${count} tree hashes`);
+      console.log(`\nRun without --dry-run to execute: ${getCommandName()} ${command}`);
+      return;
+    case 'committed':
+      console.log(`Pruned ${count} tree hashes`);
   }
 }
 
-/**
- * Check history health
- */
-async function healthCheck(): Promise<void> {
-  try {
-    const health = await checkHistoryHealth();
-
-    console.log('\nValidation History Health Check\n');
-    console.log(`Total tree hashes: ${health.totalNotes}`);
-    console.log(`Old notes (>90 days): ${health.oldNotesCount}`);
-
-    if (health.shouldWarn) {
-      console.log('');
-      console.log(health.warningMessage);
-    } else {
-      console.log('\n✓ History is healthy');
-    }
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(`Error checking history health: ${errorMessage}`);
-    process.exit(1);
+async function pruneRunCache(dryRun: boolean): Promise<void> {
+  const { notesPruned } = await pruneAllRunCache(dryRun);
+  if (notesPruned === 0) {
+    console.log('No run cache to prune');
+    return;
   }
+  console.log(`${dryRun ? 'Would prune' : 'Pruned'} ${notesPruned} cached command(s)`);
+  if (dryRun) console.log(`\nRun without --dry-run to execute: ${getCommandName()} history prune --run --all`);
+}
+
+/** Delete the ledger, and name what `--all` leaves. */
+function pruneEverything(dryRun: boolean): void {
+  if (verifyRef(LEDGER_REF)) {
+    const { totalNotes } = checkLedgerHealth();
+    if (!dryRun && !deleteLedger()) throw new Error(`${LEDGER_REF} was not deleted: another run wrote to it, or a lock is held. Try again`);
+    displayPruned(dryRun ? { kind: 'dry-run' } : { kind: 'committed', attempts: 1 }, totalNotes, '', 'history prune --all');
+  } else {
+    console.log('No history to prune');
+  }
+  console.log(`\nKept: the run cache (to remove it: ${getCommandName()} history prune --run)`);
+  for (const { ref } of listOldRefs()) {
+    console.log(`Kept: ${ref}, which vibe-validate 0.20 or older wrote; it is removed after ${OLD_REF_IDLE_DAYS} days without a write`);
+  }
+}
+
+async function pruneHistory({ olderThan, tree: rawTree, all = false, run: runs = false, dryRun = false }: PruneOptions): Promise<void> {
+  const days = parseOlderThan(olderThan);
+  const tree = rawTree === undefined ? undefined : parsePruneTree(rawTree);
+  if (tree !== undefined && (all || runs)) throw new Error('--tree removes one note; it cannot be used with --all or --run');
+
+  const suffix = dryRun ? ' (DRY RUN)...\n' : '...\n';
+  if (runs) {
+    console.log(`Pruning run cache${suffix}`);
+    await pruneRunCache(dryRun);
+  } else if (all) {
+    console.log(`Pruning all history${suffix}`);
+    pruneEverything(dryRun);
+  } else if (tree === undefined) {
+    console.log(`Pruning history older than ${days} days${suffix}`);
+    const { removed, outcome } = await pruneLedgerByAge(days, { dryRun });
+    displayPruned(outcome, removed.length, `No history older than ${days} days found`, `history prune --older-than ${days}`);
+  } else {
+    console.log(`Pruning history of tree ${tree}${suffix}`);
+    displayPruned(await pruneLedgerTree(tree, { dryRun }), 1, `No history found for tree hash: ${tree}`, `history prune --tree ${tree}`);
+  }
+}
+
+function checkHealth(): void {
+  const { totalNotes, readError, shouldWarn, warningMessage } = checkLedgerHealth();
+  if (readError !== undefined) throw new Error(`${LEDGER_REF} cannot be read: ${readError}`);
+  console.log('\nValidation History Health Check\n');
+  console.log(`Total tree hashes: ${totalNotes}`);
+  console.log(shouldWarn ? `\n${warningMessage ?? ''}` : '\n✓ History is healthy');
 }
 
 /**
@@ -695,42 +374,43 @@ async function healthCheck(): Promise<void> {
 export function showHistoryVerboseHelp(): void {
   console.log(`# history Command Reference
 
-> View and manage validation history stored in git notes
+> View and manage validation history stored in git
 
 ## Overview
 
-The \`history\` command provides tools to inspect, manage, and maintain validation history records stored in git notes. Each validation run is tracked using the git tree hash as a key, allowing you to see when code states were validated and with what results.
+The \`history\` command provides tools to inspect, manage, and maintain the validation history of this repository. Every run is recorded under the git tree hash of the code it validated, with its suite and the result of each step.
 
 ## Subcommands
 
 ### \`list\` - List validation history
 
-List all validation runs, sorted by timestamp (newest first).
+List one line per tree hash, showing its newest run, newest first.
 
 **Options:**
 - \`-l, --limit <number>\` - Limit results (default: 20)
-- \`-b, --branch <name>\` - Filter by branch name
-- \`-r, --run [command]\` - List run cache entries, optionally filtered by command pattern (NEW in v0.15.0)
+- \`-b, --branch <name>\` - Only tree hashes whose newest run was on this branch
+- \`-r, --run [command]\` - List run cache entries, optionally filtered by command pattern
 - \`--yaml\` - Output as YAML
 
 **Examples:**
 \`\`\`bash
-vibe-validate history list                                   # Last 20 validation runs
-vibe-validate history list --limit 50                        # Last 50 runs
+vibe-validate history list                                   # Newest 20 tree hashes
+vibe-validate history list --limit 50                        # Newest 50 tree hashes
 vibe-validate history list --branch main                     # Only main branch
 vibe-validate history list --yaml                            # Machine-readable output
-vibe-validate history list --run                             # All run cache entries (NEW in v0.15.0)
+vibe-validate history list --run                             # All run cache entries
 vibe-validate history list --run vitest                      # Filter by "vitest" command
 vibe-validate history list --run "npm test"                  # Filter by "npm test"
 vibe-validate history list --run comprehensive --limit 100   # Last 100 matching "comprehensive"
 \`\`\`
 
 **Output fields (validation history):**
-- Timestamp - When validation ran
+- Timestamp - When the newest run finished
 - Tree hash - First 7 chars of git tree hash
 - Branch - Branch name
-- Status - PASSED or FAILED
+- Status - PASSED, FAILED, or NOT VERIFIED with the reason (a pass that was not recorded, or a record that cannot be read)
 - Duration - How long validation took
+- Suite - The suite that ran
 
 **Output fields (run cache with --run):**
 - Timestamp - When command was cached
@@ -751,7 +431,7 @@ Display all validation runs for a specific git tree hash.
 - \`<tree-hash>\` - Git tree hash (full or abbreviated)
 
 **Options:**
-- \`--all\` - Show validation runs AND run cache entries (NEW in v0.15.0)
+- \`--all\` - Show validation runs AND run cache entries
 - \`--yaml\` - Output as YAML
 
 **Examples:**
@@ -765,7 +445,7 @@ vibe-validate history show abc123d --yaml     # Machine-readable
 - All validation runs for this tree hash
 - Timestamps and durations
 - Pass/fail status
-- Phase breakdown
+- Suite, phases, and each step that did not pass
 - Uncommitted changes flag
 
 **What you'll see (with --all):**
@@ -781,12 +461,13 @@ vibe-validate history show abc123d --yaml     # Machine-readable
 
 ### \`prune\` - Remove old validation history
 
-Delete validation history to reduce git notes storage.
+Delete validation history. A tree hash whose history is gone is validated again the next time.
 
 **Options:**
-- \`--older-than <days>\` - Remove notes older than N days (default: 90)
-- \`--all\` - Remove ALL history (use with caution)
-- \`--run\` - Prune run cache entries instead of validation history (NEW in v0.15.0)
+- \`--older-than <days>\` - Remove notes older than N days (a whole number, default: 90)
+- \`--tree <hash>\` - Remove the note of one tree hash (the full hash)
+- \`--all\` - Remove ALL validation history; the run cache and history written by 0.20 or older stay
+- \`--run\` - Prune run cache entries instead of validation history
 - \`--dry-run\` - Preview what would be deleted
 
 **Examples:**
@@ -795,13 +476,14 @@ vibe-validate history prune                           # Remove >90 day old
 vibe-validate history prune --older-than 30           # Remove >30 days
 vibe-validate history prune --dry-run                 # Preview only
 vibe-validate history prune --all --dry-run           # Preview full cleanup
-vibe-validate history prune --run --all               # Remove ALL run cache (NEW)
+vibe-validate history prune --run --all               # Remove ALL run cache
 vibe-validate history prune --run --all --dry-run     # Preview run cache cleanup
 \`\`\`
 
 **What gets pruned (validation history):**
-- Entire git notes (tree hash level) where ALL runs are older than threshold
-- Partial runs are NOT pruned (keeps notes with any recent runs)
+- All runs of a tree hash, when every one of them is older than the threshold
+- A tree hash with any recent run is kept whole
+- A note that cannot be read at all
 
 **What gets pruned (run cache with --run):**
 - ALL run cache entries across all tree hashes
@@ -811,7 +493,7 @@ vibe-validate history prune --run --all --dry-run     # Preview run cache cleanu
 
 ### \`health\` - Check history health
 
-Check for history storage bloat and maintenance recommendations.
+Check that the history can be read, and whether it is large enough to prune.
 
 **Examples:**
 \`\`\`bash
@@ -820,25 +502,15 @@ vibe-validate history health
 
 **Health indicators:**
 - Total tree hashes tracked
-- Notes older than 90 days
-- Recommendations for pruning
+- A recommendation to prune above 1000 tree hashes
+- An error, with exit code 1, when git cannot read the history
 
 ## Storage Details
 
 **Where history lives:**
-- Git notes under \`refs/notes/vibe-validate/validate\`
-- Keyed by git tree hash (content-based)
-- Stored as YAML with full validation results
-
-**Storage impact:**
-- Each tree hash: ~1-5KB (depends on validation detail)
-- Typical project: 50-200 tree hashes
-- Total overhead: Usually <1MB
-
-**When to prune:**
-- Storage > 1MB
-- Many old notes (>100 notes older than 90 days)
-- Switching to new validation approach
+- Validation history: the git ref \`refs/vibe-validate/ledger\`, one JSON record per run, keyed by git tree hash
+- Run cache: \`refs/notes/vibe-validate/run/\`
+- History written by 0.20 or older is not read, and is removed once nothing has written it for 14 days
 
 ## Exit Codes
 
@@ -874,16 +546,6 @@ vibe-validate history health
 
 ## Integration with CI
 
-History is stored in git notes which are NOT pushed by default. To share validation history across team:
-
-\`\`\`bash
-# Push notes (one-time or in CI)
-git push origin refs/notes/vibe-validate/validate
-
-# Fetch notes (team members)
-git fetch origin refs/notes/vibe-validate/validate:refs/notes/vibe-validate/validate
-\`\`\`
-
-**Recommendation:** Keep history local for development, don't push to remote unless team wants shared validation tracking.
+History stays in this clone (its worktrees share it) and is not pushed. CI keeps its own.
 `);
 }

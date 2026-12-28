@@ -16,7 +16,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { runDoctor } from '../../src/commands/doctor.js';
 import { checkSync } from '../../src/commands/generate-workflow.js';
-import { loadConfig, findConfigPath, loadConfigWithErrors } from '../../src/utils/config-loader.js';
+import { findConfigPath, loadConfigWithErrors } from '../../src/utils/config-loader.js';
 import {
   mockDoctorEnvironment,
   mockDoctorFileSystem,
@@ -71,6 +71,18 @@ vi.mock('@vibe-validate/git', async () => {
 
 vi.mock('../../src/utils/config-loader.js');
 vi.mock('../../src/commands/generate-workflow.js');
+vi.mock('../../src/utils/template-discovery.js', () => ({ formatTemplateList: () => ['minimal.yaml'] }));
+// They read a real repository: doctor-repository-checks.test.ts
+vi.mock('../../src/utils/doctor-repository-checks.js', () => {
+  const passed = (name: string) => ({ name, passed: true, message: 'ok' });
+  return {
+    CHECK_CI_SUITE: 'CI suite',
+    checkCiSuite: () => passed('CI suite'),
+    checkLedger: () => passed('Validation history'),
+    checkOldHistory: () => passed('Validation history from 0.20 or older'),
+    checkSubmodules: async () => passed('Submodule state'),
+  };
+});
 
 // Test fixtures and configuration
 const mockConfig: VibeValidateConfig = {
@@ -107,7 +119,6 @@ async function setupConfigFoundMocks(includeFileSystem = true): Promise<void> {
   await mockDoctorEnvironment();
 
   vi.mocked(findConfigPath).mockReturnValue(configPath);
-  vi.mocked(loadConfig).mockResolvedValue(mockConfig);
   vi.mocked(loadConfigWithErrors).mockResolvedValue({
     config: mockConfig,
     errors: null,
@@ -123,7 +134,6 @@ async function setupConfigNotFoundMocks(): Promise<void> {
   await mockDoctorEnvironment();
 
   vi.mocked(findConfigPath).mockReturnValue(null);
-  vi.mocked(loadConfig).mockResolvedValue(null);
   vi.mocked(loadConfigWithErrors).mockResolvedValue({
     config: null,
     errors: null,

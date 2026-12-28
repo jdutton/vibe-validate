@@ -1,18 +1,8 @@
 /**
- * Spec 3.3 acceptance scenarios for vv 0.21 (suites and the ledger), written red-first.
+ * Spec 3.3 acceptance scenarios for vv 0.21 (suites and the ledger).
  *
- * Each scenario runs its CLI sequence ONCE in a `beforeAll` (outside any `it.fails`), so a
- * setup error (missing dist, broken fixture, spawn failure) fails the suite instead of passing
- * as an expected failure. The tests then only assert on the captured results:
- *
- * - `control:` a plain `it` pinning today's (pre-0.21) behaviour for the scenario: its exit
- *   code where that stays stable until the flipping task, otherwise the absence of the
- *   fragment the spec requires.
- * - `spec:` an `it.fails` asserting the spec's behaviour.
- *
- * The task named in each describe flips the pair: it deletes the control and turns the
- * `it.fails` into a plain `it` in the same commit. A task that makes a pair change earlier
- * flips it instead. Items #4, #8 and #10 belong to Task 10 and are not here.
+ * Each scenario runs its CLI sequence once in a `beforeAll`; the tests only assert on the
+ * captured results. Items #4, #8 and #10 are covered elsewhere.
  *
  * Steps are the marker script of helpers/marker-fixture.ts, so "what executed" is read from
  * side effects rather than from display text.
@@ -114,10 +104,10 @@ function createCiSuiteFixture(): Fixture {
 }
 
 /**
- * 3.3 #6 control: the same project with a config main accepts, set up so every doctor check passes
+ * 3.3 #6: the same project without suites, set up so every doctor check passes
  * (an origin remote, the hook check off, the lock check on pre-commit only).
  */
-function createMainValidCiFixture(): Fixture {
+function createDefaultSuiteCiFixture(): Fixture {
   const fx = createFixture(
     markerSteps([{ name: 'lint' }], {
       extra: {
@@ -134,7 +124,7 @@ function createMainValidCiFixture(): Fixture {
 afterAll(removeFixtures);
 
 // Scenarios are independent (own repository, own marker directory, own lock), so they run concurrently.
-describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCENARIO_TIMEOUT_MS }, () => {
+describe.concurrent('spec 3.3 acceptance scenarios', { timeout: SCENARIO_TIMEOUT_MS }, () => {
   beforeAll(async () => {
     expect(existsSync(cliBinPath), `CLI not built at ${cliBinPath}: run pnpm build`).toBe(true);
     const fx = createFixture(markerSteps([{ name: 'probe' }]));
@@ -450,13 +440,12 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
   });
 
   // 3.3 #6 generated commands deliver --suite; doctor names a workflow without it; `vv validate ci`.
-  // Flips: T18 (generate-workflow, doctor).
   describe('3.3 #6 --suite reaches vv', () => {
     let positional: VvRun;
     let generated: VvRun;
     let doctor: VvRun;
-    let mainGenerated: VvRun;
-    let mainDoctor: VvRun;
+    let defaultGenerated: VvRun;
+    let defaultDoctor: VvRun;
 
     beforeAll(async () => {
       const passing = createFixture(markerSteps([{ name: 'p' }]));
@@ -464,9 +453,9 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       const fx = createCiSuiteFixture();
       generated = await fx.vv(['generate-workflow', '--dry-run']);
       doctor = await fx.vv(['doctor']);
-      const mainValid = createMainValidCiFixture();
-      mainGenerated = await mainValid.vv(['generate-workflow', '--dry-run']);
-      mainDoctor = await mainValid.vv(['doctor']);
+      const defaultSuite = createDefaultSuiteCiFixture();
+      defaultGenerated = await defaultSuite.vv(['generate-workflow', '--dry-run']);
+      defaultDoctor = await defaultSuite.vv(['doctor']);
     }, SCENARIO_TIMEOUT_MS);
 
     it('spec: `vv validate ci` exits 1 with the --suite hint and executes nothing', () => {
@@ -476,24 +465,24 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expect(positional.output).toContain('--suite is read only before --');
     });
 
-    it('control (T18): the generated workflow runs `pnpm validate` with no --suite', () => {
-      expect(mainGenerated.exitCode, mainGenerated.output).toBe(0);
-      expect(mainGenerated.stdout).toContain('run: pnpm validate\n');
-      expect(mainGenerated.output).not.toContain('--suite');
+    it('without ci.suite, the generated workflow runs `pnpm validate` with no --suite', () => {
+      expect(defaultGenerated.exitCode, defaultGenerated.output).toBe(0);
+      expect(defaultGenerated.stdout).toContain('run: pnpm validate\n');
+      expect(defaultGenerated.output).not.toContain('--suite');
     });
 
-    it.fails('spec (T18): the generated pnpm command is `pnpm validate --suite full`', () => {
+    it('spec: the generated pnpm command is `pnpm validate --suite full`', () => {
       expect(generated.stdout).toContain('pnpm validate --suite full');
       expect(generated.exitCode).toBe(0);
     });
 
-    it('control (T18): doctor passes every check and says nothing about a validate line without --suite', () => {
-      expect(mainDoctor.exitCode, mainDoctor.output).toBe(0);
-      expect(mainDoctor.output).toContain('All checks passed');
-      expect(mainDoctor.output).not.toContain('--suite');
+    it('without ci.suite, doctor passes every check and says nothing about a validate line without --suite', () => {
+      expect(defaultDoctor.exitCode, defaultDoctor.output).toBe(0);
+      expect(defaultDoctor.output).toContain('All checks passed');
+      expect(defaultDoctor.output).not.toContain('--suite');
     });
 
-    it.fails('spec (T18): doctor names the workflow whose validate line has no --suite, even with disableWorkflowCheck', () => {
+    it('spec: doctor names the workflow whose validate line has no --suite, even with disableWorkflowCheck', () => {
       expect(doctor.output).toContain('validate.yml');
       expect(doctor.output).toContain('--suite');
     });
@@ -663,7 +652,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
     });
   });
 
-  // 3.3 #15 submodule map. Flips: T18 (doctor half).
+  // 3.3 #15 submodule map.
   describe('3.3 #15 submodule map', () => {
     const embeddedPath = 'embedded-repo-spec33';
     let embedded: { first: VvRun; second: VvRun; doctor: VvRun };
@@ -696,11 +685,7 @@ describe.concurrent('spec 3.3 acceptance scenarios (red-first)', { timeout: SCEN
       expectVerdict(nested.second, 'PASSED', 'default');
     });
 
-    it('control (T18): doctor does not list the unmapped gitlink', () => {
-      expect(embedded.doctor.output).not.toContain(embeddedPath);
-    });
-
-    it.fails('spec (T18): doctor lists the unmapped gitlink by path', () => {
+    it('spec: doctor lists the unmapped gitlink by path', () => {
       expect(embedded.doctor.output).toContain(embeddedPath);
       expect(embedded.doctor.output).toMatch(/submodule/i);
     });

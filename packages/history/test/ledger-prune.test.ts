@@ -28,14 +28,15 @@ vi.mock('@vibe-validate/git', async (importOriginal) => ({
   commitTree: vi.fn(),
   updateRefCas: vi.fn(),
   refLockFiles: vi.fn(),
-  listRefs: vi.fn(),
+  verifyRef: vi.fn(),
+  verifyRefOrThrow: vi.fn(),
   deleteRefCas: vi.fn(),
 }));
 
 type TreeEntry = GitModule.TreeEntry;
 type LedgerSession = GitModule.LedgerSession;
 
-const { openLedgerSession, mkTree, commitTree, updateRefCas, refLockFiles, listRefs, deleteRefCas } = vi.mocked(
+const { openLedgerSession, mkTree, commitTree, updateRefCas, refLockFiles, verifyRef, verifyRefOrThrow, deleteRefCas } = vi.mocked(
   await import('@vibe-validate/git'),
 );
 
@@ -318,26 +319,24 @@ describe('pruneLedgerTree', () => {
 });
 
 describe('deleteLedger', () => {
-  it('deletes the ledger ref at the old value it listed', () => {
-    listRefs.mockReturnValue([
-      { ref: 'refs/vibe-validate/ledger', oid: TIP, committerUnix: 1 },
-      { ref: 'refs/vibe-validate/ledger-other', oid: NEXT, committerUnix: 1 },
-    ]);
+  it('deletes the ledger ref at the old value it read', () => {
+    verifyRef.mockReturnValue(true);
+    verifyRefOrThrow.mockReturnValue(TIP);
     deleteRefCas.mockReturnValue(true);
     expect(deleteLedger()).toBe(true);
-    expect(listRefs).toHaveBeenCalledWith('refs/vibe-validate/ledger');
     expect(deleteRefCas).toHaveBeenCalledTimes(1);
     expect(deleteRefCas).toHaveBeenCalledWith('refs/vibe-validate/ledger', TIP);
   });
 
   it('reports a failed delete (the tip moved)', () => {
-    listRefs.mockReturnValue([{ ref: 'refs/vibe-validate/ledger', oid: TIP, committerUnix: 1 }]);
+    verifyRef.mockReturnValue(true);
+    verifyRefOrThrow.mockReturnValue(TIP);
     deleteRefCas.mockReturnValue(false);
     expect(deleteLedger()).toBe(false);
   });
 
   it('with no ledger there is nothing to delete', () => {
-    listRefs.mockReturnValue([]);
+    verifyRef.mockReturnValue(false);
     expect(deleteLedger()).toBe(true);
     expect(deleteRefCas).not.toHaveBeenCalled();
   });

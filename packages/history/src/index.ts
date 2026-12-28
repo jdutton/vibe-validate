@@ -38,6 +38,7 @@ export {
   type UncoveredReason,
 } from './decide.js';
 export { readNoteForDisplay, type DisplayRecord, type DisplayNote } from './ledger-display.js';
+export { listLedgerNotes, readLedgerNoteForDisplay, type LedgerNote } from './ledger-list.js';
 export {
   writeLedgerRecord,
   withholdPasses,

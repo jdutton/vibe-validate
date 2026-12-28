@@ -381,7 +381,7 @@ export function stepNamesOf(record: Record<string, any> | undefined): string[] {
 }
 
 /** An embedded repository with no .gitmodules entry, so the submodule map is unknown. */
-export function addEmbeddedRepo(fx: Fixture, relPath: string): void {
+export function addEmbeddedRepo(fx: Pick<Fixture, 'dir'>, relPath: string): void {
   const embedded = join(fx.dir, relPath);
   mkdirSyncReal(embedded, { recursive: true });
   initRepo(embedded, { 'inner.txt': 'inner\n' });

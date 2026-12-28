@@ -363,7 +363,7 @@ export function generateWorkflow(
   // GitHub Actions will automatically fail the job if exit code != 0
   jobSteps.push({
     name: 'Run validation',
-    run: getValidateCommand(packageManager),
+    run: getValidateCommand(packageManager, config.ci?.suite),
     env: {
       GH_TOKEN: '${{ github.token }}',
     },

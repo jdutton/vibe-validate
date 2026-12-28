@@ -15,6 +15,7 @@ import type { VibeValidateConfig } from '@vibe-validate/config';
 import { vi, expect } from 'vitest';
 
 import type { DoctorCheckResult } from '../../src/commands/doctor.js';
+import { loadConfigWithErrors } from '../../src/utils/config-loader.js';
 
 /** @deprecated State file deprecated in v0.12.0 - validation now uses git notes */
 const DEPRECATED_STATE_FILE = '.vibe-validate-state.yaml';
@@ -69,10 +70,6 @@ export interface DoctorGitMockConfig {
   hasRemote?: boolean;
   /** Whether main branch exists (default: true) */
   mainBranchExists?: boolean;
-  /** Legacy validation history refs (for migration tests) */
-  validationHistoryRefs?: string[];
-  /** Current run cache refs */
-  runCacheRefs?: string[];
   /** Custom git command responses - override specific commands */
   customCommands?: Record<string, { success: boolean; stdout: string; stderr: string; exitCode: number } | Error>;
 }
@@ -305,17 +302,13 @@ export async function mockDoctorFileSystem(config?: DoctorFileSystemConfig): Pro
  * // Not a git repository
  * await mockDoctorGit({ isRepository: false });
  *
- * // Legacy validation history exists
- * await mockDoctorGit({
- *   validationHistoryRefs: ['refs/notes/vibe-validate/runs']
- * });
- *
- * // Current run cache exists
- * await mockDoctorGit({
- *   runCacheRefs: ['refs/notes/vibe-validate/run/tree123/key456']
- * });
  * ```
  */
+/** Make doctor load this config, or none (`null`: there is no config file). Needs config-loader mocked. */
+export function mockLoadedConfig(config: VibeValidateConfig | null): void {
+  vi.mocked(loadConfigWithErrors).mockResolvedValue({ config, errors: null, filePath: config && 'vibe-validate.config.yaml' });
+}
+
 /**
  * Handle custom git command overrides
  */
@@ -333,34 +326,11 @@ function handleCustomGitCommand(
   return customResponse;
 }
 
-/**
- * Handle git for-each-ref commands (validation history and cache)
- */
-function handleGitForEachRef(args: string[], opts: { validationHistoryRefs?: string[]; runCacheRefs?: string[] }): { success: boolean; stdout: string; stderr: string; exitCode: number } | null {
-  if (args[0] !== 'for-each-ref') return null;
-
-  // Legacy validation history check
-  if (args[2] === 'refs/notes/vibe-validate/runs') {
-    const refs = opts.validationHistoryRefs?.join('\n') ?? '';
-    return { success: true, stdout: refs, stderr: '', exitCode: 0 };
-  }
-
-  // Current run cache check
-  if (args[2]?.startsWith('refs/notes/vibe-validate/run')) {
-    const refs = opts.runCacheRefs?.join('\n') ?? '';
-    return { success: true, stdout: refs, stderr: '', exitCode: 0 };
-  }
-
-  return null;
-}
-
 export async function mockDoctorGit(config?: DoctorGitMockConfig): Promise<() => void> {
   const opts = {
     isRepository: true,
     hasRemote: true,
     mainBranchExists: true,
-    validationHistoryRefs: [],
-    runCacheRefs: [],
     ...config
   };
 
@@ -377,15 +347,6 @@ export async function mockDoctorGit(config?: DoctorGitMockConfig): Promise<() =>
       return opts.hasRemote
         ? { success: true, stdout: 'origin\n', stderr: '', exitCode: 0 }
         : { success: true, stdout: '', stderr: '', exitCode: 0 };
-    }
-
-    // Git for-each-ref commands
-    const forEachRefResult = handleGitForEachRef(args, opts);
-    if (forEachRefResult) return forEachRefResult;
-
-    // Update-ref for cleanup
-    if (args[0] === 'update-ref' && args[1] === '-d') {
-      return { success: true, stdout: '', stderr: '', exitCode: 0 };
     }
 
     // Default success

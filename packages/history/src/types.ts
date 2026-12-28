@@ -69,6 +69,9 @@ export interface HealthCheckResult {
 
   /** Warning message (if any) */
   warningMessage?: string;
+
+  /** Why the notes could not be counted, when there are some; `totalNotes` is then 0 */
+  readError?: string;
 }
 
 /**

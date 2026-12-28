@@ -12,7 +12,7 @@
 
 import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
-import type { Coverage, Decision, UncoveredReason, WithholdReason } from '@vibe-validate/history';
+import { COVERING_OUTCOMES, type Coverage, type Decision, type LedgerRecord, type UncoveredReason, type WithholdReason, type WriteOutcome } from '@vibe-validate/history';
 
 import type { LockInfo } from './pid-lock.js';
 import { cachedFrom } from './retry-plan.js';
@@ -222,6 +222,37 @@ export function formatVerdictLine(input: {
 }
 
 const VERDICT_WORDS = { passed: 'PASSED', failed: 'FAILED', [NOT_VERIFIED]: 'NOT VERIFIED' } as const;
+
+const COVERING: ReadonlySet<string> = new Set(COVERING_OUTCOMES);
+
+/**
+ * What one ledger line says of the steps it ran. It passed only when every
+ * entry covers its step and nothing was withheld from it.
+ *
+ * @param unreadable - Why this version cannot read the line, when it cannot
+ */
+export function recordedVerdict(record: LedgerRecord | undefined, unreadable = 'unknown cause'): { verdict: Verdict; reason?: string } {
+  if (record === undefined) return { verdict: NOT_VERIFIED, reason: `not readable by this version: ${unreadable}` };
+  const { steps, passesWithheld, writeError } = record;
+  if (steps.some(({ outcome }) => OWN_FAILURES.has(outcome) || outcome === STOPPED)) return { verdict: 'failed' };
+  if (typeof passesWithheld === 'string') return { verdict: NOT_VERIFIED, reason: `passes not recorded: ${passesWithheld}` };
+  if (writeError !== undefined) return { verdict: NOT_VERIFIED, reason: 'recorded without its passes' };
+  if (steps.length === 0) return { verdict: NOT_VERIFIED, reason: 'no step recorded' };
+  const unknown = steps.find(({ outcome }) => !COVERING.has(outcome));
+  return unknown === undefined ? { verdict: 'passed' } : { verdict: NOT_VERIFIED, reason: `outcome "${unknown.outcome}" is not known to this version` };
+}
+
+const VERDICT_MARKS = { passed: '✓', failed: '✗', [NOT_VERIFIED]: '?' } as const;
+
+export function describeRecordedRun(verdict: Verdict, reason?: string): string {
+  const status = `${VERDICT_MARKS[verdict]} ${VERDICT_WORDS[verdict]}`;
+  return reason === undefined ? status : `${status} (${reason})`;
+}
+
+/** Why the ledger could not be written, with each lock file that may be in the way. */
+export function describeWriteFailed({ cause, lockFiles }: Extract<WriteOutcome, { kind: 'write-failed' }>): string {
+  return cause + lockFiles.map(({ path, ageSecs }) => `; lock file ${path} is ${ageSecs}s old`).join('');
+}
 
 /** The verdict line of a result document, whose steps say what executed and what was cached. */
 export function verdictLineOf(document: ValidationResult, reasons: readonly string[]): string {

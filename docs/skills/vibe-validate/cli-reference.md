@@ -473,7 +473,7 @@ vibe-validate watch-pr --timeout 600  # 10 minute timeout
 
 ### `history`
 
-View and manage validation history stored in git notes
+View and manage validation history stored in git
 
 ---
 

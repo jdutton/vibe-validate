@@ -3,10 +3,15 @@
  * backends (spec 2.12, 3.2 "Prune").
  */
 
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { executeGitCommand, readLedgerNote } from '@vibe-validate/git';
+import { mkdirSyncReal } from '@vibe-validate/utils';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { checkLedgerHealth } from '../src/health-check.js';
+import { listLedgerNotes, readLedgerNoteForDisplay } from '../src/ledger-list.js';
 import { deleteLedger, pruneLedgerByAge, pruneLedgerTree } from '../src/ledger-prune.js';
 
 import { createFullRecord, createNote, createNoteOf } from './helpers/ledger-fixtures.js';
@@ -14,6 +19,7 @@ import {
   BACKENDS,
   createCommit,
   expectBlockedByStaleLock,
+  LEDGER,
   ledgerTip,
   runGit,
   seedNotes,
@@ -144,8 +150,47 @@ describe.each<Backend>(BACKENDS)('ledger prune (%s refs)', (backend) => {
   it('history health counts ledger notes, and reports none with no ledger', () => {
     const repo = setupRepository(scratch(), backend);
     expect(checkLedgerHealth().totalNotes).toBe(0);
+    expect(checkLedgerHealth().readError).toBeUndefined();
     seedNotes(repo, createMixedNotes());
     expect(checkLedgerHealth()).toMatchObject({ totalNotes: 4, shouldWarn: false });
     expect(checkLedgerHealth(3).shouldWarn).toBe(true);
+  });
+
+  it('lists every note with its tree, an unreadable one as unreadable', async () => {
+    const repo = setupRepository(scratch(), backend);
+    expect(await listLedgerNotes()).toEqual([]);
+    seedNotes(repo, createMixedNotes());
+
+    const notes = await listLedgerNotes();
+
+    expect(notes.map(({ tree }) => tree)).toEqual([OLD_TREE, FRESH_TREE, UNREADABLE_TREE, UNDATED_TREE]);
+    expect(notes[0]?.note.records.map(({ record }) => record?.runId)).toEqual(['1111-0', '1111-1']);
+    expect(notes[2]?.note).toEqual({ unreadable: 'not-utf8', records: [] });
+    expect(notes[3]?.note.records.map(({ blocking }) => blocking)).toEqual(['not-json', 'missing-v']);
+    for (const { tree, note } of notes) expect(readLedgerNoteForDisplay(tree)).toEqual(note);
+  });
+
+  it('a note over the size cap is listed as too large, and one tree without a note is null', async () => {
+    const repo = setupRepository(scratch(), backend);
+    seedNotes(repo, createMixedNotes());
+    const notes = await listLedgerNotes(10);
+    expect(notes[0]?.note).toEqual({ unreadable: 'too-large', records: [] });
+    expect(readLedgerNoteForDisplay(OLD_TREE, 10)).toEqual({ unreadable: 'too-large', records: [] });
+    expect(readLedgerNoteForDisplay('9'.repeat(40))).toBeNull();
+  });
+
+  it('a ledger that exists but cannot be read is an error, not an empty history', async () => {
+    const repo = setupRepository(scratch(), backend);
+    seedNotes(repo, createMixedNotes());
+    const tip = ledgerTip(repo);
+    rmSync(join(repo, '.git', 'objects'), { recursive: true });
+    mkdirSyncReal(join(repo, '.git', 'objects'));
+
+    await expect(listLedgerNotes()).rejects.toThrow(LEDGER);
+    expect(checkLedgerHealth()).toMatchObject({ totalNotes: 0, readError: expect.stringContaining('ls-tree') });
+    expect(ledgerTip(repo)).toBe(tip);
+    // --all is the way out of a broken ledger
+    expect(deleteLedger()).toBe(true);
+    expect(ledgerTip(repo)).toBe('');
   });
 });
