@@ -30,7 +30,7 @@ import { buildRetryPlan } from './retry-plan.js';
 import { createRunnerConfig } from './runner-adapter.js';
 import { stateCommandFor } from './suite-option.js';
 import { acquireForRun, type RunLock, type RunLockOptions } from './validation-lock-wrapper.js';
-import { describeInterference, exitCodeFor, verdictLineOf, verdictReasons, type NotRecorded, type Outcome } from './verdict.js';
+import { describeInterference, describeOutside, exitCodeFor, verdictLineOf, verdictReasons, type NotRecorded, type Outcome } from './verdict.js';
 import { outputYamlResult } from './yaml-output.js';
 
 export interface ValidateWorkflowOptions {
@@ -343,6 +343,13 @@ function displayVerdict(result: ValidationResult, report: Parameters<typeof verd
   if (interference !== undefined) write(chalk.yellow(`⚠️  ${interference}`));
 }
 
+/** A pass of a suite says nothing about the steps it leaves out; `pre-commit` says so itself, below its own summary. */
+function displayOutside({ project, request }: Answer, command: ValidateWorkflowOptions['command'], write: (text: string) => void): void {
+  if (isCommit(command)) return;
+  const outside = describeOutside(project.config, project.suite, request.fingerprints.size, 'run');
+  if (outside !== undefined) write(chalk.yellow(`   ${outside}`));
+}
+
 /** Where the answer comes from, when no step had to run. */
 function displayHit(answer: Answer, command: ValidateWorkflowOptions['command'], write: (text: string) => void): void {
   if (answer.decision.kind !== 'hit') return;
@@ -370,6 +377,7 @@ async function answerSuite(
   const passed = result.verdict === 'passed';
   const nothingToRetry = options.retryFailed === true && outcome.kind === 'hit';
   displayVerdict(result, { outcome, notRecorded, advisoryFailures: result.advisoryFailures, dependencyCheckSkipped, nothingToRetry }, write);
+  if (passed) displayOutside(answer, command, write);
 
   if (outcome.kind === 'lock-held' && !yaml) await writeDocumentToStderr(result);
   if (outcome.kind === 'executed') {

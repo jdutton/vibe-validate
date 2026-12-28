@@ -74,6 +74,24 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     expect(everything.stdout).toContain(SAFE);
   });
 
+  it('says on validate how many steps the suite left out, whether they ran or were recorded', async () => {
+    const fx = createPreCommitFixture(tiers());
+    const outside = '1 step outside suite commit was not part of this run';
+
+    const executed = await fx.vv(['validate', '--suite', 'commit']);
+    expect(executed, executed.output).toMatchObject({ exitCode: 0, steps: ['c'] });
+    expect(executed.stdout).toContain(outside);
+
+    const recorded = await fx.vv(['validate', '--suite', 'commit', '--yaml']);
+    expect(recorded, recorded.output).toMatchObject({ exitCode: 0, steps: [] });
+    expect(recorded.stdout).not.toContain(outside);
+    expect(recorded.output).toContain(outside);
+
+    const everything = await fx.vv(['validate']);
+    expect(everything, everything.output).toMatchObject({ exitCode: 0, steps: ['d'] });
+    expect(everything.output).not.toContain('outside suite');
+  });
+
   it('does not call a commit safe that another suite, or files the commit leaves out, passed for', async () => {
     const fx = createPreCommitFixture((cmd) => ({
       ...tiers()(cmd),

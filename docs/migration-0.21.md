@@ -36,9 +36,11 @@ Update everyone who shares a clone, and any global installation, at about the sa
 
 A configuration with `runScope` no longer loads. The error names the steps and shows the [recipes below](#replacing-runscope).
 
-### 3. Pass `--suite` in CI, if CI ran other steps than your machine
+### 3. Pass `--suite` wherever `CI` used to select steps
 
-vibe-validate no longer looks at the `CI` variable to choose steps. A CI job that should run more than the `default` suite has to say so:
+vibe-validate no longer looks at the `CI` variable to choose steps. This concerns CI jobs, and also scripts on your machine that set the variable to get every step, such as `"validate": "CI=1 vibe-validate validate"`. Without a suite they now run only `default` and still pass. `validate` then says how many steps were left out: `16 steps outside suite default were not part of this run`.
+
+Name the suite in both:
 
 ```bash
 npm run validate -- --suite full   # npm needs the --
@@ -95,6 +97,8 @@ exit "$rc"
 | Calls `history prune --older-than 90d` | Accepted | Refused; write `90` |
 | Calls `history prune --older-than 90` with `--all` or `--run` | The number was ignored and everything deleted | Refused |
 | Calls `init --fix-gitignore` | Accepted; vibe-validate has no state file to ignore | Refused; remove the option |
+| Relies on exit code `0` of `validate` although files changed during the run | `0` when every step passed | Still `0`, because a step may change files itself, as a formatter does. No pass is recorded, and the last line says so. To refuse it, read `recording.reason` in `validate --yaml`: it contains `tree-changed` |
+| Reads saved output from `vibe-validate/` in the temp folder | The output of the last runs | An old folder with old output. Take the paths from `outputFiles` in the result, or set `VV_TEMP_DIR`; see [output files](vv-temp-dir-env-var.md) |
 | Reads `refs/notes/vibe-validate/validate` | Holds the history | Not written any more; use `vibe-validate history` or `state` |
 
 In `validate --yaml`, `recording.recorded` is new. It says whether the results of this run were stored: `all`, `some` (not the passes of steps that depend on a step that did not pass), `failures-only` or `none`.
@@ -124,7 +128,7 @@ If only the integration tests failed, the next run repeats `build` and `integrat
 
 A suite is a named selection of steps. A step without `suites` belongs to `default`, the suite that runs when you name none. A step with `suites` belongs to exactly those suites and to every suite that includes them. `optIn: true` marks a suite whose steps `default` leaves out on purpose. `hooks.preCommit.suite` is required as soon as you declare suites.
 
-Pick the recipe that does what `runScope` did for you and put your own steps in it.
+Pick the recipe that does what `runScope` did for you and put your own steps in it. If a plain `vibe-validate validate` should run everything, and only the commit hook a small set, take recipe 3.
 
 <!-- config:example -->
 ```yaml
@@ -163,7 +167,7 @@ hooks: { preCommit: { suite: default } }
 ci: { suite: full }
 ```
 
-The third recipe is an example of what suites add, not a replacement: a small set of checks for each commit, and everything else in `default`. Steps that passed for the commit are not run again, except those that a step still to run depends on, here `build`.
+The third recipe gives you a small set of checks for each commit and everything in `default`, which is what a plain `validate` runs. Steps that passed for the commit are not run again, except those that a step still to run depends on, here `build`.
 
 <!-- config:example -->
 ```yaml
@@ -195,7 +199,7 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 
 ### Validating
 
-- A pass is valid only for the exact Node.js version, Bun version, platform and architecture it was recorded with, and for the values of the environment variables in `validation.cacheEnv` (default `CI` and `NODE_ENV`). After a Node.js update, everything runs once more.
+- A pass is valid only for the exact Node.js version, platform and architecture it was recorded with, and for the values of the environment variables in `validation.cacheEnv` (default `CI` and `NODE_ENV`). After a Node.js update, everything runs once more.
 - A step that did not run is never reported as passed. The last line of a run says `PASSED`, `FAILED` or `NOT VERIFIED`, and why passes were not recorded.
 - No pass is recorded when files changed during the run, with `--no-lock`, when the wait for another run took too long, or for a step when one it depends on did not pass. Failures are recorded.
 - Commands refuse options and arguments they do not know. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it. In npm scripts, options need the `--` shown above.

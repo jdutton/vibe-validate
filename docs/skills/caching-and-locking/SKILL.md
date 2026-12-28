@@ -27,7 +27,9 @@ A recorded pass counts when all three match:
 |------|------------|
 | Content | The git tree hash of the working tree: tracked files plus untracked files that are not ignored. Timestamps and branch names do not matter, nor do line endings where git normalises them (`core.autocrlf` or `text` in `.gitattributes`). Submodule contents count. |
 | Step | Its name, command, working directory, `env` and `continueOnError`. Changing `timeout`, `description`, `needs`, `suites` or the phase does not make a recorded pass useless, but editing the config file changes the content. |
-| Runtime | Node and bun versions, operating system, CPU architecture, C library, and the value of each variable in `validation.cacheEnv` (default `CI` and `NODE_ENV`). |
+| Runtime | Version of the Node.js or Bun that runs vv, operating system, CPU architecture, C library, and the value of each variable in `validation.cacheEnv` (default `CI` and `NODE_ENV`). |
+
+Versions of other tools are not part of it, Bun included when only the steps use it. After updating one without changing a file, run `vv validate --force` once.
 
 What follows from this:
 

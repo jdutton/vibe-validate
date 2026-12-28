@@ -397,7 +397,7 @@ function findRunScopeIssues(view: RawConfigView): ConfigIssue[] {
   const names = scoped.map((step) => `"${stepLabel(step)}"`).join(', ');
   const message = [
     `runScope (${scoped.length === 1 ? 'step' : 'steps'} ${names}) is replaced by suites in vibe-validate 0.21; nothing selects on CI any more.`,
-    'Tag steps with suites instead. Two recipes:',
+    'Tag steps with suites instead. Two recipes; the guide has a third, where a plain validate runs everything:',
     '',
     ...RUNSCOPE_RECIPES,
     `Migration guide: ${MIGRATION_DOCS_URL}`,

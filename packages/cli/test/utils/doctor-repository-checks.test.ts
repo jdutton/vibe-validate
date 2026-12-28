@@ -132,7 +132,7 @@ describe('doctor checks of the repository', () => {
     it('should have nothing to say when every line names it, or CI runs the default suite', () => {
       expect(check(CI_RUNS_COMMIT)).toEqual({ name: 'CI suite', passed: false, skipped: true, message: 'Skipped (no workflow files)' });
       writeFiles(repo.dir, { '.github/workflows/validate.yml': workflows['.github/workflows/validate.yml'] });
-      expect(check(CI_RUNS_COMMIT)).toEqual({ name: 'CI suite', passed: true, message: 'No workflow line runs validate without --suite' });
+      expect(check(CI_RUNS_COMMIT)).toEqual({ name: 'CI suite', passed: true, message: 'No workflow line runs validate without --suite (scripts they call are not checked, except validate)' });
       writeFiles(repo.dir, workflows);
       expect(check()).toEqual({ name: 'CI suite', passed: false, skipped: true, message: 'Skipped (ci.suite is default)' });
     });

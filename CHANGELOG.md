@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking: results are recorded per step, for the content and the runtime.** Only steps without a recorded pass run, with the steps they depend on and those that depend on them, and a recorded failure is never replayed as the answer. Older results are not read, so everything runs once after the update.
 
-- **Breaking: `CI` no longer selects steps.** A CI job that runs more than the default suite passes `--suite`.
+- **Breaking: `CI` no longer selects steps.** A CI job or a script that runs more than the default suite passes `--suite`. `validate` says how many steps are outside the suite it ran.
 
 - **Breaking: `validate --no-wait` exits 3** when steps have to run while another run holds the lock.
 

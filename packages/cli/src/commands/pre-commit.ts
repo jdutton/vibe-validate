@@ -54,7 +54,7 @@ import {
 import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
 import { LOCK_WAIT_SECS } from '../utils/validation-lock-wrapper.js';
-import { counted, describeCommit, type CommitFacts } from '../utils/verdict.js';
+import { describeCommit, describeOutside, type CommitFacts } from '../utils/verdict.js';
 
 
 /**
@@ -523,8 +523,8 @@ export function preCommitCommand(program: Command): void {
         if (result.passed) {
           console.log(chalk.green(`\n✅ Pre-commit checks passed!${noteOf(project.suite)}`));
           const passed = stepsOf(project.config, project.suite);
-          const outside = project.config.validation.phases.flatMap(({ steps }) => steps).length - passed.size;
-          if (outside > 0) console.log(chalk.yellow(`   ${counted(outside, 'step')} outside suite ${project.suite} ${outside === 1 ? 'was' : 'were'} not part of this check`));
+          const outside = describeOutside(project.config, project.suite, passed.size, 'check');
+          if (outside !== undefined) console.log(chalk.yellow(`   ${outside}`));
           const commitSuite = resolveSuiteOrExit(project.config, undefined, COMMAND_NAME);
           const { safe, text } = describeCommit({
             commitSuite,

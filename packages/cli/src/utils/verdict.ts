@@ -10,7 +10,7 @@
  * | `state` | it reported | - | - | - |
  */
 
-import { DEFAULT_SUITE } from '@vibe-validate/config';
+import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
 import type { CommitComparison } from '@vibe-validate/git';
 import { COVERING_OUTCOMES, type Coverage, type Decision, type LedgerRecord, type UncoveredReason, type WithholdReason, type WriteOutcome } from '@vibe-validate/history';
@@ -203,6 +203,13 @@ function describeNotRecorded(entry: NotRecorded): string {
 
 export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+/** How many steps of the config a suite leaves out; undefined when it has them all. */
+export function describeOutside(config: VibeValidateConfig, suite: string, selected: number, what: 'check' | 'run'): string | undefined {
+  const outside = config.validation.phases.flatMap(({ steps }) => steps).length - selected;
+  if (outside <= 0) return undefined;
+  return `${counted(outside, 'step')} outside suite ${suite} ${outside === 1 ? 'was' : 'were'} not part of this ${what}`;
 }
 
 /** Everything the verdict line says in parentheses after the counts, in order. */

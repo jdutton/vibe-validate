@@ -10,9 +10,11 @@ A pass of a step counts for every [suite](skills/setting-up-projects/configurati
 |---|---|
 | **Content** | any file that git does not ignore is changed, added, renamed or deleted, whether staged or not. This includes the content of submodules |
 | **Step** | its name, `command`, `cwd`, `env` or `continueOnError` changes |
-| **Runtime** | the Node.js version, Bun version, platform, architecture or C library changes, or the value of a variable in `validation.cacheEnv` (by default `CI` and `NODE_ENV`) |
+| **Runtime** | the platform, architecture, C library or the version of Node.js or Bun that runs vibe-validate changes, or the value of a variable in `validation.cacheEnv` (by default `CI` and `NODE_ENV`) |
 
-What does not matter: the time, the branch, whether the content is committed, and the step's `timeout`, `description`, `suites` and `needs`.
+The versions of other tools do not matter, and that includes Bun when Node.js runs vibe-validate and only your steps use Bun. After updating such a tool without changing a file, run `validate --force` once.
+
+What does not matter either: the time, the branch, whether the content is committed, and the step's `timeout`, `description`, `suites` and `needs`.
 
 The key is the content of the whole repository, not of one package. Any change means that every step runs again. Use a build tool with its own cache, such as Turborepo, below vibe-validate to skip unaffected packages.
 

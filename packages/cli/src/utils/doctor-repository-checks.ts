@@ -106,7 +106,7 @@ export function checkCiSuite({ ci }: VibeValidateConfig, gitRoot: string | null)
     .flatMap((file) => findValidateWithoutSuite(readFileSync(join(gitRoot, file), 'utf8')).map((line) => ({ file, ...line })))
     .filter(({ isScript }) => !(isScript && isScriptFine));
   const result = { name: CHECK_CI_SUITE, passed: true };
-  if (found.length === 0) return { ...result, message: 'No workflow line runs validate without --suite' };
+  if (found.length === 0) return { ...result, message: 'No workflow line runs validate without --suite (scripts they call are not checked, except validate)' };
   return {
     ...result,
     message: [`ci.suite is ${suite}, but these lines run the default suite:`, ...found.map(({ file, line, command }) => `${file}:${line}: ${command}`)].join(LIST_ITEM),
