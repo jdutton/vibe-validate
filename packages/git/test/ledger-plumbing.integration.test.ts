@@ -275,6 +275,27 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     expect((await readLedgerObjects(TREE_A)).tip).toBe(second);
   });
 
+  it('changes a symbolic ref itself, never the ref it names', () => {
+    setupRepo(refFormat);
+    const target = 'refs/heads/target';
+    const [first, second] = [createNoteCommit(TREE_A, Buffer.from('a\n')), createNoteCommit(TREE_B, Buffer.from('b\n'))];
+    const point = (): unknown => executeGitCommand(['symbolic-ref', LEDGER_REF, target]);
+    const oids = (): string[] => listRefs('refs/').map(({ ref, oid }) => `${ref} ${oid}`);
+    expect(updateRefCas(target, first, null, 'm')).toBe(true);
+
+    point();
+    expect(updateRefCas(LEDGER_REF, second, first, 'm')).toBe(true);
+    expect(oids()).toEqual([`${target} ${first}`, `${LEDGER_REF} ${second}`]);
+
+    point();
+    expect(deleteRefCas(LEDGER_REF, first)).toBe(true);
+    expect(oids()).toEqual([`${target} ${first}`]);
+
+    point();
+    expect(deleteRefsTransaction([{ ref: LEDGER_REF, oid: first }])).toBe(true);
+    expect(oids()).toEqual([`${target} ${first}`]);
+  });
+
   it('deleteRefCas deletes only at the expected old value', async () => {
     setupRepo(refFormat);
     const first = createNoteCommit(TREE_A, Buffer.from('1\n'));

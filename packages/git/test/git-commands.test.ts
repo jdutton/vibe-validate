@@ -16,16 +16,12 @@ import {
   getRepositoryRoot,
   getCurrentBranch,
   getRemoteUrl,
-  getHeadCommitSha,
-  getHeadTreeSha,
   verifyRef,
   verifyRefOrThrow,
-  hasNotesRef,
   isMergeInProgress,
   isRebaseInProgress,
   getDiffStats,
   getCommitCount,
-  getNotesRefs,
 } from '../src/git-commands.js';
 import * as gitExecutor from '../src/git-executor.js';
 
@@ -34,6 +30,7 @@ vi.mock('../src/git-executor.js', async () => {
   const actual = await vi.importActual('../src/git-executor.js');
   return {
     ...actual,
+    executeGitCommand: vi.fn(),
     execGitCommand: vi.fn(),
     tryGitCommand: vi.fn(),
   };
@@ -101,22 +98,23 @@ describe('git-commands', () => {
   });
 
   describe('getCurrentBranch', () => {
-    it('should return the current branch name', () => {
-      const mockBranch = 'feature/test';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockBranch);
+    const answers = (answer: Partial<gitExecutor.GitExecutionResult>): void => {
+      vi.mocked(gitExecutor.executeGitCommand).mockReturnValue({ success: false, exitCode: 1, stdout: '', stderr: '', ...answer });
+    };
 
-      const result = getCurrentBranch();
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-parse', '--abbrev-ref', 'HEAD']);
-      expect(result).toBe(mockBranch);
+    it('is the whole name of the branch, and empty on a detached HEAD', () => {
+      answers({ success: true, exitCode: 0, stdout: 'refs/heads/feature/test' });
+      expect(getCurrentBranch()).toBe('feature/test');
+      answers({});
+      expect(getCurrentBranch()).toBe('');
     });
 
-    it('should handle main branch', () => {
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue('main');
-
-      const result = getCurrentBranch();
-
-      expect(result).toBe('main');
+    it.each([
+      ['git fails', { exitCode: 128, stderr: 'fatal: not a git repository' }],
+      ['git does not start', { stderr: 'spawnSync git ENOENT', error: new Error('ENOENT') }],
+    ])('throws when %s', (_name, answer) => {
+      answers(answer);
+      expect(() => getCurrentBranch()).toThrow(answer.stderr);
     });
   });
 
@@ -139,30 +137,6 @@ describe('git-commands', () => {
 
       expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['remote', 'get-url', 'upstream']);
       expect(result).toBe(mockUrl);
-    });
-  });
-
-  describe('getHeadCommitSha', () => {
-    it('should return the full SHA of HEAD', () => {
-      const mockSha = 'abc123def456';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockSha);
-
-      const result = getHeadCommitSha();
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-parse', 'HEAD']);
-      expect(result).toBe(mockSha);
-    });
-  });
-
-  describe('getHeadTreeSha', () => {
-    it('should return the tree hash of HEAD', () => {
-      const mockTreeSha = 'tree123abc456';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockTreeSha);
-
-      const result = getHeadTreeSha();
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-parse', 'HEAD^{tree}']);
-      expect(result).toBe(mockTreeSha);
     });
   });
 
@@ -212,29 +186,6 @@ describe('git-commands', () => {
       expect(() => {
         verifyRefOrThrow('nonexistent');
       }).toThrow();
-    });
-  });
-
-  describe('hasNotesRef', () => {
-    it('should return true when notes ref exists', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
-
-      const result = hasNotesRef('refs/notes/vibe-validate/validate');
-
-      expect(gitExecutor.tryGitCommand).toHaveBeenCalledWith([
-        'rev-parse',
-        '--verify',
-        'refs/notes/vibe-validate/validate',
-      ]);
-      expect(result).toBe(true);
-    });
-
-    it('should return false when notes ref does not exist', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-      const result = hasNotesRef('refs/notes/nonexistent');
-
-      expect(result).toBe(false);
     });
   });
 
@@ -352,26 +303,6 @@ describe('git-commands', () => {
       getCommitCount('origin/main', 'feature/test');
 
       expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-list', '--count', 'origin/main...feature/test']);
-    });
-  });
-
-  describe('getNotesRefs', () => {
-    it('should list notes refs matching pattern', () => {
-      const mockRefs = 'refs/notes/vibe-validate/run/1\nrefs/notes/vibe-validate/run/2';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockRefs);
-
-      const result = getNotesRefs('refs/notes/vibe-validate/run/*');
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['for-each-ref', 'refs/notes/vibe-validate/run/*']);
-      expect(result).toBe(mockRefs);
-    });
-
-    it('should handle empty results', () => {
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue('');
-
-      const result = getNotesRefs('refs/notes/nonexistent/*');
-
-      expect(result).toBe('');
     });
   });
 });

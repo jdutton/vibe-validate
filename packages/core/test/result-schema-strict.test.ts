@@ -111,6 +111,11 @@ function expectValidationSuccess(
  * Context: v0.15.0 bug where _fromCache appeared alongside isCachedResult
  * in YAML output due to missing .strict() on schema.
  */
+it('knows the document of a vv that failed itself, which has no tree', () => {
+  const document = { passed: false, timestamp: '2025-11-04T16:00:00.000Z', error: 'EACCES', errorStack: 'Error: EACCES\n    at run' };
+  expect(ValidationResultStrictSchema.parse(document)).toEqual(document);
+});
+
 describe('ValidationResultSchema - Strict Validation', () => {
 
   describe('should reject unknown properties', () => {

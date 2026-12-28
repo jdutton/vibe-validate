@@ -217,6 +217,11 @@ function onOneLine(text: string): string {
   return text.split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
 }
 
+/** Whether `output`, colour codes removed, has a line of {@link formatVerdictLine}: the command that printed it ran vv. */
+export function hasVerdictLine(output: string): boolean {
+  return /^(?:PASSED|FAILED|NOT VERIFIED) suite=\S+ tree=/m.test(output);
+}
+
 export function formatVerdictLine(input: {
   verdict: 'PASSED' | 'FAILED' | 'NOT VERIFIED';
   suite: string;
@@ -374,6 +379,7 @@ export function describeCommit(facts: CommitFacts): { safe: boolean; text: strin
     reasons.push(`The checks could see untracked files, but the commit will not contain them. Add them if it needs them: ${describePaths(untrackedFiles)}`);
   }
   const isExplained = changed !== undefined || [submodules, unstagedFiles, untrackedFiles].some((files) => files.length > 0);
-  if (!isWhatWasChecked && !isExplained) reasons.push('The commit differs from what was checked');
+  if (isWhatWasChecked === undefined) reasons.push('The commit could not be compared with what was checked');
+  if (isWhatWasChecked === false && !isExplained) reasons.push('The commit differs from what was checked');
   return reasons.length === 0 ? { safe: true, text: 'Safe to commit.' } : { safe: false, text: reasons.join('\n') };
 }

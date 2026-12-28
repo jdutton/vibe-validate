@@ -133,6 +133,9 @@ if (!result.success) {
 }
 ```
 
+Use `safeValidateConfig` to show the errors to a user: it returns all of them at once, and says what
+replaces a step's `runScope`. For that setting `validateConfig` has only Zod's "Unrecognized key".
+
 ## Configuration File Discovery
 
 The loader searches for the config file:

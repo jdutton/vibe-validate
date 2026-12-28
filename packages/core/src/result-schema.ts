@@ -264,6 +264,15 @@ export const ValidationResultSchema = z.object({
 
   /** Output files from validation run (only with --debug flag) */
   outputFiles: OutputFilesSchema.optional(),
+
+  /** What the ledger answers for each declared suite, one line each (`vv state`) */
+  suites: z.record(z.string()).optional(),
+
+  /** Why there is no full answer: vv itself failed */
+  error: z.string().optional(),
+
+  /** The stack of `error` */
+  errorStack: z.string().optional(),
 });
 
 /**

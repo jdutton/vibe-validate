@@ -245,6 +245,21 @@ process.exit(status ?? 1);
     expectVerdict(await inner.vv(['validate']), 'PASSED', 'default', { executed: 0, cached: 1 });
   });
 
+  it('vv run stores no pass for what a nested vv reports as text: the ledger keeps the answer', async () => {
+    const vv = `node ${JSON.stringify(getCliPath('vibe-validate'))}`;
+    const fx = createPreCommitFixture(markerSteps([{ name: 'p' }], { preCommit: true }), {
+      'package.json': JSON.stringify({ name: 'nested', scripts: { validate: `${vv} validate` } }),
+    });
+    for (const command of [`${vv} validate`, `${vv} validate --check`, `${vv} pre-commit`, 'npm run validate']) {
+      const run = await fx.vv(['run', command]);
+      expect(run.exitCode, run.output).toBe(0);
+      expect(fx.git('for-each-ref', 'refs/notes/vibe-validate/run'), command).toBe('');
+    }
+    // An ordinary command is stored
+    await fx.vv(['run', 'node --version']);
+    expect(fx.git('for-each-ref', 'refs/notes/vibe-validate/run')).not.toBe('');
+  });
+
   it('--force runs every step of the suite on a covered tree and records the run', async () => {
     const fx = createFixture(tieredConfig);
     await fx.vv(['validate', '--suite', 'commit']);

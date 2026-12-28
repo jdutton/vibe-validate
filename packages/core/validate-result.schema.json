@@ -408,6 +408,18 @@
             "combined"
           ],
           "additionalProperties": false
+        },
+        "suites": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": "string"
+        },
+        "errorStack": {
+          "type": "string"
         }
       },
       "required": [

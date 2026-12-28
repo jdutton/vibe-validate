@@ -273,7 +273,7 @@ async function autoDetectPR(owner: string, repo: string): Promise<number> {
       // Get current branch name using getCurrentBranch from @vibe-validate/git
       const currentBranch = getCurrentBranch();
 
-      if (!currentBranch || currentBranch === 'HEAD') {
+      if (!currentBranch) {
         throw new Error('Not on a branch (detached HEAD?)');
       }
 

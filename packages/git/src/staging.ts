@@ -24,7 +24,8 @@ import { join } from 'node:path';
 
 import { normalizePath } from '@vibe-validate/utils';
 
-import { executeGitCommand } from './git-executor.js';
+import { executeGitCommand, validateTreeHash } from './git-executor.js';
+import { withIndexCopy } from './temp-index.js';
 import { commitRepository } from './top-level.js';
 
 const GIT_TIMEOUT = 30000;
@@ -78,8 +79,11 @@ export function readCommit(): Commit {
 
 /** How the content that was checked differs from a commit; paths are relative to the top level of the commit. */
 export interface CommitComparison {
-  /** Whether git would commit the tree that was checked; the files say why not, where git shows it */
-  isWhatWasChecked: boolean;
+  /**
+   * Whether git would commit the tree that was checked; the files say why not, where git shows it.
+   * Undefined when git could not tell.
+   */
+  isWhatWasChecked: boolean | undefined;
   /** Tracked files with changes that are not staged */
   unstagedFiles: string[];
   /** Files git neither tracks nor ignores */
@@ -89,17 +93,35 @@ export interface CommitComparison {
 }
 
 /**
- * Compare what git would commit now with the tree that was checked.
+ * Compare what git would commit now with the tree that was checked. Never
+ * throws: it only explains a verdict that is already there.
+ *
+ * On a copy of the index: `write-tree` and `diff` write what they learn into
+ * the index they read, and `write-tree` needs its lock.
  *
  * @param checkedTree - The hash of the working tree that was checked
  * @param commit - From `readCommit`, when the command may have left the repository of the commit
- * @throws Error if git cannot list the changes
  */
-export function compareWithCommit(checkedTree: string, { topLevel, env }: Pick<Commit, 'topLevel' | 'env'> = commitRepository()): CommitComparison {
-  if (topLevel === undefined) return { isWhatWasChecked: false, unstagedFiles: [], untrackedFiles: [], submodules: [] };
+export function compareWithCommit(checkedTree: string, commit?: Pick<Commit, 'topLevel' | 'env'>): CommitComparison {
+  try {
+    validateTreeHash(checkedTree);
+    const { topLevel, env } = commit ?? commitRepository();
+    const gitDir = env['GIT_DIR'];
+    if (topLevel === undefined || gitDir === undefined) return NOT_COMPARED;
+    return withIndexCopy(gitDir, env['GIT_INDEX_FILE'] ?? join(gitDir, 'index'), (index) =>
+      compareIndex(checkedTree, topLevel, { ...env, GIT_INDEX_FILE: index }),
+    );
+  } catch {
+    return NOT_COMPARED;
+  }
+}
+
+const NOT_COMPARED: CommitComparison = { isWhatWasChecked: undefined, unstagedFiles: [], untrackedFiles: [], submodules: [] };
+
+function compareIndex(checkedTree: string, topLevel: string, env: NodeJS.ProcessEnv): CommitComparison {
   // Fails on a conflict, which leaves nothing to commit
-  const { stdout } = executeGitCommand(['write-tree'], { timeout: GIT_TIMEOUT, env, ignoreErrors: true, suppressStderr: true });
-  const isWhatWasChecked = stdout.trim() === checkedTree;
+  const { success, stdout } = executeGitCommand(['write-tree'], { timeout: GIT_TIMEOUT, env, ignoreErrors: true, suppressStderr: true });
+  const isWhatWasChecked = success ? stdout.trim() === checkedTree : undefined;
   const changes = listChanges(env, '--ignore-submodules=none');
   return {
     isWhatWasChecked,

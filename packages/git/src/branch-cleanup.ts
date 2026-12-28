@@ -101,8 +101,8 @@ export interface CleanupContext {
   defaultBranch: string;
   /** Branch we were on before switching */
   previousBranch?: string;
-  /** Current branch after potential switch */
-  currentBranch: string;
+  /** Current branch after potential switch, absent on a detached HEAD */
+  currentBranch?: string;
   /** Did we switch branches during cleanup? */
   switchedBranch: boolean;
   /** Why we switched (if applicable) */
@@ -613,11 +613,11 @@ export async function setupCleanupContext({ dryRun = false }: { dryRun?: boolean
     repository,
     remote,
     defaultBranch,
-    currentBranch,
+    ...(currentBranch ? { currentBranch } : {}),
     switchedBranch: false,
   };
 
-  if (dryRun || currentBranch === defaultBranch) {
+  if (dryRun || !currentBranch || currentBranch === defaultBranch) {
     return context;
   }
 

@@ -3,8 +3,8 @@
  * itself reads the variables it gives a hook.
  */
 
-import { appendFileSync, copyFileSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { normalizePath } from '@vibe-validate/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ import { createHookRepos, fixtureGit as git, type HookRepos } from './helpers/ho
 const OTHER_TREE = '1'.repeat(40);
 const THE_SAME = { isWhatWasChecked: true, unstagedFiles: [], untrackedFiles: [], submodules: [] };
 const DIFFERENT = { ...THE_SAME, isWhatWasChecked: false };
+const UNKNOWN = { ...THE_SAME, isWhatWasChecked: undefined };
 
 let repos: HookRepos;
 
@@ -222,11 +223,60 @@ describe('compareWithCommit', () => {
     expect(compareWithCommit(tree)).toEqual({ ...DIFFERENT, untrackedFiles: ['new.txt'] });
   });
 
-  it('is different while a conflict leaves git no tree to commit', () => {
+  it.each([
+    ['the main worktree', () => repos.main, () => '.git/index'],
+    ['a linked worktree', () => repos.linked, () => join(repos.main, '.git', 'worktrees', 'linked', 'index')],
+    ['a split index', () => { git(repos.main, 'update-index', '--split-index'); return repos.main; }, () => '.git/index'],
+    ['a sparse index', () => { git(repos.main, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'app'); return repos.main; }, () => '.git/index'],
+    ['the index of a commit', () => {
+      copyFileSync(join(repos.main, '.git', 'index'), join(repos.main, '.git', 'commit-index'));
+      vi.stubEnv('GIT_INDEX_FILE', join(repos.main, '.git', 'commit-index'));
+      return repos.main;
+    }, () => '.git/commit-index'],
+  ])('leaves the index as it is, and compares while another git holds it: %s', (_name, prepare, indexOf) => {
+    process.chdir(prepare());
+    const index = indexOf();
+    const source = join('app', 'source.txt');
+    writeFileSync('shared.txt', 'staged\n');
+    writeFileSync(source, 'staged\n');
+    executeGitCommand(['add', 'shared.txt', source]);
+    // Without the trees that write-tree adds
+    const staged = readFileSync(index);
+    const tree = executeGitCommand(['write-tree']).stdout;
+    writeFileSync(index, staged);
+    // As long, and in the same second. The other file changes only its time.
+    writeFileSync('shared.txt', 'STAGED\n');
+    writeFileSync(source, 'staged\n');
+
+    const expected = { ...THE_SAME, unstagedFiles: ['shared.txt'] };
+    expect(compareWithCommit(tree)).toEqual(expected);
+    expect(readFileSync(index).equals(staged)).toBe(true);
+    writeFileSync(`${index}.lock`, '');
+    expect(compareWithCommit(tree)).toEqual(expected);
+    expect(readdirSync(dirname(index)).filter((file) => file.includes('temp-index'))).toEqual([]);
+  });
+
+  it('does not know, rather than fail, when git cannot answer', async () => {
+    const { main } = repos;
+    process.chdir(main);
+    const { hash } = await getGitTreeHash();
+    expect(compareWithCommit('unknown')).toMatchObject({ isWhatWasChecked: undefined });
+
+    git(main, 'config', 'submodule.lib.ignore', 'all');
+    writeFileSync(join('lib', '.git'), 'gitdir: nowhere\n');
+    expect(compareWithCommit(hash)).toEqual(UNKNOWN);
+
+    writeFileSync(join('.git', 'index'), 'not an index');
+    expect(compareWithCommit(hash)).toEqual(UNKNOWN);
+    process.chdir(repos.scratch);
+    expect(compareWithCommit(hash)).toEqual(UNKNOWN);
+  });
+
+  it('does not know while a conflict leaves git no tree to commit, and names the file', () => {
     const { main } = repos;
     process.chdir(main);
     const blob = git(main, 'rev-parse', 'HEAD:shared.txt');
     executeGitCommand(['update-index', '--index-info'], { stdin: [1, 2, 3].map((stage) => `100644 ${blob} ${stage}\tshared.txt\n`).join('') });
-    expect(compareWithCommit(OTHER_TREE)).toMatchObject({ isWhatWasChecked: false, unstagedFiles: ['shared.txt'] });
+    expect(compareWithCommit(OTHER_TREE)).toMatchObject({ isWhatWasChecked: undefined, unstagedFiles: ['shared.txt'] });
   });
 });

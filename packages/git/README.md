@@ -118,12 +118,13 @@ Cleans up the local branches of the repository in the current directory, as
 `vv cleanup` does:
 
 1. Finds the default branch, from `origin/HEAD` when it is set
-2. Switches to it if the current branch is merged or needs review
+2. Switches to it if the current branch is merged or needs review. On a
+   detached HEAD it switches nothing
 3. Deletes every branch git lists as merged into it, unless the branch has
    commits its upstream lacks
-4. Lists under `needsReview` the old unmerged branches whose remote branch is
-   gone or never existed, and merged ones it failed to delete, each with an
-   assessment and a `deleteCommand`
+4. Lists under `needsReview` the old unmerged branches that have no upstream, or
+   whose remote branch this clone has no copy of, and merged ones it failed to
+   delete, each with an assessment and a `deleteCommand`
 
 With `dryRun: true` it switches and deletes nothing, and lists under
 `wouldDelete` what it would delete. It does not fetch, pull or prune, and never
@@ -186,8 +187,8 @@ collapsed entry is not read, and keeps the ID the index records.
 - Deletes only branches git lists as merged into the default branch. A squash-
   or rebase-merged branch is not, so it is listed for review instead
 - Never deletes `main`, `master`, `develop` or the default branch
-- Returns a `recoveryCommand` with each branch. The reflog can restore a branch
-  only if it was once checked out in this clone
+- Returns a `recoveryCommand` with each branch, `git branch <name> <SHA>`. It
+  works until git prunes the commit, whether or not a reflog names it
 
 ## Automatic Work Protection
 

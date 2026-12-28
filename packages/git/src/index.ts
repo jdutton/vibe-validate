@@ -12,9 +12,7 @@ export type { TreeHash, CommitSha, NotesRef, SubmoduleMap, TreeHashResult } from
 
 // Tree hash calculation (deterministic, content-based)
 export {
-  getGitTreeHash,
-  getHeadTreeHash,
-  hasWorkingTreeChanges
+  getGitTreeHash
 } from './tree-hash.js';
 
 // Per-path tree snapshot for a caller-supplied directory
@@ -61,16 +59,12 @@ export {
   getRepositoryRoot,
   getCurrentBranch,
   getRemoteUrl,
-  getHeadCommitSha,
-  getHeadTreeSha,
   verifyRef,
   verifyRefOrThrow,
-  hasNotesRef,
   isMergeInProgress,
   isRebaseInProgress,
   getDiffStats,
-  getCommitCount,
-  getNotesRefs
+  getCommitCount
 } from './git-commands.js';
 
 // Secure git command execution (low-level - use high-level APIs when possible)
@@ -91,16 +85,9 @@ export {
 export {
   addNote,
   readNote,
-  removeNote,
-  listNoteObjects,
-  hasNote,
   listNotesRefs,
   removeNotesRefs,
-  getNotesRefSha,
-  mergeReplace,
-  mergeAppendRuns,
 } from './git-notes.js';
-export type { NoteMergeStrategy } from './git-notes.js';
 
 // Verdict ledger plumbing (refs/vibe-validate/ledger, compare-and-swap writes)
 export {

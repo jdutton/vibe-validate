@@ -15,6 +15,7 @@ import {
   executedVerdict,
   exitCodeFor,
   formatVerdictLine,
+  hasVerdictLine,
   outcomeOf,
   recordingStatus,
   verdictReasons,
@@ -128,6 +129,7 @@ describe('describeCommit', () => {
     ['files changed, and git could not list them', { changed: [] }, 'Files changed during the run, so what is staged is not what passed. Stage them and run again'],
     ['nobody knows whether files changed', { changed: 'unknown' as const }, 'It is not known whether files changed during the run'],
     ['the commit differs, and nothing explains it', { isWhatWasChecked: false }, 'The commit differs from what was checked'],
+    ['git could not compare', { isWhatWasChecked: undefined }, 'The commit could not be compared with what was checked'],
     ['a submodule has changes', { submodules: ['lib'] }, 'The checks saw changes in submodules that the commit will not contain: lib'],
     ['changes are not staged', { isWhatWasChecked: false, unstagedFiles: ['a.txt'] }, 'The checks tested changes that are not staged, so the commit will not contain them: a.txt'],
     ['files are untracked', { isWhatWasChecked: false, untrackedFiles: ['new.txt'] }, 'The checks could see untracked files, but the commit will not contain them. Add them if it needs them: new.txt'],
@@ -262,6 +264,12 @@ describe('formatVerdictLine', () => {
     expect(formatVerdictLine({ ...base, verdict: 'PASSED', reasons: [] })).toBe(
       'PASSED suite=commit tree=3f9a2c1d4e5f node=v24.21.0 (2 executed, 3 cached)',
     );
+  });
+
+  it.each(['PASSED', 'FAILED', 'NOT VERIFIED'] as const)('is found again in what a command prints: %s', (verdict) => {
+    const line = formatVerdictLine({ ...base, verdict, reasons: ['one'] });
+    expect(hasVerdictLine(`> validate\n\n${line}\nmore\n`)).toBe(true);
+    expect(hasVerdictLine(`the last run said ${line}`)).toBe(false);
   });
 
   it('puts each reason in its own parentheses', () => {

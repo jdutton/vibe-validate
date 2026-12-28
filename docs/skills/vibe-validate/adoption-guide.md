@@ -123,9 +123,11 @@ npx vibe-validate doctor
 
 Running diagnostic checks...
 
-✅ All checks passed! Your vibe-validate setup looks healthy.
+✨ All checks passed! Your vibe-validate setup looks healthy.
    (Use --verbose to see all checks)
 ```
+
+It says `✨ No check failed.` instead when a check has something to tell you.
 
 **Expected output** (with issues):
 ```
@@ -344,7 +346,7 @@ npx vibe-validate init
 
 # 3. Health check
 npx vibe-validate doctor
-# → All checks passed ✅
+# → All checks passed, or: No check failed.
 
 # 4. Generate workflow
 npx vibe-validate generate-workflow --node-versions "20,22"

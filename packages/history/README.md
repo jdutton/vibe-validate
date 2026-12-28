@@ -43,7 +43,7 @@ These records are for display. Whether they answer a request is for `decide()` a
 
 ## Is this tree already validated?
 
-`decide()` answers from the note of one tree. A step is covered only by a pass of the same step (its fingerprint) on the same tree, submodules and runtime. The answer is a `hit` when every required step is covered.
+`decide()` answers from the note of one tree. A step is covered only by a pass of the same step (its fingerprint) on the same tree, submodules and runtime, or by its advisory failure if it has `continueOnError`. The answer is a `hit` when every required step is covered.
 
 ```typescript
 import { DEFAULT_CACHE_ENV } from '@vibe-validate/config';

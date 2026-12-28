@@ -110,12 +110,13 @@ function mockGitHubAvailable(mockPRs: BranchGitHubFacts[]) {
   vi.mocked(ghCommands.listPullRequests).mockReturnValue(mockPRs);
 }
 
+function mockCurrentBranchMain(): void {
+  vi.mocked(gitExecutor.executeGitCommand).mockReturnValue({ success: true, exitCode: 0, stdout: 'refs/heads/main', stderr: '' });
+}
+
 // Helper to mock git commands for setup tests
 function mockGitForSetup(remoteUrl: string) {
   vi.mocked(gitExecutor.execGitCommand).mockImplementation((args: string[]) => {
-    if (args[0] === 'branch' && args[1] === '--show-current') {
-      return 'main';
-    }
     if (args[0] === 'remote' && args[1] === 'get-url') {
       return remoteUrl;
     }
@@ -777,6 +778,7 @@ describe('Branch Cleanup - GitHub Enrichment', () => {
 describe('Branch Cleanup - Setup Context', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCurrentBranchMain();
     vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
@@ -1079,10 +1081,6 @@ function resolveOrchestrationGitCommand(args: string[], branches: string[]): str
   if (args[0] === 'remote' && args[1] === 'get-url') {
     return 'https://github.com/owner/repo.git';
   }
-  // setupCleanupContext → getCurrentBranch
-  if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref' && args[2] === 'HEAD') {
-    return 'main';
-  }
   // Branch listings (merged + all)
   if (args[0] === 'for-each-ref' || (args[0] === 'branch' && args[1] === '--merged')) {
     return branches.join('\n');
@@ -1107,6 +1105,7 @@ function mockGitForOrchestration(branches: string[]): void {
   vi.mocked(gitExecutor.execGitCommand).mockImplementation((args: string[]) =>
     resolveOrchestrationGitCommand(args, branches)
   );
+  mockCurrentBranchMain();
 }
 
 describe('Branch Cleanup - cleanupBranches (orchestration)', () => {

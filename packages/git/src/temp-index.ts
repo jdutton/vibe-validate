@@ -602,6 +602,61 @@ function stageAll(runGit: StagedIndexContext['runGit']): GitExecutionResult {
   return runGit(['add', '--all'], { ignoreErrors: true });
 }
 
+/** Where this process keeps its throwaway index; {@link cleanupStaleIndexes} knows the name. */
+function tempIndexPath(gitDir: string): string {
+  return `${gitDir}/vibe-validate-temp-index-${process.pid}`;
+}
+
+/**
+ * Copy an index so that git trusts no more of the copy than of the original.
+ *
+ * @param change - Rewrites the copy before it is stamped, since a rewrite gives it a fresh mtime again
+ */
+function copyIndex(index: string, copy: string, change?: () => void): void {
+  // SECURITY: Use Node.js fs.copyFileSync instead of shell cp command
+  // Prevents potential command injection if gitDir contains malicious characters
+  //
+  // `copyFileSync` FOLLOWS a symlink at the destination, writing index bytes
+  // through it into whatever it points at, and the `finally` below would
+  // then unlink the link and leave the damage. The temp name carries our own
+  // PID, so a symlink sitting there was placed deliberately. Refuse rather
+  // than clear it: this path has no legitimate reason to encounter one, and
+  // a tool that quietly repairs a planted file teaches nobody anything.
+  refuseSymlinkDestination(copy);
+  const indexTimestamp = readIndexTimestamp(index);
+  copyFileSync(index, copy);
+  change?.();
+  keepRacyTimestamp(copy, indexTimestamp);
+}
+
+function removeTempIndex(tempIndexFile: string): void {
+  try {
+    // SECURITY: Use Node.js fs.unlinkSync instead of shell rm command
+    // Prevents potential command injection if tempIndexFile contains malicious characters
+    unlinkSync(tempIndexFile);
+  } catch {
+    // Ignore cleanup errors - temp file cleanup is best effort
+    // unlinkSync throws if file doesn't exist (same as rm -f behavior)
+  }
+}
+
+/**
+ * Run `fn` on a copy of an index as it is, for git commands that would write to the index they read.
+ *
+ * @param gitDir - Absolute path of the git directory; a split index is completed from there
+ * @param index - The index, which need not exist: git takes that for an empty one
+ * @param fn - Receives the path of the copy, for `GIT_INDEX_FILE`
+ */
+export function withIndexCopy<T>(gitDir: string, index: string, fn: (copy: string) => T): T {
+  const copy = tempIndexPath(gitDir);
+  try {
+    if (existsSync(index)) copyIndex(index, copy);
+    return fn(copy);
+  } finally {
+    removeTempIndex(copy);
+  }
+}
+
 /**
  * Stage the whole working tree into a throwaway index, then run `fn` against it.
  *
@@ -641,7 +696,7 @@ export function withStagedTempIndex<T>(
   const { gitDir, repoRoot } = discoverRepository(discovery);
 
   cleanupStaleIndexes(gitDir);
-  const tempIndexFile = `${gitDir}/vibe-validate-temp-index-${process.pid}`;
+  const tempIndexFile = tempIndexPath(gitDir);
 
   try {
     // Step 1: Copy current index to temp index (if it exists)
@@ -670,22 +725,7 @@ export function withStagedTempIndex<T>(
       });
 
     if (hadRealIndex) {
-      // SECURITY: Use Node.js fs.copyFileSync instead of shell cp command
-      // Prevents potential command injection if gitDir contains malicious characters
-      //
-      // `copyFileSync` FOLLOWS a symlink at the destination, writing index bytes
-      // through it into whatever it points at, and the `finally` below would
-      // then unlink the link and leave the damage. The temp name carries our own
-      // PID, so a symlink sitting there was placed deliberately. Refuse rather
-      // than clear it: this path has no legitimate reason to encounter one, and
-      // a tool that quietly repairs a planted file teaches nobody anything.
-      refuseSymlinkDestination(tempIndexFile);
-      const indexTimestamp = readIndexTimestamp(currentIndex);
-      copyFileSync(currentIndex, tempIndexFile);
-      // Before the stamp: re-adding flagged entries rewrites the copy, and a
-      // rewrite gives it a fresh mtime again.
-      clearTrustFlags(tempIndexFile, repoRoot, runGit);
-      keepRacyTimestamp(tempIndexFile, indexTimestamp);
+      copyIndex(currentIndex, tempIndexFile, () => clearTrustFlags(tempIndexFile, repoRoot, runGit));
     }
 
     // Step 2: Stage all changes (tracked + untracked) in temp index
@@ -743,14 +783,6 @@ export function withStagedTempIndex<T>(
 
     return fn({ gitDir, repoRoot, runGit });
   } finally {
-    // Always clean up temp index file
-    try {
-      // SECURITY: Use Node.js fs.unlinkSync instead of shell rm command
-      // Prevents potential command injection if tempIndexFile contains malicious characters
-      unlinkSync(tempIndexFile);
-    } catch {
-      // Ignore cleanup errors - temp file cleanup is best effort
-      // unlinkSync throws if file doesn't exist (same as rm -f behavior)
-    }
+    removeTempIndex(tempIndexFile);
   }
 }

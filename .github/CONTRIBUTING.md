@@ -461,7 +461,7 @@ Before committing, ensure:
 
 3. **ALWAYS use functions from `@vibe-validate/git`:**
    - Low-level: `executeGitCommand()`, `execGitCommand()`, `tryGitCommand()`
-   - High-level: `addNote()`, `readNote()`, `removeNote()`, `listNotes()`, etc.
+   - High-level: `addNote()`, `readNote()`, `listNotesRefs()`, `removeNotesRefs()`, etc.
 
 4. **ALWAYS validate inputs using:**
    - `validateGitRef()` - for branch names, refs

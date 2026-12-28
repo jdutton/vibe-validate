@@ -39,6 +39,7 @@ import { inRepository } from '../utils/project-dir.js';
 import { runCacheKeyFor } from '../utils/run-cache-key.js';
 import { parseRunCacheNote } from '../utils/run-cache-note.js';
 import { getRunOutputDir, ensureDir } from '../utils/temp-files.js';
+import { hasVerdictLine } from '../utils/verdict.js';
 
 const NOT_IN_GIT_REPO_ERROR = 'Not in a git repository';
 
@@ -186,7 +187,7 @@ export function runCommand(program: Command): void {
           context = executeResult.context;
 
           // Store a pass in the cache; a failure removes the stored pass
-          await storeCacheResult(slot, commandString, result, context.isNestedDocument);
+          await storeCacheResult(slot, commandString, result, context.isNested);
         }
 
         // CRITICAL: Write complete YAML to stdout and flush BEFORE any stderr
@@ -374,7 +375,7 @@ async function tryGetCachedResult(slot: CacheSlot | null): Promise<RunResult | n
  * ran (the slot). A pass is stored only when that key still holds afterwards:
  * otherwise nobody knows which content the command saw.
  */
-async function storeCacheResult(slot: CacheSlot | null, commandString: string, result: RunResult, isNestedDocument = false): Promise<void> {
+async function storeCacheResult(slot: CacheSlot | null, commandString: string, result: RunResult, isNested = false): Promise<void> {
   try {
     if (!slot) {
       return;
@@ -391,7 +392,7 @@ async function storeCacheResult(slot: CacheSlot | null, commandString: string, r
     }
 
     // The nested command keeps its own record: `run` its cache, `validate` the ledger, where a pass may be withheld
-    if (isNestedDocument || result.command !== commandString) {
+    if (isNested || result.command !== commandString) {
       logDebug('cache', 'Skipping cache storage: the result is that of a nested vibe-validate command', {
         requestedCommand: commandString,
         actualCommand: result.command,
@@ -554,8 +555,8 @@ interface RunContext {
   stderr: string;
   /** Its output lines; absent for a nested vibe-validate command, whose own result names its output */
   combinedLines?: OutputLine[];
-  /** The result is the document of a nested `vv run` or `vv validate` */
-  isNestedDocument?: boolean;
+  /** The command ran another vv, which printed its own document or verdict line */
+  isNested?: boolean;
 }
 
 /**
@@ -631,6 +632,7 @@ async function executeAndExtract(commandString: string, treeHash: string, explic
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
       const exitCode = exitCodeOf(code, signal);
       const durationSecs = (Date.now() - startTime) / 1000;
+      const isNested = [stdout, stderr].some((output) => hasVerdictLine(stripAnsiCodes(output)));
 
       // CRITICAL: Check ONLY stdout for YAML (not stderr)
       // This prevents stderr warnings from corrupting nested YAML output
@@ -643,7 +645,7 @@ async function executeAndExtract(commandString: string, treeHash: string, explic
         const contextOutput = {
           preamble: yamlResult.preamble,
           stderr: stderr.trim(),
-          isNestedDocument: parseVibeValidateOutput(yamlResult.yaml) !== null,
+          isNested: isNested || parseVibeValidateOutput(yamlResult.yaml) !== null,
         };
 
         resolvePromise({ result: mergedResult, context: contextOutput });
@@ -674,7 +676,7 @@ async function executeAndExtract(commandString: string, treeHash: string, explic
             ...(outputFiles ? { outputFiles } : {}),
           };
 
-          resolvePromise({ result, context: { preamble: '', stderr: '', combinedLines } });
+          resolvePromise({ result, context: { preamble: '', stderr: '', combinedLines, isNested } });
         })
         .catch(rejectPromise);
     });

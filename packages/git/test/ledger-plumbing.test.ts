@@ -205,7 +205,7 @@ describe('ref updates', () => {
     stubGit('');
     expect(updateRefCas(LEDGER_REF, OID_A, null, 'vibe-validate: r1')).toBe(true);
     const { args, options } = gitCall();
-    expect(args).toEqual(['update-ref', '-m', 'vibe-validate: r1', LEDGER_REF, OID_A, '']);
+    expect(args).toEqual(['update-ref', '--no-deref', '-m', 'vibe-validate: r1', LEDGER_REF, OID_A, '']);
     expect(options).toMatchObject({ ignoreErrors: true, env: { LC_ALL: 'C' } });
   });
 
@@ -223,7 +223,7 @@ describe('ref updates', () => {
   it('deleteRefCas deletes at the old value', () => {
     stubGit('', 1);
     expect(deleteRefCas(LEDGER_REF, OID_A)).toBe(false);
-    expect(gitCall().args).toEqual(['update-ref', '-d', LEDGER_REF, OID_A]);
+    expect(gitCall().args).toEqual(['update-ref', '--no-deref', '-d', LEDGER_REF, OID_A]);
   });
 
   it('deleteRefsTransaction sends one transaction on stdin', () => {
@@ -231,7 +231,7 @@ describe('ref updates', () => {
     expect(deleteRefsTransaction([{ ref: 'refs/a', oid: OID_A }, { ref: 'refs/b', oid: OID_B }])).toBe(true);
     const { args, options } = gitCall();
     expect(args).toEqual(['update-ref', '--stdin']);
-    expect(options.stdin).toBe(`delete refs/a ${OID_A}\ndelete refs/b ${OID_B}\n`);
+    expect(options.stdin).toBe(`option no-deref\ndelete refs/a ${OID_A}\noption no-deref\ndelete refs/b ${OID_B}\n`);
   });
 
   it('deleteRefsTransaction with nothing to delete spawns nothing', () => {

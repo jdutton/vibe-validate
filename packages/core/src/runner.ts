@@ -1467,11 +1467,11 @@ function collectAdvisoryFailures(phases: readonly ValidationPhase[], phaseResult
 }
 
 /**
- * Validation runner with state tracking and caching
+ * Run the phases of a validation in order, and the steps of each in parallel
+ * where the phase says so.
  *
- * Main entry point for running validation with git tree hash-based caching.
- * Executes validation phases sequentially, with parallel step execution within
- * each phase.
+ * It keeps no state and caches nothing: the caller's `plan` says which steps
+ * are already answered.
  *
  * Features:
  * - Parallel step execution within phases
@@ -1481,7 +1481,7 @@ function collectAdvisoryFailures(phases: readonly ValidationPhase[], phaseResult
  * - `continueOnError`: an advisory failure fails neither phase nor run
  * - Timeouts: a step's `timeout`, else its phase's, stops the step (none by default)
  * - `needs`: a step whose needed step did not pass is NOT RUN
- * - `plan`: steps the ledger answers are CACHED, not executed
+ * - `plan`: the steps the caller has an answer for are CACHED, not executed
  * - Comprehensive output logging
  *
  * @param config - Validation configuration with phases, steps, and options

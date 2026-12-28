@@ -17,7 +17,6 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { executeGitCommand } from './git-executor.js';
 import { withStagedTempIndex, type StagedIndexContext, type StagedIndexOptions } from './temp-index.js';
 import type { SubmoduleMap, TreeHash, TreeHashResult } from './types.js';
 
@@ -38,8 +37,6 @@ interface AmbientOverride {
    */
   scrubGitEnv?: boolean;
 }
-
-const GIT_TIMEOUT = 30000; // 30 seconds timeout for git operations
 
 /**
  * Get deterministic git tree hash representing current working tree state
@@ -202,42 +199,6 @@ async function resolveSubmoduleMap(
     }
   }
   return { map: Object.freeze(map) };
-}
-
-/**
- * Get tree hash for HEAD commit (committed state only, no working tree changes)
- *
- * This is useful for comparing committed state vs working tree state.
- *
- * @returns Git tree SHA-1 hash of HEAD commit as branded TreeHash type
- * @throws Error if not in a git repository or HEAD doesn't exist
- */
-export async function getHeadTreeHash(): Promise<TreeHash> {
-  try {
-    const treeHash = executeGitCommand(['rev-parse', 'HEAD^{tree}'], {
-      timeout: GIT_TIMEOUT
-    }).stdout.trim();
-    return treeHash as TreeHash;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to get HEAD tree hash: ${errorMessage}`);
-  }
-}
-
-/**
- * Check if working tree has any changes compared to HEAD
- *
- * @returns true if working tree differs from HEAD, false if clean
- */
-export async function hasWorkingTreeChanges(): Promise<boolean> {
-  try {
-    const workingTreeHash = await getGitTreeHash();
-    const headTreeHash = await getHeadTreeHash();
-    return workingTreeHash.hash !== headTreeHash;
-  } catch {
-    // If we can't determine, assume there are changes (safe default)
-    return true;
-  }
 }
 
 /**

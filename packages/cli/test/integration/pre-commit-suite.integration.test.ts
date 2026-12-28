@@ -112,6 +112,14 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     expect(hidden, hidden.output).toMatchObject({ exitCode: 0, steps: ['c'] });
     expect(hidden.stdout).toContain('The commit differs from what was checked');
     expect(hidden.stdout).not.toContain(SAFE);
+
+    // The checks passed, so git failing to compare must not fail the commit
+    fx.git('config', 'submodule.lib.ignore', 'all');
+    writeFiles(fx.dir, { 'lib/.git': 'gitdir: nowhere\n' });
+    const broken = await fx.vv(['pre-commit']);
+    expect(broken, broken.output).toMatchObject({ exitCode: 0 });
+    expect(broken.stdout).toContain('The commit could not be compared with what was checked');
+    expect(broken.stdout).not.toContain(SAFE);
   });
 
   it('runs a failed commit step again every time, and advises commands for the commit suite', async () => {

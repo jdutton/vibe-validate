@@ -8,7 +8,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { execGitCommand, tryGitCommand } from './git-executor.js';
+import { executeGitCommand, execGitCommand, tryGitCommand } from './git-executor.js';
 
 /**
  * Check if the current directory is inside a git repository
@@ -38,11 +38,15 @@ export function getRepositoryRoot(): string {
 
 /**
  * Get the current branch name
- * @returns The name of the current branch
- * @throws Error if not on a branch (detached HEAD)
+ * @returns The name of the current branch, empty on a detached HEAD
+ * @throws Error if git cannot say, as outside a repository
  */
 export function getCurrentBranch(): string {
-  return execGitCommand(['rev-parse', '--abbrev-ref', 'HEAD']);
+  // Not `rev-parse --abbrev-ref`: it answers `heads/<name>` when a tag has the name, too
+  const { success, exitCode, error, stdout, stderr } = executeGitCommand(['symbolic-ref', '--quiet', 'HEAD'], { ignoreErrors: true });
+  const isDetached = exitCode === 1 && error === undefined;
+  if (!success && !isDetached) throw new Error(`Cannot read the current branch: ${stderr}`);
+  return stdout.replace(/^refs\/heads\//, '');
 }
 
 /**
@@ -53,24 +57,6 @@ export function getCurrentBranch(): string {
  */
 export function getRemoteUrl(remote = 'origin'): string {
   return execGitCommand(['remote', 'get-url', remote]);
-}
-
-/**
- * Get the commit SHA of HEAD
- * @returns The full SHA of the current commit
- * @throws Error if not in a git repository or HEAD is invalid
- */
-export function getHeadCommitSha(): string {
-  return execGitCommand(['rev-parse', 'HEAD']);
-}
-
-/**
- * Get the tree hash of the current HEAD commit
- * @returns The tree hash of HEAD
- * @throws Error if not in a git repository or HEAD is invalid
- */
-export function getHeadTreeSha(): string {
-  return execGitCommand(['rev-parse', 'HEAD^{tree}']);
 }
 
 /**
@@ -90,15 +76,6 @@ export function verifyRef(ref: string): boolean {
  */
 export function verifyRefOrThrow(ref: string): string {
   return execGitCommand(['rev-parse', '--verify', ref]);
-}
-
-/**
- * Check if git notes exist for a specific ref
- * @param notesRef - The notes reference to check (e.g., 'refs/notes/vibe-validate/validate')
- * @returns true if the notes ref exists, false otherwise
- */
-export function hasNotesRef(notesRef: string): boolean {
-  return tryGitCommand(['rev-parse', '--verify', notesRef]);
 }
 
 /**
@@ -149,13 +126,4 @@ export function getDiffStats(baseRef: string, headRef = 'HEAD'): string {
  */
 export function getCommitCount(baseRef: string, headRef = 'HEAD'): string {
   return execGitCommand(['rev-list', '--count', `${baseRef}...${headRef}`]);
-}
-
-/**
- * List notes references matching a pattern
- * @param pattern - Pattern to match (e.g., 'refs/notes/vibe-validate/run/*')
- * @returns Output from git for-each-ref
- */
-export function getNotesRefs(pattern: string): string {
-  return execGitCommand(['for-each-ref', pattern]);
 }

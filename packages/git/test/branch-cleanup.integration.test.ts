@@ -157,6 +157,31 @@ describe('a branch with the name of something else', () => {
   });
 });
 
+describe('cleanup without a plain current branch', () => {
+  it('stays on a detached HEAD, and deletes merged branches all the same', async () => {
+    git(repo, 'branch', 'done');
+    git(repo, 'checkout', '-q', '--detach');
+
+    const { context, autoDeleted } = await cleanupBranches();
+
+    expect(context).toMatchObject({ defaultBranch: 'main', switchedBranch: false });
+    expect(context).not.toHaveProperty('currentBranch');
+    expect(autoDeleted.map(({ name }) => name)).toEqual(['done']);
+    expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+  });
+
+  it('leaves and deletes a merged branch that shares its name with a tag', async () => {
+    git(repo, 'checkout', '-q', '-b', 'done');
+    git(repo, 'tag', 'done');
+
+    const { context, autoDeleted } = await cleanupBranches();
+
+    expect(context).toMatchObject({ previousBranch: 'done', currentBranch: 'main', switchedBranch: true });
+    expect(autoDeleted.map(({ name }) => name)).toEqual(['done']);
+    expect(localBranches()).toEqual(['main']);
+  });
+});
+
 describe('a deleted branch', () => {
   it('comes back with the command shown for it, though no reflog names it', async () => {
     createOldBranch();

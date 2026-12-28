@@ -145,6 +145,8 @@ export interface LedgerSession {
 
 const OLD_VALUE = 'old value';
 const UPDATE_REF = 'update-ref';
+/** A symbolic ref is changed itself, not the ref it names, which can be a branch */
+const NO_DEREF = '--no-deref';
 
 /** Throw unless `value` is a full object id. */
 function assertObjectId(value: string, what: string): void {
@@ -463,7 +465,7 @@ export function commitTree(tree: string, message: string): string {
 
 /**
  * Move `ref` to `next` only if it is at `old`; `old: null` means create-only
- * (an empty old value). `update-ref -m <message> <ref> <next> <old>`.
+ * (an empty old value). `update-ref --no-deref -m <message> <ref> <next> <old>`.
  *
  * @returns `true` when the ref was updated, `false` on any failure (a moved
  *   tip, a held lock, an unrelated reftable update); the caller retries
@@ -472,18 +474,18 @@ export function updateRefCas(ref: string, next: string, old: string | null, mess
   assertRef(ref);
   assertObjectId(next, 'new value');
   if (old !== null) assertObjectId(old, OLD_VALUE);
-  return runStatus([UPDATE_REF, '-m', message, ref, next, old ?? '']);
+  return runStatus([UPDATE_REF, NO_DEREF, '-m', message, ref, next, old ?? '']);
 }
 
 /**
- * Delete `ref` only if it is at `old` (`update-ref -d <ref> <old>`).
+ * Delete `ref` only if it is at `old` (`update-ref --no-deref -d <ref> <old>`).
  *
  * @returns `true` when the ref was deleted
  */
 export function deleteRefCas(ref: string, old: string): boolean {
   assertRef(ref);
   assertObjectId(old, OLD_VALUE);
-  return runStatus([UPDATE_REF, '-d', ref, old]);
+  return runStatus([UPDATE_REF, NO_DEREF, '-d', ref, old]);
 }
 
 /**
@@ -521,7 +523,8 @@ export function deleteRefsTransaction(refs: Array<{ ref: string; oid: string }>)
   const lines = refs.map(({ ref, oid }) => {
     assertRef(ref);
     assertObjectId(oid, `old value of ${ref}`);
-    return `delete ${ref} ${oid}\n`;
+    // For the next command only. Older git rejects --no-deref beside --stdin.
+    return `option no-deref\ndelete ${ref} ${oid}\n`;
   });
   return runStatus([UPDATE_REF, '--stdin'], lines.join(''));
 }
