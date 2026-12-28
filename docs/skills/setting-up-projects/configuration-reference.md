@@ -170,7 +170,7 @@ When a step has to run, the steps it depends on run first, and the steps that de
 
 A step with `continueOnError` may fail: later steps then run and their passes are recorded all the same. So do not set it on a step whose output a later step reads: after a failure that step reads whatever is there.
 
-A step whose command is itself `vibe-validate validate`, for example of a package in a monorepo, always runs its steps, because later steps may read what they write. In the same project it needs `--no-lock`, or it waits for the lock of the run it belongs to.
+A step whose command is itself `vibe-validate validate`, for example of a package in a monorepo, always runs its steps, because later steps may read what they write. In the same project it needs `--no-lock`, or it waits for the lock of the run it belongs to. It knows that it is a step from the environment variable `VV_PARENT_CONTEXT`. Turborepo removes variables it does not know, so if `turbo run` starts the inner `validate`, add this to `turbo.json`: `"globalPassThroughEnv": ["VV_PARENT_CONTEXT"]`. Without it, the inner run can answer from an earlier pass and write nothing.
 
 So declare `needs` to make a run after a failure, or after a smaller suite, as short as possible: `[build]` on steps that read build output, `[]` on steps that read none. The output of a run names the steps where it would help. Do not leave out a step that is needed: vv cannot find out.
 

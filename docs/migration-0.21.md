@@ -101,7 +101,7 @@ In `validate --yaml`, `recording.recorded` is new. It says whether the results o
 
 ### 6. Optional: declare `needs`, to run less
 
-vibe-validate stores results, not build output, and a step must not run on a `dist/` that other content left there. So when a step has to run, the steps it depends on run again too. As long as a step does not say what it needs, that is every step before it.
+vibe-validate stores results, not build output, and a step must not run on a `dist/` that other content left there. So when a step has to run, the steps it depends on run again too, and so do the steps that depend on it. As long as a step does not say what it needs, it depends on every step before it.
 
 <!-- config:partial -->
 ```yaml
