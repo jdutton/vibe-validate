@@ -1,0 +1,32 @@
+# Whether Ctrl-C stops everything on Windows, in a job of its own: it answers
+# within minutes. The same tests run again in the Validation Pipeline.
+name: Windows Ctrl-C
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  ctrl-c:
+    name: Ctrl-C on Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the CLI
+        run: pnpm exec turbo run build --filter=@vibe-validate/cli
+      - name: Press Ctrl-C while steps run
+        run: pnpm exec vitest run --config vitest.config.integration.ts packages/cli/test/integration/signals.integration.test.ts

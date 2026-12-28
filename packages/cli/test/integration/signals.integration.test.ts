@@ -16,6 +16,7 @@ import {
   readLedgerRecords,
   removeFixtures,
   SCENARIO_TIMEOUT_MS,
+  startHolding,
   startVv,
   step,
   waitUntil,
@@ -92,10 +93,15 @@ async function cutShort(fx: Fixture, args: string[], end: (vv: BackgroundVv) => 
   // Asked at once: they must be gone before vv is
   expect(startedPids(fx).filter(isAlive), run.output).toEqual([]);
   expect(startedPids(fx)).toHaveLength(processes);
-  expect(run.output).not.toMatch(/(PASSED|FAILED|NOT VERIFIED) suite=/);
+  expectNothingLeft(fx, run.output);
+  return run;
+}
+
+/** No verdict, no record and no lock. */
+function expectNothingLeft(fx: Fixture, output: string): void {
+  expect(output).not.toMatch(/(PASSED|FAILED|NOT VERIFIED) suite=/);
   expect(readLedgerRecords(fx.dir)).toEqual([]);
   expect(Object.values(lockPathsOf(fx.dir)).filter((path) => existsSync(path))).toEqual([]);
-  return run;
 }
 
 async function interrupt(fx: Fixture, args: string[], signal: NodeJS.Signals, processes?: number): BackgroundVv['finished'] {
@@ -109,7 +115,7 @@ afterEach(() => {
   removeFixtures();
 });
 
-// Windows has no SIGTERM, and a test cannot press Ctrl-C there: kill() ends vv without telling it
+// On Windows kill() ends vv without telling it; Ctrl-C has its own tests below
 describe.skipIf(process.platform === 'win32')('a signal while steps run', { timeout: SCENARIO_TIMEOUT_MS }, () => {
   it.each([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGQUIT', 131]] as const)('validate --yaml stops on %s, prints no document and exits %i', async (signal, exitCode) => {
     const run = await interrupt(createStubborn(oneStep), ['validate', '--yaml'], signal);
@@ -165,6 +171,37 @@ describe.skipIf(process.platform === 'win32')('a signal while steps run', { time
     const run = await vv.finished;
     expect(run.exitCode).toBe(130);
     expect(startedPids(fx).filter(isAlive), run.output).toHaveLength(1);
+  });
+});
+
+describe.runIf(process.platform === 'win32')('Ctrl-C in a Windows console', { timeout: SCENARIO_TIMEOUT_MS }, () => {
+  async function pressDuring(fx: Fixture, args: string[], processes?: number): BackgroundVv['finished'] {
+    const run = await cutShort(fx, args, (vv) => vv.pressCtrlC(), processes);
+    expect(run.stderr).toContain('🛑 SIGINT: ');
+    expect(run.exitCode).toBe(130);
+    return run;
+  }
+
+  it('stops the steps of validate --yaml that ignore it, and prints no document', async () => {
+    expect((await pressDuring(createStubborn(oneStep), ['validate', '--yaml'])).stdout).toBe('');
+  });
+
+  it('stops every step of a parallel phase', async () => {
+    await pressDuring(createStubborn((command) => inParallel(command, command)), ['validate'], 4);
+  });
+
+  it('stops the command of vv run', async () => {
+    const fx = createStubborn(oneStep);
+    await pressDuring(fx, ['run', 'node', join(fx.markDir, STUBBORN)]);
+  });
+
+  it('does not count a step that it ended as failed', async () => {
+    const fx = createStubborn((_command, cmd) => onePhase([step('a', cmd('a', 'hold')), step('b', cmd('b'))]));
+    const vv = await startHolding(fx, 'a', ['validate']);
+    await vv.pressCtrlC();
+    const run = await vv.finished;
+    expect(run.exitCode, run.output).toBe(130);
+    expectNothingLeft(fx, run.output);
   });
 });
 

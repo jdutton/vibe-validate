@@ -436,6 +436,8 @@ export async function executeProgram(
     const spawnOptions: any = {
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: options.cwd,
+      // On Windows: a console of its own, so that Ctrl-C there does not reach the test
+      windowsHide: true,
     };
 
     // Only add env if custom vars provided, otherwise inherit parent env

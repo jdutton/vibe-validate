@@ -201,8 +201,27 @@ export interface BackgroundVv {
   /** Wait until it has printed `text`. */
   printed(text: string): Promise<void>;
   signal(name: NodeJS.Signals): void;
+  /** Windows only: press Ctrl-C in the console of vv, which every process there hears. */
+  pressCtrlC(): Promise<void>;
   /** Stop reading what it prints, as `| head` does: its next write fails. */
   closeOutput(): void;
+}
+
+/** Node cannot press a key in another console, so PowerShell makes the Windows calls that do. */
+async function pressCtrlCInConsoleOf(pid: number | undefined): Promise<void> {
+  const press = `
+$api = Add-Type -PassThru -Namespace Native -Name Console -MemberDefinition '
+[DllImport("kernel32.dll")] public static extern bool FreeConsole();
+[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool ignore);
+[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint ctrlEvent, uint group);'
+[void]$api::FreeConsole()
+if (-not $api::AttachConsole(${String(pid)})) { exit 2 }
+[void]$api::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+if (-not $api::GenerateConsoleCtrlEvent(0, 0)) { exit 3 }`;
+  const encoded = Buffer.from(press, 'utf16le').toString('base64');
+  const run = await executeProgram('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]);
+  expect(run.exitCode, `pressing Ctrl-C: ${run.stderr}`).toBe(0);
 }
 
 export function startVv(fixtureDir: string, args: string[], options: VvOptions = {}): BackgroundVv {
@@ -213,6 +232,7 @@ export function startVv(fixtureDir: string, args: string[], options: VvOptions =
     finished,
     printed: (text) => waitUntil(() => output.includes(text), `vv ${args.join(' ')} to print "${text}"`),
     signal: (name) => { vv?.kill(name); },
+    pressCtrlC: () => pressCtrlCInConsoleOf(vv?.pid),
     closeOutput: () => {
       vv?.stdout?.destroy();
       vv?.stderr?.destroy();
