@@ -52,8 +52,8 @@ beforeAll(async () => {
       suites: TWO_TIER_SUITES,
       phases: [
         phase('Build', [step('a', cmd('a'), { suites: ['commit'] })]),
-        phase('Test', [step('b', cmd('b', 'toggle'))]),
-        phase('Late', [step('c', cmd('c'))]),
+        phase('Test', [step('b', cmd('b', 'toggle'), { needs: [] })]),
+        phase('Late', [step('c', cmd('c'), { needs: ['b'] })]),
       ],
       failFast: true,
     },

@@ -43,7 +43,7 @@ When a gitleaks file is present but gitleaks is not installed, its scan is skipp
 
 ### What is scanned
 
-Only staged files. A file that the commit deletes is not scanned, so `git rm --cached .env` works.
+Only staged files. The output names the file and the line, but not the secret itself: vibe-validate runs gitleaks with `--redact` and secretlint with `--maskSecrets`. A file that the commit deletes is not scanned, so `git rm --cached .env` works.
 
 secretlint reads files from disk, and only below the folder of the configuration. With more than 100 staged files, or file names that it would not take literally, it scans that whole folder. When it cannot reach a staged file, and gitleaks does not scan it either, the commit is refused and the message says what to do. This happens with a configuration in a subfolder and with sparse checkouts.
 
@@ -57,7 +57,7 @@ hooks:
   preCommit:
     secretScanning:
       enabled: true
-      scanCommand: "gitleaks protect --staged --verbose"
+      scanCommand: "gitleaks protect --staged --verbose --redact"
 ```
 
 The command runs in the folder of the configuration, and any exit code other than `0` refuses the commit.

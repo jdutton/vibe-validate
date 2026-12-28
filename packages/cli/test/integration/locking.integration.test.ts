@@ -57,6 +57,18 @@ function createTwoProjects(locking: Record<string, unknown>, keys: Record<string
   return fx;
 }
 
+/** Replace the config (`null`: delete it) while `command` waits for a run whose step `h` holds, then let both finish. */
+async function editConfigWhileWaiting(fx: Fixture, command: string, config: Record<string, unknown> | null, args: string[] = []) {
+  const first = await startHolding(fx, 'h', ['validate']);
+  const second = startVv(fx.dir, [command, ...args]);
+  await second.printed(WAITING);
+  if (config === null) rmSync(join(fx.dir, CONFIG_FILE));
+  else writeFiles(fx.dir, { [CONFIG_FILE]: yaml.stringify(config) });
+  fx.flag('release', true);
+  const { exitCode, stdout, stderr } = await second.finished;
+  return { finished: first.finished, answer: { exitCode, output: stdout + stderr } };
+}
+
 afterAll(removeFixtures);
 
 describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, () => {
@@ -75,6 +87,36 @@ describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, (
     expectVerdict(answer, 'PASSED', 'default', { executed: 0, cached: 1 });
     expect(answer.output).not.toContain('not recorded');
     expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['h']]);
+  });
+
+  it.each(['validate', 'pre-commit'])('%s runs the steps of a config that was edited while it waited', async (command) => {
+    const fx = createPreCommitFixture(HELD_STEP);
+    const { finished, answer } = await editConfigWhileWaiting(fx, command, markerSteps([{ name: 'n', mode: 'fail' }], { preCommit: true })(fx.cmd));
+
+    expect(answer.exitCode, answer.output).toBe(1);
+    expect(takeMarkerLines(fx.markDir).filter((name) => name !== 'vv-deps')).toEqual(['n']);
+    expectVerdict(answer, 'FAILED', 'default', { executed: 1, cached: 0 });
+    expect((await finished).exitCode).toBe(0);
+    // The first run's pass is not one of the content it left behind
+    expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['n']]);
+  });
+
+  it.each([
+    ['cannot be used any more', { validation: { phases: 'none' } }, 'Configuration is invalid'],
+    ['lost the suite', markerSteps([{ name: 'n' }])((name) => `echo ${name}`), 'unknown suite "quick"'],
+    ['is gone', null, 'No configuration found'],
+  ])('a config that %s after the wait is reported, and nothing runs', async (_name, config, message) => {
+    const fx = createFixture((cmd) => ({
+      validation: { suites: { quick: {}, default: { includes: ['quick'] } }, phases: [phase('Checks', [step('h', cmd('h', 'hold'), { suites: ['quick'] })])] },
+      hooks: { preCommit: { suite: 'quick' } },
+    }));
+    const { answer } = await editConfigWhileWaiting(fx, 'validate', config, ['--suite', 'quick']);
+
+    expect(answer.exitCode, answer.output).toBe(1);
+    expect(answer.output).toContain(message);
+    expect(answer.output).not.toMatch(/(PASSED|FAILED|NOT VERIFIED) suite=/);
+    expect(takeMarkerLines(fx.markDir)).toEqual([]);
+    expect(existsSync(lockPathsOf(fx.dir).lock)).toBe(false);
   });
 
   // Windows has no way for a test to press Ctrl-C: kill() ends vv without telling it

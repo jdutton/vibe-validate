@@ -3,7 +3,7 @@
  *
  * Provides organized temp directory structure for vibe-validate output files:
  * - <private temp folder>/runs/{YYYY-MM-DD}/{shortHash-HH-mm-ss}-{stream}.{ext}
- * - <private temp folder>/steps/{YYYY-MM-DD}/{run}/{step}/, one {run} per validation
+ * - <private temp folder>/steps/{YYYY-MM-DD}/{run}/{step}/, one {run} per validation, with validation.log for --debug
  * - Cleanup utilities for old temp files
  * - Storage size calculation
  */
@@ -154,6 +154,22 @@ async function listRunOutput(dateFolder: string): Promise<string[]> {
   return entries.filter(isRunOutput).map(({ name }) => join(dateFolder, name));
 }
 
+/** What every validation up to 0.20 wrote in the private folder itself, also with VV_TEMP_DIR set. */
+const OLD_RUN_LOG = /^validation-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.log$/;
+
+async function listOldRunLogs(): Promise<string[]> {
+  const root = privateTempRootPath();
+  if (!lstatSync(root, { throwIfNoEntry: false })) return [];
+  try {
+    ensureDirSync(root);
+  } catch {
+    // Not this user's own folder. Without VV_TEMP_DIR, outputFolders() has refused it already
+    return [];
+  }
+  const entries = await readdir(root, { withFileTypes: true });
+  return entries.filter((entry) => entry.isFile() && OLD_RUN_LOG.test(entry.name)).map(({ name }) => join(root, name));
+}
+
 async function listDateFolders(outputFolder: string): Promise<string[]> {
   const entries = await readdir(outputFolder, { withFileTypes: true });
   return entries.filter((entry) => entry.isDirectory() && DATE_FOLDER.test(entry.name)).map(({ name }) => join(outputFolder, name));
@@ -189,17 +205,28 @@ async function cleanDateDirectory(
     return;
   }
 
+  await cleanPaths(paths, cutoffDate, deleteAll, dryRun, result);
+
+  // Try to remove empty date directories
+  if (!dryRun) {
+    await cleanupEmptyDirectory(dateDirPath);
+  }
+}
+
+/** Process each path; one that fails is reported and does not keep the others */
+async function cleanPaths(
+  paths: readonly string[],
+  cutoffDate: Date,
+  deleteAll: boolean,
+  dryRun: boolean,
+  result: CleanupResult
+): Promise<void> {
   for (const path of paths) {
     try {
       await processRunOutput(path, cutoffDate, deleteAll, dryRun, result);
     } catch (err: unknown) {
       result.errors.push({ path, error: messageOf(err) });
     }
-  }
-
-  // Try to remove empty date directories
-  if (!dryRun) {
-    await cleanupEmptyDirectory(dateDirPath);
   }
 }
 
@@ -259,13 +286,18 @@ export async function getTempStorageInfo(): Promise<{
   runCount: number;
 }> {
   const info = { sizeBytes: 0, runCount: 0 };
-  for (const folder of outputFolders()) {
+  const count = async (paths: readonly string[]): Promise<void> => {
+    for (const path of paths) {
+      info.sizeBytes += await getSize(path);
+      info.runCount++;
+    }
+  };
+  const folders = outputFolders();
+  await count(await listOldRunLogs());
+  for (const folder of folders) {
     try {
       for (const dateFolder of await listDateFolders(folder)) {
-        for (const path of await listRunOutput(dateFolder)) {
-          info.sizeBytes += await getSize(path);
-          info.runCount++;
-        }
+        await count(await listRunOutput(dateFolder));
       }
     } catch (err: unknown) {
       console.warn(`Warning: Could not count the output in ${folder}: ${messageOf(err)}`);
@@ -315,7 +347,9 @@ export async function cleanupOldTempFiles(
   const cutoffDate = new Date();
   cutoffDate.setDate(cutoffDate.getDate() - olderThanDays);
 
-  for (const folder of outputFolders()) {
+  const folders = outputFolders();
+  await cleanPaths(await listOldRunLogs(), cutoffDate, deleteAll, dryRun, result);
+  for (const folder of folders) {
     try {
       for (const dateFolder of await listDateFolders(folder)) {
         await cleanDateDirectory(dateFolder, cutoffDate, deleteAll, dryRun, result);

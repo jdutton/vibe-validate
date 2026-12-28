@@ -45,7 +45,7 @@ hooks:
       #    Create both config files - runs both automatically
       #
       # 4. Explicit command (advanced):
-      #    scanCommand: "gitleaks protect --staged --verbose"
+      #    scanCommand: "gitleaks protect --staged --verbose --redact"
 
 # Validation configuration
 validation:

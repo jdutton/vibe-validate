@@ -100,6 +100,14 @@ afterEach(() => {
   rmSync(tempRoot, { recursive: true, force: true });
 });
 
+/** Submodule `b` with its folder still filled, which git calls uninitialized all the same. */
+function createUnregisteredFixture(): string {
+  const outer = createSingleSubmoduleFixture();
+  git(outer, 'config', '--remove-section', 'submodule.b');
+  expect(git(outer, 'submodule', 'status')).toMatch(/^-/);
+  return outer;
+}
+
 describe('tree hash submodule map', () => {
   it('embedded repo staged by git add --all with no .gitmodules makes the map unknown', async () => {
     const outer = createRepo('outer');
@@ -171,6 +179,36 @@ describe('tree hash submodule map', () => {
 
     expect(result.submodules).toEqual({ b: recorded });
     expect(result.submoduleHashes).toEqual({ b: recorded });
+  }, SUBMODULE_TIMEOUT_MS);
+
+  it('hashes an uninitialized submodule that is checked out all the same', async () => {
+    const outer = createUnregisteredFixture();
+    const before = await hashIn(outer);
+    writeFileSync(join(outer, 'b', 's.txt'), 'edited\n');
+    const after = await hashIn(outer);
+
+    expect(Object.keys(before.submodules ?? {})).toEqual(['b']);
+    expect(Object.keys(after.submodules ?? {})).toEqual(['b']);
+    expect(after.submodules).not.toEqual(before.submodules);
+  }, SUBMODULE_TIMEOUT_MS);
+
+  it('an uninitialized submodule that holds files but no repository makes the map unknown', async () => {
+    const outer = createUnregisteredFixture();
+    rmSync(join(outer, 'b', '.git'), { recursive: true });
+
+    const result = await hashIn(outer);
+
+    expect(result.submodules).toBe('unknown');
+    expect(result.submoduleUnknownCause).toBe("submodule 'b' is not initialized, but its folder is not empty: s.txt");
+  }, SUBMODULE_TIMEOUT_MS);
+
+  it('an uninitialized submodule without a folder maps to its recorded gitlink', async () => {
+    const outer = createUnregisteredFixture();
+    const recorded = git(outer, 'rev-parse', 'HEAD:b').trim();
+    rmSync(join(outer, 'b'), { recursive: true });
+    git(outer, 'update-index', '--skip-worktree', 'b');
+
+    expect((await hashIn(outer)).submodules).toEqual({ b: recorded });
   }, SUBMODULE_TIMEOUT_MS);
 
   // An unreadable untracked file inside the submodule fails the submodule's own

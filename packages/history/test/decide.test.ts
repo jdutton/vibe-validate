@@ -154,6 +154,15 @@ describe('decide: 2.4 table rows', () => {
     expectCoveredBy(expectHit(decision), F1, 'run-m1');
   });
 
+  it('a pass from a run without a step it may read from counts only where that step is not requested', () => {
+    const [requested] = createRequest([F2]).required;
+    const alone = createRun('run-alone', [createStep(F1, 'passed', { without: [requested.name] }), createStep(F2, 'passed')]);
+    expectCoveredBy(expectHit(decide(createRequest([F1]), noteOf(alone))), F1, 'run-alone');
+    expectUncovered(decide(createRequest([F1, F2]), noteOf(alone)), F1, { code: 'ran-without', steps: [requested.name] });
+    expectCoveredBy(expectHit(decide(createRequest([F1, F2]), noteOf(passF1('run-with'), alone))), F1, 'run-with');
+    expectUncovered(decide(createRequest([F1, F2]), noteOf(redF1('run-red'), alone)), F1, { code: 'failed', runId: 'run-red' });
+  });
+
   it('2.4 row: record with map unknown and a pass is skipped', () => {
     const decision = decide(createRequest(), noteOf(passF1('run-unknown', { submodules: 'unknown' })));
     expectUncovered(decision, F1, { code: 'never-ran' });

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { loadConfigFromFile } from '../src/loader.js';
-import { needsClosure, needsMap, resolveSuite, selectPhases, UnknownSuiteError } from '../src/selection.js';
+import { needsClosure, needsMap, resolveSuite, selectPhases, stepDependencies, UnknownSuiteError } from '../src/selection.js';
 
 import { stepNames, useYamlLoader } from './load-helpers.js';
 
@@ -172,6 +172,43 @@ describe('needsMap and needsClosure', () => {
   it('ignores a prototype name as a root', async () => {
     const config = await load(CROSS_SUITE);
     expect([...needsClosure(needsMap(config), ['constructor'])]).toEqual(['constructor']);
+  });
+});
+
+describe('stepDependencies', () => {
+  const PHASES = `
+validation:
+  phases:
+    - name: Serial
+      steps:
+        - { name: a, command: echo a }
+        - { name: b, command: echo b }
+        - { name: declared, command: echo d, needs: [a] }
+        - { name: independent, command: echo i, needs: [] }
+    - name: Parallel
+      parallel: true
+      steps:
+        - { name: c, command: echo c }
+        - { name: d, command: echo d }
+`;
+
+  it('without needs a step depends on every step before it, but not on those beside it', async () => {
+    const dependencies = stepDependencies(selectPhases(await load(PHASES), 'default'));
+    const all = ['a', 'b', 'declared', 'independent'];
+    expect(Object.fromEntries(dependencies)).toEqual({ a: [], b: ['a'], declared: ['a'], independent: [], c: all, d: all });
+  });
+
+  it('counts only the steps that the suite selects', async () => {
+    const dependencies = stepDependencies(selectPhases(await load(CROSS_SUITE), 'docs'));
+    const selected = new Set(dependencies.keys());
+    for (const names of dependencies.values()) expect(names.every((name) => selected.has(name))).toBe(true);
+  });
+
+  it('mustPass leaves out a step that may fail', async () => {
+    const phases = selectPhases(await load(PHASES.replace('command: echo a }', 'command: echo a, continueOnError: true }').replace('[a]', '[b]')), 'default');
+    const later = ['b', 'declared', 'independent'];
+    expect(Object.fromEntries(stepDependencies(phases, { mustPass: true }))).toEqual({ a: [], b: [], declared: ['b'], independent: [], c: later, d: later });
+    expect(stepDependencies(phases).get('b')).toEqual(['a']);
   });
 });
 

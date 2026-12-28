@@ -313,6 +313,31 @@ describe('timeout (2.7, 3.3 #10)', { timeout: SPAWN_TEST_TIMEOUT }, () => {
     expectExecuted(await pending, 'long', 'passed');
   });
 
+  it.each([false, true])('ends a step whose command is gone, while a process out of reach holds its output (parallel: %s)', async (parallel) => {
+    // Its own group on Unix, and on Windows no parent left to find it by
+    const holder = `setTimeout(() => {}, 30000)`;
+    const script = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { detached: true, stdio: 'inherit' }).unref()`;
+    writeFileSync(marker('starts-holder.cjs'), `const child = ${script.replace('.unref()', '')}; require('fs').writeFileSync(process.argv[2], String(child.pid)); child.unref();`);
+    const clock = createManualTimers();
+    const started = Date.now();
+    const pending = runPhases(
+      [{ name: 'Checks', parallel, steps: [{ name: 'leaves', command: `node ${JSON.stringify(marker('starts-holder.cjs'))} ${JSON.stringify(marker('pid'))}`, timeout: 5000 }] }],
+      { timers: clock.timers },
+    );
+    await vi.waitFor(() => expect(readFileSync(marker('pid'), 'utf8')).toMatch(/^\d+$/), { timeout: SPAWN_TEST_TIMEOUT, interval: 10 });
+    // The command itself ends
+    await new Promise(resolve => {
+      setTimeout(resolve, 500);
+    });
+    clock.advance(5000);
+    try {
+      expectTimedOut(await pending, 'leaves');
+      expect(Date.now() - started).toBeLessThan(15_000);
+    } finally {
+      process.kill(Number(readFileSync(marker('pid'), 'utf8')));
+    }
+  });
+
   // Windows ends the process at once: there is no grace for a sibling to fail in
   it.skipIf(process.platform === 'win32')('a sibling failing during the grace does not relabel a timeout as a fail-fast stop', async () => {
     // On SIGTERM, hangs lets the sibling fail, and exits only once that failure is handled

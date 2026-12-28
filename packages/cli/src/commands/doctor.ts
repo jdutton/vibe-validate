@@ -928,8 +928,16 @@ function checkSecretScanning(config: VibeValidateConfig): DoctorCheckResult {
 function checkDependencyLockCheck(config: VibeValidateConfig, gitRoot: string | null): DoctorCheckResult {
   const depCheckConfig = config.ci?.dependencyLockCheck;
 
+  if (depCheckConfig?.runOn === undefined && depCheckConfig?.command !== undefined) {
+    return {
+      name: CHECK_DEPENDENCY_LOCK_CHECK,
+      passed: true,
+      message: `Dependency lock check configured (runOn: pre-commit, the default; command: ${depCheckConfig.command})`,
+    };
+  }
+
   if (depCheckConfig?.runOn === undefined) {
-    const reason = gitRoot === null ? undefined : nothingToCheck(gitRoot, depCheckConfig?.command);
+    const reason = gitRoot === null ? undefined : nothingToCheck(gitRoot);
     if (reason) return skipped(CHECK_DEPENDENCY_LOCK_CHECK, SKIP_REASONS[reason]);
 
     return {

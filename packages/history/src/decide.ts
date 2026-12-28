@@ -42,12 +42,16 @@ export type UncoveredReason =
       runId: string;
       outcome: string;
       extraction?: unknown;
+      /** Where the step's output was saved; the files may be gone */
+      outputFiles?: unknown;
       finishedAt?: string;
       /** The tree changed while the step ran, or its submodules are unknown: it may not have failed on this content */
       onOtherContent?: true;
     }
   | { code: 'runtime-mismatch'; components: string }
   | { code: 'never-ran' }
+  /** It passed, but only in runs without these requested steps, whose output it may read */
+  | { code: 'ran-without'; steps: string[] }
   | { code: 'submodule-state-unknown' };
 
 /** Hit iff every required fingerprint is covered. */
@@ -104,8 +108,8 @@ function decideFromLines(
 ): Decision {
   const covered = new Map<string, Coverage>();
   const uncovered = new Map<string, UncoveredReason>();
-  /** For each f, the reason from the newest other-key record that had f. */
-  const mismatch = new Map<string, string>();
+  /** For each f, the reason from the newest record that had f but does not decide it. */
+  const undecided = new Map<string, UncoveredReason>();
   let pending = fingerprints;
 
   for (let i = lines.length - 1; i >= 0 && pending.length > 0; i--) {
@@ -115,14 +119,13 @@ function decideFromLines(
       const effect: EntryEffect =
         line.kind === 'blocking'
           ? { uncovered: { code: 'blocked-by-line', line: line.lineNo } }
-          : recordEffect(line.record, f, request, requestMap, mismatch);
+          : recordEffect(line.record, f, request, requestMap, undecided);
       return !applyEffect(f, effect, covered, uncovered);
     });
   }
 
   for (const f of pending) {
-    const components = mismatch.get(f);
-    uncovered.set(f, components === undefined ? { code: 'never-ran' } : { code: 'runtime-mismatch', components });
+    uncovered.set(f, undecided.get(f) ?? { code: 'never-ran' });
   }
   return uncovered.size === 0 ? { kind: 'hit', covered } : { kind: 'miss', covered, uncovered };
 }
@@ -151,15 +154,15 @@ function recordEffect(
   f: string,
   request: DecisionRequest,
   requestMap: Readonly<Record<string, string>>,
-  mismatch: Map<string, string>,
+  undecided: Map<string, UncoveredReason>,
 ): EntryEffect {
   const entries = record.steps.filter((step) => step.fingerprint === f);
   if (entries.length === 0) {
     return undefined;
   }
   if (record.runtimeKey !== request.runtimeKey) {
-    if (!mismatch.has(f)) {
-      mismatch.set(f, describeRuntimeMismatch(request.runtime, recordedRuntime(record)));
+    if (!undecided.has(f)) {
+      undecided.set(f, { code: 'runtime-mismatch', components: describeRuntimeMismatch(request.runtime, recordedRuntime(record)) });
     }
     return undefined;
   }
@@ -179,9 +182,20 @@ function recordEffect(
   if (fullEntry === undefined) {
     return undefined;
   }
+  const missed = missedSteps(fullEntry, request);
+  if (missed.length > 0) {
+    if (!undecided.has(f)) undecided.set(f, { code: 'ran-without', steps: missed });
+    return undefined;
+  }
   return {
     covered: { runId: record.runId, finishedAt: record.finishedAt, outcome: fullEntry.outcome as Coverage['outcome'] },
   };
+}
+
+/** The requested steps that the entry's run left out although the step may read their output. */
+function missedSteps(entry: StepEntry, { required }: DecisionRequest): string[] {
+  const without: unknown = entry['without'];
+  return Array.isArray(without) ? required.map(({ name }) => name).filter((name) => without.includes(name)) : [];
 }
 
 function stayedOnContent({ submodules, passesWithheld }: LedgerRecord): boolean {
@@ -191,6 +205,7 @@ function stayedOnContent({ submodules, passesWithheld }: LedgerRecord): boolean 
 
 function failedEffect(record: LedgerRecord, step: StepEntry): EntryEffect {
   const extraction: unknown = step['extraction'];
+  const outputFiles: unknown = step['outputFiles'];
   return {
     uncovered: {
       code: 'failed',
@@ -198,6 +213,7 @@ function failedEffect(record: LedgerRecord, step: StepEntry): EntryEffect {
       outcome: step.outcome,
       finishedAt: record.finishedAt,
       ...(extraction === undefined ? {} : { extraction }),
+      ...(outputFiles === undefined ? {} : { outputFiles }),
       ...(stayedOnContent(record) ? {} : { onOtherContent: true }),
     },
   };

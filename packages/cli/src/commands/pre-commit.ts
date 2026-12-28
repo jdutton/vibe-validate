@@ -31,7 +31,7 @@ import {
   type Commit,
   type RemoteRef
 } from '@vibe-validate/git';
-import { normalizePath } from '@vibe-validate/utils';
+import { normalizePath, quoteName } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
@@ -41,6 +41,7 @@ import { detectContext } from '../utils/context-detector.js';
 import { messageOf } from '../utils/ledger-answer.js';
 import { createPerfTimer } from '../utils/logger.js';
 import { inProjectDir } from '../utils/project-dir.js';
+import { loadProjectOrExit } from '../utils/requested-project.js';
 import {
   selectToolsToRun,
   runSecretScan,
@@ -230,13 +231,13 @@ async function reportBaseBranchSync(
     console.error(chalk.red(`❌ Branch is behind ${remoteBranch}`));
     console.error(chalk.yellow(`   Behind by ${syncResult.behindBy} commit(s)`));
 
-    showWorkProtectionMessage(treeHash, `git merge ${remoteBranch}`, programName);
+    showWorkProtectionMessage(treeHash, `git merge ${quoteName(remoteBranch)}`, programName);
 
     return true;
   }
 
   console.warn(chalk.yellow(`⚠️  Branch is behind ${remoteBranch} by ${syncResult.behindBy} commit(s)`));
-  console.warn(chalk.gray(`   To sync: git merge ${remoteBranch}`));
+  console.warn(chalk.gray(`   To sync: git merge ${quoteName(remoteBranch)}`));
   console.warn(chalk.gray('   (warning only - set hooks.preCommit.baseBranchSync: block to make this a hard stop)'));
   return false;
 }
@@ -276,6 +277,11 @@ function handleScanResult(
 }
 
 const COMMAND_NAME = 'pre-commit';
+
+/** Names the suite in a message, unless it is the default one. */
+function noteOf(suite: string): string {
+  return suite === DEFAULT_SUITE ? '' : ` (suite ${suite})`;
+}
 
 /** The names of the steps `suite` selects. */
 function stepsOf(config: VibeValidateConfig, suite: string): Set<string> {
@@ -342,7 +348,6 @@ export function preCommitCommand(program: Command): void {
           process.exit(1);
         }
         const suite = resolveSuiteOrExit(config, options.suite, COMMAND_NAME);
-        const suiteNote = suite === DEFAULT_SUITE ? '' : ` (suite ${suite})`;
 
         // Step 2: Create worktree snapshot BEFORE any git operations (CRITICAL for work protection)
         console.log(chalk.blue('📸 Creating worktree snapshot...'));
@@ -380,8 +385,9 @@ export function preCommitCommand(program: Command): void {
           console.error(chalk.gray('   • Git commits only the STAGED portion'));
           console.error(chalk.gray('   • Result: Validated code ≠ committed code'));
           console.error(chalk.yellow('\n   To fix, choose one:'));
-          console.error(chalk.gray(`   • Stage all changes:   git add ${partiallyStagedFiles.join(' ')}`));
-          console.error(chalk.gray(`   • Unstage all changes: git restore --staged ${partiallyStagedFiles.join(' ')}`));
+          const files = partiallyStagedFiles.map((file) => quoteName(file)).join(' ');
+          console.error(chalk.gray(`   • Stage all changes:   git add -- ${files}`));
+          console.error(chalk.gray(`   • Unstage all changes: git restore --staged -- ${files}`));
           console.error(chalk.gray('   • Skip validation:     git commit --no-verify (not recommended)'));
           timer.done(); // the breakdown still matters when the hook stops early
           process.exit(1);
@@ -503,13 +509,11 @@ export function preCommitCommand(program: Command): void {
         timer.done();
 
         // Step 7: Run validation with caching AND locking
-        console.log(chalk.blue(`\n🔄 Running validation${suiteNote}...`));
+        console.log(chalk.blue(`\n🔄 Running validation${noteOf(suite)}...`));
 
-        const { result } = await runValidateWorkflow(config, {
+        // It loads the config itself: the steps above take time, and so can waiting for another run
+        const { result, project } = await runValidateWorkflow(() => loadProjectOrExit(options.suite, COMMAND_NAME), {
           command: COMMAND_NAME,
-          suite,
-          // inProjectDir made it the current directory
-          configDir: process.cwd(),
           verbose,
           context: detectContext(),
           lock: { waitSecs: LOCK_WAIT_SECS },
@@ -517,21 +521,21 @@ export function preCommitCommand(program: Command): void {
 
         // Step 8: Report results
         if (result.passed) {
-          console.log(chalk.green(`\n✅ Pre-commit checks passed!${suiteNote}`));
-          const passed = stepsOf(config, suite);
-          const outside = config.validation.phases.flatMap(({ steps }) => steps).length - passed.size;
-          if (outside > 0) console.log(chalk.yellow(`   ${counted(outside, 'step')} outside suite ${suite} ${outside === 1 ? 'was' : 'were'} not part of this check`));
-          const commitSuite = resolveSuiteOrExit(config, undefined, COMMAND_NAME);
+          console.log(chalk.green(`\n✅ Pre-commit checks passed!${noteOf(project.suite)}`));
+          const passed = stepsOf(project.config, project.suite);
+          const outside = project.config.validation.phases.flatMap(({ steps }) => steps).length - passed.size;
+          if (outside > 0) console.log(chalk.yellow(`   ${counted(outside, 'step')} outside suite ${project.suite} ${outside === 1 ? 'was' : 'were'} not part of this check`));
+          const commitSuite = resolveSuiteOrExit(project.config, undefined, COMMAND_NAME);
           const { safe, text } = describeCommit({
             commitSuite,
-            commitSuitePassed: [...stepsOf(config, commitSuite)].every((name) => passed.has(name)),
+            commitSuitePassed: [...stepsOf(project.config, commitSuite)].every((name) => passed.has(name)),
             ...changedDuring(result),
             ...compareWithCommit(result.treeHash ?? 'unknown', commit),
           });
           console.log((safe ? chalk.gray : chalk.yellow)(text.replaceAll(/^/gm, '   ')));
           process.exit(0);
         } else {
-          console.error(chalk.red(`\n❌ Pre-commit checks failed${suiteNote}`));
+          console.error(chalk.red(`\n❌ Pre-commit checks failed${noteOf(project.suite)}`));
           console.error(chalk.yellow('   Fix errors before committing.'));
 
           // Note: Error details and YAML output are already shown by runValidateWorkflow
@@ -723,7 +727,7 @@ hooks:
   preCommit:
     secretScanning:
       enabled: true
-      scanCommand: "gitleaks protect --staged --verbose --config .gitleaks.toml"
+      scanCommand: "gitleaks protect --staged --verbose --redact --config .gitleaks.toml"
 \`\`\`
 
 ### Troubleshooting

@@ -46,6 +46,15 @@ function createStepOutput(root: string, run: string, ageDays = 8): string {
   return runDir;
 }
 
+/** A run log as versions up to 0.20 wrote it; returns its path */
+function createRunLog(name: string, ageDays = 8): string {
+  const file = join(ensurePrivateTempDir(), name);
+  writeFileSync(file, 'output');
+  const modified = new Date(Date.now() - ageDays * 24 * 60 * 60 * 1000);
+  utimesSync(file, modified, modified);
+  return file;
+}
+
 /** A pid that no process has: the one of a child that has ended. */
 function endedPid(): number {
   return spawnSync(process.execPath, ['--version']).pid;
@@ -150,6 +159,35 @@ describe('cleanupOldTempFiles', () => {
 
       await expect(cleanupOldTempFiles({ deleteAll: true })).rejects.toBeInstanceOf(PrivateDirectoryError);
       expect([victim, file].map((path) => existsSync(path))).toEqual([true, true]);
+    });
+  });
+
+  describe.each(['', 'chosen'])('run logs that earlier versions left in the private folder, with VV_TEMP_DIR "%s"', (chosen) => {
+    const NAME = 'validation-2020-01-01T10-00-00-000Z.log';
+
+    beforeEach(() => {
+      if (chosen) vi.stubEnv('VV_TEMP_DIR', join(tempRoot, chosen));
+    });
+
+    it('should delete and count an old one, and keep a recent one', async () => {
+      const old = createRunLog(NAME);
+      const recent = createRunLog('validation-2020-01-02T10-00-00-000Z.log', 1);
+
+      expect(await getTempStorageInfo()).toEqual({ runCount: 2, sizeBytes: 12 });
+      expect(await cleanupOldTempFiles({ dryRun: true })).toMatchObject({ deletedPaths: [old], freedBytes: 6, errors: [] });
+      expect(existsSync(old)).toBe(true);
+      expect(await cleanupOldTempFiles()).toMatchObject({ deletedPaths: [old], freedBytes: 6, errors: [] });
+      expect([old, recent].map((path) => existsSync(path))).toEqual([false, true]);
+      expect(await cleanupOldTempFiles({ deleteAll: true })).toMatchObject({ deletedPaths: [recent] });
+    });
+
+    it('should leave what has another name or kind', async () => {
+      const others = [`my-${NAME}`, `${NAME}.txt`, 'validation-notes.log', 'validation-2020-01-01.log'].map((name) => createRunLog(name));
+      const folder = join(ensurePrivateTempDir(), NAME);
+      mkdirSyncReal(folder);
+
+      expect(await cleanupOldTempFiles({ deleteAll: true })).toMatchObject({ deletedPaths: [], errors: [] });
+      expect([...others, folder].every((path) => existsSync(path))).toBe(true);
     });
   });
 

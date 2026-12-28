@@ -99,6 +99,7 @@
               "type": "string",
               "enum": [
                 "all",
+                "some",
                 "failures-only",
                 "none"
               ]

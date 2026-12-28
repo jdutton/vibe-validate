@@ -2,7 +2,7 @@
  * What `--retry-failed` executes and what it answers from the ledger (spec 2.17).
  */
 
-import { needsClosure } from '@vibe-validate/config';
+import { needsClosure, stepDependencies } from '@vibe-validate/config';
 import type { Coverage, Decision } from '@vibe-validate/history';
 
 import type { BuiltRequest } from './request.js';
@@ -33,10 +33,25 @@ export function cachedFrom(coverage: Coverage, now?: number): CachedFrom {
 }
 
 /**
+ * The covered steps that depend on one the ledger does not cover: they were
+ * never checked together with a good result of it, only with what an earlier
+ * or a failed one left behind.
+ */
+export function dependentsOfUncovered({ phases, decision: { required } }: BuiltRequest, { covered }: Decision): Set<string> {
+  const isCovered = new Map(required.map(({ name, fingerprint }) => [name, covered.has(fingerprint)]));
+  const dependencies = stepDependencies(phases, { mustPass: true });
+  return new Set([...isCovered]
+    .filter(([name, itself]) => itself && [...needsClosure(dependencies, [name])].some((needed) => isCovered.get(needed) === false))
+    .map(([name]) => name));
+}
+
+/**
  * The runner's plan, by step name of the current config: execute every step the
- * ledger does not cover plus, transitively, the steps those need (a needed step
- * runs again even when covered, since its output may be stale); answer the rest
- * from the runs that cover them.
+ * ledger does not cover, the steps that depend on one of those and,
+ * transitively, the steps all these depend on; answer the rest from the runs
+ * that cover them. A covered step is executed again for a later one because the
+ * ledger holds its verdict, not its output: what lies in `dist/` may come from
+ * other content, or be missing in a new worktree.
  *
  * Which steps to execute comes only from the decision on current fingerprints,
  * never from the step names of a recorded run: an edited step must execute too.
@@ -44,12 +59,11 @@ export function cachedFrom(coverage: Coverage, now?: number): CachedFrom {
 export function buildRetryPlan(
   request: BuiltRequest,
   decision: Decision,
-  needs: ReadonlyMap<string, readonly string[]>,
   now?: number,
 ): { execute: Set<string>; cached: Map<string, CachedFrom> } {
   const { required } = request.decision;
   const uncovered = required.filter(({ fingerprint }) => !decision.covered.has(fingerprint)).map(({ name }) => name);
-  const executing = needsClosure(needs, uncovered);
+  const executing = needsClosure(stepDependencies(request.phases), [...uncovered, ...dependentsOfUncovered(request, decision)]);
 
   const execute = new Set<string>();
   const cached = new Map<string, CachedFrom>();

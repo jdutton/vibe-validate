@@ -6,6 +6,7 @@
 
 import { getRemoteBranch, getMainBranch } from '@vibe-validate/config';
 import { checkBranchSync } from '@vibe-validate/git';
+import { quoteName } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
@@ -92,7 +93,7 @@ function displayHumanSyncCheck(
       console.log(chalk.yellow(`   Behind by ${result.behindBy} commit(s)`));
     }
     console.log(chalk.yellow('\n⚠️  Please merge before committing:'));
-    console.log(chalk.gray(`   git merge origin/${mainBranch}`));
+    console.log(chalk.gray(`   git merge ${quoteName('origin/' + mainBranch)}`));
   }
 
   console.log(chalk.gray('─'.repeat(50)));

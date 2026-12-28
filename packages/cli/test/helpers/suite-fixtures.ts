@@ -10,7 +10,7 @@ import { decide, serializeRecord, type Decision, type LedgerRecord } from '@vibe
 
 import { buildRequest, type BuiltRequest } from '../../src/utils/request.js';
 
-/** Steps typecheck and lint are tagged `commit`; build and evals are not, and evals needs build. */
+/** Steps typecheck and lint are tagged `commit`; build and evals are not, and evals needs build and the others nothing. */
 export function createSuiteConfig(overrides: { validation?: Record<string, unknown> } = {}): VibeValidateConfig {
   return validateConfig({
     validation: {
@@ -20,8 +20,8 @@ export function createSuiteConfig(overrides: { validation?: Record<string, unkno
           name: 'Checks',
           steps: [
             { name: 'typecheck', command: 'tsc --noEmit', suites: ['commit'] },
-            { name: 'lint', command: 'eslint .', suites: ['commit'] },
-            { name: 'build', command: 'tsc' },
+            { name: 'lint', command: 'eslint .', suites: ['commit'], needs: [] },
+            { name: 'build', command: 'tsc', needs: [] },
           ],
         },
         { name: 'Evals', steps: [{ name: 'evals', command: 'run-evals', needs: ['build'] }] },
@@ -53,7 +53,7 @@ export function createRequest(suite = 'default', hash = createTreeHash()): Built
 export function recordFor(
   request: BuiltRequest,
   outcomes: Record<string, string>,
-  overrides: { runId?: string; runtimeKey?: string; extraction?: StepResult['extraction'] } = {},
+  overrides: { runId?: string; runtimeKey?: string; extraction?: StepResult['extraction']; outputFiles?: StepResult['outputFiles'] } = {},
 ): LedgerRecord {
   return {
     v: 1,
@@ -75,6 +75,7 @@ export function recordFor(
       scope: 'full',
       provenance: 'executed',
       ...(outcome === 'failed' && overrides.extraction ? { extraction: overrides.extraction } : {}),
+      ...(outcome === 'failed' && overrides.outputFiles ? { outputFiles: overrides.outputFiles } : {}),
     })),
   };
 }

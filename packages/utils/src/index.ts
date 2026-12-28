@@ -20,6 +20,9 @@ export {
   type SafeExecResult
 } from './safe-exec.js';
 
+// Names in printed commands
+export { quoteName } from './shell-quote.js';
+
 // Cross-platform path helpers (Windows 8.3 short name handling)
 export {
   isWithin,

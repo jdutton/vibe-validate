@@ -63,7 +63,7 @@ validation:
 | `timeout` | the phase's `timeout` | Milliseconds |
 | `continueOnError` | `false` | `true` makes a failure advisory |
 | `suites` | `[default]` | See [Suites](#suites) |
-| `needs` | none | Names of earlier steps that must pass first. See [`needs`](#needs) |
+| `needs` | not known | Names of earlier steps that must pass first; `[]` if there are none. See [`needs`](#needs) |
 
 vv does not choose an error extractor by step name; it recognizes the output of the tool.
 
@@ -160,15 +160,27 @@ A step that passed in one suite is skipped in another for the same content. Afte
 
 `needs` lists steps that must pass before this one starts. If one of them does not pass, this step is not run.
 
-When a step has to run, the steps it needs run too, even if their pass is recorded: vv records results, not files such as `dist/`, so it makes sure that they are there.
+When a step has to run, the steps it depends on run first, and the steps that depend on it run after it, even if their pass is recorded. vv records results, not files such as `dist/`: those may be missing, or left there by other content, and a test that reads them would then say nothing about your files. For the same reason no pass is recorded for a step when one it depends on did not pass in that run. What a step depends on is decided by `needs`:
+
+| `needs` | What the step depends on |
+|---------|---------------------------------|
+| not set | vv does not know, so every step of the suite before it: those of earlier phases, and in a phase that is not parallel also the earlier steps of the same phase |
+| `[build]` | `build`, and what `build` depends on by the same rule |
+| `[]` | nothing: the step reads no output of another step |
+
+A step with `continueOnError` may fail: later steps then run and their passes are recorded all the same.
+
+So declare `needs` to make a run after a failure, or after a smaller suite, as short as possible: `needs: []` on steps such as lint, `needs: [build]` on steps that read build output. The output of a run names the steps where it would help. Do not leave out a step that is needed: vv cannot find out.
+
+"Before it" counts only the steps of the suite that runs. If a step reads the output of a step that is not in its suite, name that step in `needs`; it is then added. Otherwise the step reads whatever is there, and its pass counts only in suites that leave the other step out too.
 
 It can only name steps that come earlier in the file, and not steps of the same phase if that phase is parallel, because those start together. Put the needed step in an earlier phase. A step with `continueOnError` cannot be needed.
 
-`needs` does not make anything start sooner; phases still run in order. It keeps a smaller suite complete and avoids failures that only follow from another failure.
+`needs` does not make anything start sooner; phases still run in order. It keeps a smaller suite complete, avoids failures that only follow from another failure, and tells vv what it can skip.
 
 ### `cacheEnv`
 
-vv skips a step only when it already passed for the same content on the same runtime, and no step that has to run `needs` it. `validation.cacheEnv` lists the environment variables that are part of "the same runtime". Default: `[CI, NODE_ENV]`.
+vv skips a step only when it already passed for the same content on the same runtime, and no step that has to run depends on it (see [`needs`](#needs)). `validation.cacheEnv` lists the environment variables that are part of "the same runtime". Default: `[CI, NODE_ENV]`.
 
 <!-- config:example -->
 ```yaml
@@ -250,7 +262,7 @@ Partially staged files are refused and there is no setting for it: vv checks the
 |-----|---------|---------|
 | `runOn` | `pre-commit` | `pre-commit`, `validate` (both commands) or `disabled` |
 | `packageManager` | `ci.packageManager`, else `packageManager` in `package.json`, else detected from the lock file | `npm`, `pnpm`, `yarn` or `bun` |
-| `command` | the frozen install of that package manager | Your own command, for example `uv lock --check`. It runs in any project, and its exit code decides |
+| `command` | the frozen install of that package manager | Your own command, for example `uv lock --check`. It runs in any project, without a shell, so an operator such as `&&` is refused. Its exit code decides |
 
 It runs only when at least one step has to run. It is a real install: `npm ci` replaces `node_modules`, and the network may be used. `VV_SKIP_DEPENDENCY_CHECK=1` skips it once.
 
@@ -264,7 +276,7 @@ ci:
 
 ### Workflow generation
 
-`vibe-validate generate-workflow` writes `.github/workflows/validate.yml`, with the package manager it detects in your project. It has one job that runs the `validate` script of your `package.json`, once per operating system and Node version. These keys, all optional, shape it:
+`vibe-validate generate-workflow` writes `.github/workflows/validate.yml`, with the package manager in `ci.packageManager`, or else the one it detects in your project. It has one job that runs the `validate` script of your `package.json`, once per operating system and Node version. These keys, all optional, shape it:
 
 | Key | Default | Meaning |
 |-----|---------|---------|

@@ -113,12 +113,32 @@ describe('runValidation output files', { timeout: SPAWN_TEST_TIMEOUT }, () => {
   it('should write the run log and step files inside the private temp folder', async () => {
     const result = await runWithOutput('fails');
 
-    expect(dirname(String(result.outputFiles?.combined))).toBe(privateTempRootPath());
     expect(readFileSync(String(result.outputFiles?.combined), 'utf8')).toContain('Check - FAILED');
     const stepFile = String(findStepResult(result, 'Check').outputFiles?.combined);
+    // One folder per run, which cleanup deletes as a whole
+    expect(dirname(String(result.outputFiles?.combined))).toBe(dirname(dirname(stepFile)));
     expect(stepFile).toContain(join(privateTempRootPath(), 'steps'));
     expect(readdirSync(tempRoot)).toEqual([`${privateTempRootPath().slice(tempRoot.length + 1)}`]);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('should write no run log without debug, and nothing at all when every step passes', async () => {
+    const failed = await runWithOutput('fails', { debug: false });
+    const runFolder = dirname(dirname(String(findStepResult(failed, 'Check').outputFiles?.combined)));
+    expect(readdirSync(runFolder)).toEqual(['Check']);
+    expect(readdirSync(privateTempRootPath())).toEqual(['steps']);
+
+    rmSync(privateTempRootPath(), { recursive: true });
+    expect((await runWithOutput('passes', { debug: false })).passed).toBe(true);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  it('should write the run log below VV_TEMP_DIR when it is set', async () => {
+    vi.stubEnv('VV_TEMP_DIR', join(tempRoot, 'chosen'));
+    const result = await runWithOutput('passes');
+    expect(result.outputFiles?.combined).toContain(join(tempRoot, 'chosen', 'vibe-validate', 'steps'));
+    expect(existsSync(String(result.outputFiles?.combined))).toBe(true);
+    expect(existsSync(privateTempRootPath())).toBe(false);
   });
 
   it.each(['passes', 'fails'] as const)('should keep the verdict and warn once when the folder is a planted link (run %s)', async outcome => {

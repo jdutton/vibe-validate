@@ -23,7 +23,7 @@ vi.mock('@vibe-validate/git', async () => {
 const config = createLedgerConfig();
 
 function check(suite = 'default', yamlOutput = false): ReturnType<typeof checkValidationStatus> {
-  return checkValidationStatus(config, { configDir: process.cwd(), suite, yaml: yamlOutput });
+  return checkValidationStatus(async () => ({ config, configDir: process.cwd(), suite }), { yaml: yamlOutput });
 }
 
 describe('checkValidationStatus', () => {
@@ -61,7 +61,7 @@ describe('checkValidationStatus', () => {
     expect(await check()).toBe(2);
   });
 
-  it.each(['failed', 'killed', 'timed-out', 'stopped'])('exits 1 on a step recorded as %s, and says nothing executed', async (outcome) => {
+  it.each(['failed', 'killed', 'timed-out'])('exits 1 on a step recorded as %s, and says nothing executed', async (outcome) => {
     await recordOutcomes(config, { lint: 'passed', unit: outcome });
     expect(await check()).toBe(1);
     expect(printed('log')).toContain(`in run ${RUN_ID}, nothing executed: unit`);

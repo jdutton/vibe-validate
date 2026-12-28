@@ -36,13 +36,13 @@ import {
 
 const OLD_NOTE_REF = 'refs/notes/vibe-validate/validate';
 
-/** Steps c1 and c2 are the commit suite; d1 needs c1, d2 needs nothing. */
+/** Steps c1 and c2 are the commit suite; d2 is outside it and needs nothing. */
 const tieredConfig: ConfigBuilder = (cmd) => ({
   validation: {
     suites: TWO_TIER_SUITES,
     phases: [
       phase('Checks', [step('c1', cmd('c1'), { suites: ['commit'] }), step('c2', cmd('c2'), { suites: ['commit'] })]),
-      phase('Later', [step('d2', cmd('d2'))]),
+      phase('Later', [step('d2', cmd('d2'), { needs: [] })]),
     ],
   },
   hooks: { preCommit: { suite: 'commit' } },

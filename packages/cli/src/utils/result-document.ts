@@ -4,6 +4,8 @@
  * only assembles.
  */
 
+import { existsSync } from 'node:fs';
+
 import { StepOutcomeSchema, StepResultSchema, type StepResult, type ValidationResult } from '@vibe-validate/core';
 import type { Coverage, Decision, UncoveredReason } from '@vibe-validate/history';
 
@@ -45,17 +47,31 @@ function isReadOnly(command: ResultDocumentInput['command']): command is 'check'
   return command === 'check' || command === 'state';
 }
 
-/** A step the ledger does not answer; a recorded failure brings its outcome and errors. */
+/** The recorded paths of a step's saved output, without the files that were cleaned up since. */
+function savedOutput(recorded: unknown): StepResult['outputFiles'] {
+  const files = StepResultSchema.shape.outputFiles.safeParse(recorded).data;
+  if (!files || !existsSync(files.combined)) return undefined;
+  const { combined, stdout, stderr } = files;
+  return {
+    ...(stdout !== undefined && existsSync(stdout) ? { stdout } : {}),
+    ...(stderr !== undefined && existsSync(stderr) ? { stderr } : {}),
+    combined,
+  };
+}
+
+/** A step the ledger does not answer; a recorded failure brings its outcome, errors and saved output. */
 function uncoveredStep(name: string, reason: UncoveredReason, wording: UncoveredWording): StepResult {
   const step: StepResult = { name, provenance: 'uncovered', durationSecs: 0, reason: describeUncovered(reason, wording) };
   if (reason.code !== 'failed') return step;
-  // Both come from recorded history, which a newer vv may have written
+  // All three come from recorded history, which a newer vv may have written
   const outcome = StepOutcomeSchema.safeParse(reason.outcome);
   const extraction = StepResultSchema.shape.extraction.safeParse(reason.extraction);
+  const outputFiles = savedOutput(reason.outputFiles);
   return {
     ...step,
     ...(outcome.success ? { outcome: outcome.data } : {}),
     ...(extraction.success && extraction.data ? { extraction: extraction.data } : {}),
+    ...(outputFiles ? { outputFiles } : {}),
   };
 }
 

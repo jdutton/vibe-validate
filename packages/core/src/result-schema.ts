@@ -242,7 +242,7 @@ export const ValidationResultSchema = z.object({
 
   /** What of this run reached the ledger; absent when nothing executed */
   recording: z.object({
-    recorded: z.enum(['all', 'failures-only', 'none']),
+    recorded: z.enum(['all', 'some', 'failures-only', 'none']),
     reason: z.string().optional(),
     changedPaths: z.array(z.string()).optional(),
   }).optional(),

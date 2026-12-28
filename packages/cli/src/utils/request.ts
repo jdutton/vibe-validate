@@ -6,7 +6,9 @@
 import {
   effectiveCacheEnv,
   findCacheEnvSecretWarnings,
+  needsClosure,
   selectPhases,
+  stepDependencies,
   type SelectedPhase,
   type VibeValidateConfig,
 } from '@vibe-validate/config';
@@ -20,7 +22,17 @@ export interface BuiltRequest {
   phases: SelectedPhase[];
   /** Fingerprint by step name, in config order. */
   fingerprints: Map<string, string>;
+  /**
+   * By step name, the earlier steps of the config that the suite leaves out although the step may
+   * read their output. A pass then counts only for suites that leave them out too.
+   */
+  without: Map<string, string[]>;
   decision: DecisionRequest;
+}
+
+function leftOut(config: VibeValidateConfig, selected: ReadonlySet<string>): Map<string, string[]> {
+  const dependencies = stepDependencies(config.validation.phases.map((phase) => ({ phase, steps: phase.steps })), { mustPass: true });
+  return new Map([...selected].map((name) => [name, [...needsClosure(dependencies, [name])].filter((other) => !selected.has(other))]));
 }
 
 let secretNamesWarned = false;
@@ -68,6 +80,7 @@ export function buildRequest(config: VibeValidateConfig, configDir: string, suit
     suite,
     phases,
     fingerprints: new Map(required.map(({ name, fingerprint }) => [name, fingerprint])),
+    without: leftOut(config, new Set(required.map(({ name }) => name))),
     decision: { tree: hash.hash, submodules: hash.submodules ?? 'unknown', ...computeRuntime(cacheEnv), required },
   };
 }

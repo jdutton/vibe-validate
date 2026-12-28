@@ -28,7 +28,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 1. Calculates git tree hash of working directory
 2. Asks the ledger which steps of the suite already passed on it
 3. If all did: exits immediately (sub-second)
-4. Otherwise: runs the steps that are not covered
+4. Otherwise: runs the steps that are not covered, the steps those depend on, and the steps that depend on them
 5. Records what ran for the next run
 
 **Exit codes:**
@@ -53,7 +53,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `-y, --yaml` - Output validation result as YAML to stdout
 - `-c, --check` - Check if validation has already passed (do not run)
 - `-d, --debug` - Create output files for all steps (for debugging)
-- `--retry-failed` - Run only the steps without a recorded pass, and say when there is nothing to retry
+- `--retry-failed` - Run only the steps without a recorded pass and those they depend on, and say when there is nothing to retry
 - `--no-lock` - Run without the lock, even while another run holds it; no pass is recorded
 - `--no-wait` - Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)
 - `--wait-timeout <seconds>` - Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: 300)
@@ -86,7 +86,7 @@ Optionally creates GitHub Actions workflow
 
 **Creates/modifies:**
 
-- vibe-validate.config.yaml (always)
+- vibe-validate.config.yaml (unless only --setup-hooks or --setup-workflow is given)
 - .husky/pre-commit (with --setup-hooks)
 - .github/workflows/validate.yml (with --setup-workflow)
 

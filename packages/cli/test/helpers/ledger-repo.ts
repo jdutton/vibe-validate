@@ -34,7 +34,7 @@ export function createLedgerConfig(overrides: Record<string, unknown> = {}): Vib
           name: 'Checks',
           steps: [
             { name: 'lint', command: 'node -e 0', suites: ['commit'] },
-            { name: 'unit', command: 'node check.cjs' },
+            { name: 'unit', command: 'node check.cjs', needs: [] },
           ],
         },
       ],

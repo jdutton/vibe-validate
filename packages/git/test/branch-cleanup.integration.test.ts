@@ -1,5 +1,6 @@
 /** Which branches a cleanup deletes, in real repositories: only GitHub is faked. */
 
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -10,13 +11,17 @@ import { cleanupBranches, detectDefaultBranch } from '../src/branch-cleanup.js';
 
 import { fixtureGit as git, unsetEnv } from './helpers/hook-repos.js';
 
+const github = vi.hoisted(() => ({ installed: true, loggedIn: true }));
 vi.mock('@vibe-validate/utils', async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
-  isToolAvailable: () => true,
+  isToolAvailable: () => github.installed,
 }));
 vi.mock('../src/gh-commands.js', async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
-  listPullRequests: () => [],
+  listPullRequests: () => {
+    if (!github.loggedIn) throw new Error('gh auth login');
+    return [];
+  },
 }));
 
 const startedIn = process.cwd();
@@ -64,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Object.assign(github, { installed: true, loggedIn: true });
   process.chdir(startedIn);
   vi.unstubAllEnvs();
   rmSync(repo, { recursive: true, force: true });
@@ -196,6 +202,43 @@ describe('a deleted branch', () => {
     git(repo, 'branch', '-D', 'old');
     git(repo, 'branch', 'old', tip);
     expect(localBranches()).toContain('old');
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    "it's;$(touch&pwned)`id`",
+    '#1|x<y>z',
+    '-D',
+    '--force',
+  ])('named %s goes and comes back with the commands shown, pasted into a shell', async (name) => {
+    createOldBranch();
+    const tip = git(repo, 'rev-parse', 'refs/heads/old');
+    git(repo, 'update-ref', `refs/heads/${name}`, tip);
+    git(repo, 'branch', '-D', 'old');
+    const { needsReview: [found] } = await cleanupBranches();
+    const paste = (command = '') => spawnSync(command, { shell: true, cwd: repo, encoding: 'utf8' });
+
+    expect(paste(found?.deleteCommand)).toMatchObject({ status: 0 });
+    expect(localBranches()).toEqual(['main']);
+    expect(paste(found?.recoveryCommand)).toMatchObject({ status: 0, stderr: '' });
+    expect(git(repo, 'rev-parse', `refs/heads/${name}`)).toBe(tip);
+  });
+
+  it('is deleted by its name also when that looks like an option', async () => {
+    git(repo, 'update-ref', 'refs/heads/-r', 'HEAD');
+    expect((await cleanupBranches()).autoDeleted.map(({ name }) => name)).toEqual(['-r']);
+    expect(localBranches()).toEqual(['main']);
+  });
+});
+
+describe('cleanup without an answer from GitHub', () => {
+  it.each([{ installed: false }, { loggedIn: false }])('changes nothing, not even the branch it is on (%o)', async (state) => {
+    Object.assign(github, state);
+    git(repo, 'checkout', '-q', '-b', 'done');
+
+    await expect(cleanupBranches()).rejects.toThrow('gh');
+
+    expect(git(repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/done');
+    expect(localBranches()).toEqual(['done', 'main']);
   });
 });
 

@@ -13,16 +13,16 @@
 import { type ChildProcess } from 'node:child_process';
 import { writeFileSync, appendFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { ValidationPhase, ValidationStep, VibeValidateConfig } from '@vibe-validate/config';
 import { autoDetectAndExtract, type ErrorExtractorResult } from '@vibe-validate/extractors';
 import { getGitTreeHash } from '@vibe-validate/git';
-import { ensurePrivateTempDir } from '@vibe-validate/utils';
 import stripAnsi from 'strip-ansi';
 
 import {
   ensureDir,
+  ensureDirSync,
   getTempDir,
   getTempFilename,
   createLogFileWrite,
@@ -148,7 +148,7 @@ export interface ValidationConfig {
   /** Validation phases to execute */
   phases: ValidationPhase[];
 
-  /** Path to log file (default: validation-{timestamp}.log in the per-user private temp folder) */
+  /** Path to log file (default: with `debug`, validation.log in the run's output folder; else none is written) */
   logPath?: string;
 
   /**
@@ -1289,13 +1289,16 @@ export async function runStepsInParallel(
 /**
  * Start the run's log file
  *
- * @param chosenPath - The caller's own log path, used as given
- * @returns The log's path, or undefined when it cannot be written: the run goes on without it
+ * It has the complete output of every step, so without `debug` only a caller that names a path gets one.
+ *
+ * @returns The log's path, or undefined when there is none or it cannot be written: the run goes on without it
  */
-function startRunLog(chosenPath: string | undefined): string | undefined {
+function startRunLog({ logPath: chosenPath, debug }: ValidationConfig, runId: string): string | undefined {
+  if (chosenPath === undefined && !debug) return undefined;
   const started = new Date().toISOString();
   try {
-    const logPath = chosenPath ?? join(ensurePrivateTempDir(), `validation-${started.replaceAll(/[:.]/g, '-')}.log`);
+    const logPath = chosenPath ?? join(getTempDir('steps'), runId, 'validation.log');
+    if (chosenPath === undefined) ensureDirSync(dirname(logPath));
     writeFileSync(logPath, `Validation started at ${started}\n\n`);
     return logPath;
   } catch (error) {
@@ -1396,6 +1399,7 @@ async function loadLocalPlugins(extractors: NonNullable<ValidationConfig['extrac
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    console.warn(`Warning: Plugin loading failed: ${errorMessage}`);
     appendToRunLog(logPath, `Warning: Plugin loading failed: ${errorMessage}\n\n`);
   }
 }
@@ -1533,7 +1537,7 @@ export async function runValidation(config: ValidationConfig): Promise<Validatio
   });
   const log = progressLog(config.yaml);
 
-  const logPath = startRunLog(config.logPath);
+  const logPath = startRunLog(config, runId);
 
   // Plugins must be registered before any validation step runs
   if (config.extractors) {

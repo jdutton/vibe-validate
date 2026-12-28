@@ -50,13 +50,15 @@ export type NotRecorded =
   | { reason: Extract<WithholdReason, 'submodule-state-unknown'>; cause: string }
   | { reason: Extract<WithholdReason, 'unlocked'>; why: string; heldByAnother?: true }
   | { reason: Extract<WithholdReason, 'no-lock' | 'lock-lost'> }
+  /** An earlier step these depend on did not pass, so they may have read output of other content */
+  | { reason: 'dependency-not-passed'; steps: string[] }
   | { reason: 'write-failed'; cause: string }
   | { reason: 'not-a-git-repository' }
   | { reason: 'tree-not-hashed'; cause: string };
 
 /** What of a run reached the ledger, as the result document shows it. */
 export interface RecordingStatus {
-  recorded: 'all' | 'failures-only' | 'none';
+  recorded: 'all' | 'some' | 'failures-only' | 'none';
   /** The reasons, joined with `,` */
   reason?: string;
   changedPaths?: string[];
@@ -83,16 +85,15 @@ export function failedStepOf({ steps }: LedgerRecord): string | undefined {
 }
 
 /**
- * The outcome of a command that only read the ledger. A recorded outcome this
- * version does not know (a newer vv wrote it) is no answer, not a failure.
+ * The outcome of a command that only read the ledger. A step that vv stopped
+ * says nothing about the content, and neither does a recorded outcome this
+ * version does not know (a newer vv wrote it): no answer, not a failure.
  */
 export function outcomeOf(required: RequiredSteps, decision: Decision): Outcome {
   if (decision.kind === 'hit') return { kind: 'hit' };
   return {
     kind: 'uncovered',
-    recordedFailure: [...decision.uncovered.values()].some(
-      (reason) => failedOnItsOwn(reason) || (reason.code === 'failed' && reason.outcome === STOPPED),
-    ),
+    recordedFailure: [...decision.uncovered.values()].some((reason) => failedOnItsOwn(reason)),
     reasons: [...uncoveredByReason(required, decision, { nothingExecuted: true })].map(([why, names]) => `${why}: ${names.join(', ')}`),
   };
 }
@@ -149,10 +150,13 @@ const NOTHING_WRITTEN: ReadonlySet<NotRecorded['reason']> = new Set(['write-fail
 /** What of a run was recorded, given every reason something was not. */
 export function recordingStatus(notRecorded: readonly NotRecorded[]): RecordingStatus {
   if (notRecorded.length === 0) return { recorded: 'all' };
-  const nothingWritten = notRecorded.some(({ reason }) => NOTHING_WRITTEN.has(reason));
+  const recorded = (): RecordingStatus['recorded'] => {
+    if (notRecorded.some(({ reason }) => NOTHING_WRITTEN.has(reason))) return 'none';
+    return notRecorded.every(({ reason }) => reason === 'dependency-not-passed') ? 'some' : 'failures-only';
+  };
   const changedPaths = notRecorded.flatMap((entry) => (entry.reason === 'tree-changed' ? entry.changedPaths : []));
   return {
-    recorded: nothingWritten ? 'none' : 'failures-only',
+    recorded: recorded(),
     reason: notRecorded.map(({ reason }) => reason).join(','),
     ...(changedPaths.length > 0 ? { changedPaths } : {}),
   };
@@ -186,6 +190,8 @@ function describeNotRecorded(entry: NotRecorded): string {
       return 'passes not recorded: --no-lock';
     case 'lock-lost':
       return 'passes not recorded: lock lost';
+    case 'dependency-not-passed':
+      return `passes not recorded, because an earlier step did not pass: ${entry.steps.join(', ')}`;
     case 'write-failed':
       return `not recorded: write-failed: ${entry.cause}`;
     case NOT_A_REPOSITORY:
@@ -317,6 +323,8 @@ export function describeUncovered(reason: UncoveredReason, { nothingExecuted = f
       return describeRecordedOutcome(reason) + (nothingExecuted ? ', nothing executed' : '');
     case 'never-ran':
       return 'never ran';
+    case 'ran-without':
+      return `passed only in a run without ${reason.steps.join(', ')}`;
     case 'runtime-mismatch':
       return `runtime-mismatch (${reason.components})`;
     case 'submodule-state-unknown':

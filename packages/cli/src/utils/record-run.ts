@@ -5,6 +5,7 @@
 
 import { randomBytes } from 'node:crypto';
 
+import { needsClosure, stepDependencies } from '@vibe-validate/config';
 import type { StepResult, ValidationResult } from '@vibe-validate/core';
 import { diffNameOnly, revParseDisplay, type SubmoduleMap } from '@vibe-validate/git';
 import { withholdPasses, writeLedgerRecord, type LedgerRecord, type WithholdReason } from '@vibe-validate/history';
@@ -39,6 +40,7 @@ export function createRunId(now: Date = new Date()): string {
 /** The entry of one step, or none when it did not execute: only a step with an outcome has something to say. */
 function stepEntries(request: BuiltRequest, phase: string, step: StepResult) {
   const fingerprint = request.fingerprints.get(step.name);
+  const without = request.without.get(step.name) ?? [];
   if (fingerprint === undefined || step.outcome === undefined || step.provenance !== 'executed') return [];
   return [{
     fingerprint,
@@ -48,11 +50,30 @@ function stepEntries(request: BuiltRequest, phase: string, step: StepResult) {
     durationSecs: step.durationSecs,
     scope: 'full',
     provenance: 'executed',
+    ...(without.length > 0 ? { without } : {}),
     ...(step.passed ? {} : { extraction: step.extraction, outputFiles: step.outputFiles }),
   }];
 }
 
-function buildRecord({ runId, startedAt, command, flags, request, result }: FinishedRun, submodules: SubmoduleMap): LedgerRecord {
+/**
+ * The steps whose pass says nothing, because one they depend on did not pass in this run: what
+ * they read, such as `dist/`, may then be of other content.
+ */
+function passesAfterFailure({ request, result }: FinishedRun): string[] {
+  const steps = (result.phases ?? []).flatMap((phase) => phase.steps);
+  const good = new Set(steps.filter(({ passed, provenance }) => passed === true || provenance === 'cached').map(({ name }) => name));
+  const dependencies = stepDependencies(request.phases, { mustPass: true });
+  return steps
+    .filter(({ provenance, outcome }) => provenance === 'executed' && (outcome === 'passed' || outcome === 'failed-advisory'))
+    .map(({ name }) => name)
+    .filter((name) => [...needsClosure(dependencies, dependencies.get(name) ?? [])].some((needed) => !good.has(needed)));
+}
+
+function buildRecord(
+  { runId, startedAt, command, flags, request, result }: FinishedRun,
+  submodules: SubmoduleMap,
+  leftOut: readonly string[],
+): LedgerRecord {
   const { headTree, ...display } = revParseDisplay();
   const { tree, runtimeKey, runtime } = request.decision;
   return {
@@ -68,7 +89,8 @@ function buildRecord({ runId, startedAt, command, flags, request, result }: Fini
     submodules,
     runtimeKey,
     runtime: { ...runtime },
-    steps: (result.phases ?? []).flatMap((phase) => phase.steps.flatMap((step) => stepEntries(request, phase.name, step))),
+    steps: (result.phases ?? []).flatMap((phase) =>
+      phase.steps.filter(({ name }) => !leftOut.includes(name)).flatMap((step) => stepEntries(request, phase.name, step))),
   };
 }
 
@@ -128,12 +150,14 @@ export async function recordRun(run: FinishedRun): Promise<NotRecorded[]> {
   const { withheld: byTree, submodules } = weighEvidence(hashBefore, await hashWorkingTree());
   const byLock = run.whyNoPasses();
   const withheld = byLock === undefined ? byTree : [...byTree, byLock];
+  const afterFailure = passesAfterFailure(run);
+  const notRecorded: NotRecorded[] = afterFailure.length === 0 ? withheld : [...withheld, { reason: 'dependency-not-passed', steps: afterFailure }];
   try {
-    const record = withholdPasses(buildRecord(run, submodules), withheld.map(({ reason }) => reason));
+    const record = withholdPasses(buildRecord(run, submodules, afterFailure), withheld.map(({ reason }) => reason));
     const written = await writeLedgerRecord(hashBefore.hash, () => record);
-    if (written.kind !== WRITE_FAILED) return withheld;
-    return [...withheld, { reason: WRITE_FAILED, cause: describeWriteFailed(written) }];
+    if (written.kind !== WRITE_FAILED) return notRecorded;
+    return [...notRecorded, { reason: WRITE_FAILED, cause: describeWriteFailed(written) }];
   } catch (error) {
-    return [...withheld, { reason: WRITE_FAILED, cause: messageOf(error) }];
+    return [...notRecorded, { reason: WRITE_FAILED, cause: messageOf(error) }];
   }
 }

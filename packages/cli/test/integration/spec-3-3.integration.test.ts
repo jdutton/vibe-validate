@@ -208,7 +208,7 @@ describe.concurrent('spec 3.3 acceptance scenarios', { timeout: SCENARIO_TIMEOUT
 
       beforeAll(async () => {
         // p first: fail-fast leaves a step after the failure with no pass to answer from
-        const fx = createFixture(markerSteps([{ name: 'p' }, { name: 'f', mode: 'toggle' }]));
+        const fx = createFixture(markerSteps([{ name: 'p' }, { name: 'f', mode: 'toggle', fields: { needs: [] } }]));
         fx.flag('f.fail', true);
         await fx.vv(['validate']);
         fx.flag('f.fail', false);

@@ -78,7 +78,7 @@ export {
   UnknownSuiteError,
   selectPhases,
   needsClosure,
-  needsMap,
+  stepDependencies,
   resolveSuite,
 } from './selection.js';
 export {

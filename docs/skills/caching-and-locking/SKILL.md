@@ -33,7 +33,7 @@ What follows from this:
 
 - **A failure is never replayed.** The failed step runs again on the next run; the steps that passed are skipped. No flag is needed. (A step with `continueOnError` is the exception: its failure does not change the verdict, so it is not run again for the same content.)
 - **Suites share passes.** A suite is a named selection of steps. A step that passed in the `commit` suite is skipped when `default` contains it too.
-- **A step that another one `needs` can run again.** If a step has to run, the steps it needs run first, even with a recorded pass, because vv records results and not files such as `dist/`.
+- **A step that passed can run again because of another one.** If a step has to run, the steps it depends on run first and the steps that depend on it run after it, even with a recorded pass, because vv records results and not files such as `dist/`, which may come from other content or be missing in a new worktree. `needs: [build]` on a step means exactly those steps, `needs: []` means none. Without `needs`, vv does not know, and counts every step of the suite before it: earlier phases, and in a phase that is not parallel the earlier steps of the same phase.
 - **Going back to earlier content is free.** Switch branches, revert or commit: if the files are the same, the passes still count.
 - **A step that did not run is never reported as passed.** A run ends as `PASSED`, `FAILED` or `NOT VERIFIED`. The last one means that vv has no answer.
 
@@ -62,9 +62,10 @@ vv prints the reason above the steps, for example `never ran: Unit tests` or `re
 
 - **The files changed.** Look at `git status --short`. A generated file that is not ignored (`coverage/`, `.tsbuildinfo`, `.DS_Store`, build output) changes the content each time. Add it to `.gitignore`.
 - **The step failed last time.** It always runs again.
-- **Another step that has to run `needs` it.** Typical for a build.
+- **A step that has to run depends on it, or it depends on that step.** Without `needs`, this applies to every step before and after the one that has to run; vv then says `run again, because ...` and names the steps on which to declare `needs`.
+- **It passed only in a suite without a step whose output it may read.** vv says `passed only in a run without <step>`. Name that step in `needs`, or declare `needs: []`.
 - **The runtime changed.** Another Node version, or `CI` set in one shell and not in the other.
-- **The pass was not recorded.** vv says so when it happens. It records no pass when the files changed during the run, when the run did not hold the lock (`--no-lock`, or the wait ran out), when it could not read the state of a submodule, or outside a git repository.
+- **The pass was not recorded.** vv says so when it happens. It records no pass when the files changed during the run, when the run did not hold the lock (`--no-lock`, or the wait ran out), when it could not read the state of a submodule, for a step when an earlier step it depends on did not pass, or outside a git repository.
 - **`--force` was given.** It runs every step, recorded or not.
 
 If a step changes files that are not ignored, the passes of that run are not recorded, because the content at the end is not the content that was tested. Ignore the files or write them elsewhere.

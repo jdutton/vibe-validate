@@ -65,7 +65,7 @@ function expectWarningsNotToContain(spy: ReturnType<typeof vi.spyOn>, ...texts: 
 function getSecretlintCommand(stagedFiles: string[]): string {
   const tools = detectSecretScanningTools('/test', stagedFiles);
   const secretlint = tools.find(t => t.tool === 'secretlint');
-  return [secretlint?.defaultCommand ?? ''].flat().join(' ');
+  return [secretlint?.defaultCommand ?? ''].flat().join(' ').replace(/ --maskSecrets$/, '');
 }
 
 const selecting = (stagedFiles: string[]) => () => selectToolsToRun(undefined, '/test', stagedFiles);
@@ -121,13 +121,13 @@ describe('secret-scanning', () => {
         tool: 'gitleaks',
         available: true,
         hasConfig: true,
-        defaultCommand: 'gitleaks protect --staged --verbose',
+        defaultCommand: 'gitleaks protect --staged --verbose --redact',
       });
       expect(tools[1]).toEqual({
         tool: 'secretlint',
         available: true,
         hasConfig: true,
-        defaultCommand: ['npx', 'secretlint', '.'], // No glob patterns
+        defaultCommand: ['npx', 'secretlint', '.', '--maskSecrets'], // No glob patterns
       });
     });
 
@@ -236,7 +236,7 @@ describe('secret-scanning', () => {
       expect(tools).toHaveLength(1);
       expect(tools[0]).toEqual({
         tool: 'gitleaks',
-        command: 'gitleaks protect --staged --verbose',
+        command: 'gitleaks protect --staged --verbose --redact',
       });
     });
 
@@ -251,7 +251,7 @@ describe('secret-scanning', () => {
       expect(tools).toHaveLength(1);
       expect(tools[0]).toEqual({
         tool: 'secretlint',
-        command: ['npx', 'secretlint', '.'], // No glob patterns
+        command: ['npx', 'secretlint', '.', '--maskSecrets'], // No glob patterns
       });
     });
 
@@ -477,8 +477,8 @@ describe('secret-scanning', () => {
 
       it('is left to gitleaks, which scans from the top level, when both run', () => {
         vi.mocked(existsSync).mockReturnValue(true);
-        const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose --source .. --config .gitleaks.toml' };
-        expect(selectToolsToRun(undefined, '/test', staged, '..')).toEqual([gitleaks, { tool: 'secretlint', command: ['npx', 'secretlint', 'src/code.ts'] }]);
+        const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose --redact --source .. --config .gitleaks.toml' };
+        expect(selectToolsToRun(undefined, '/test', staged, '..')).toEqual([gitleaks, { tool: 'secretlint', command: ['npx', 'secretlint', 'src/code.ts', '--maskSecrets'] }]);
         expect(selectToolsToRun(undefined, '/test', ['../outside.ts'], '..')).toEqual([gitleaks]);
       });
 
@@ -513,8 +513,8 @@ describe('secret-scanning', () => {
       it('is left to gitleaks, which reads what is staged, when both run', async () => {
         mockOnDiskExcept('absent.ts');
         await mockToolAvailable(true);
-        const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose' };
-        expect(selecting(staged)()).toEqual([gitleaks, { tool: 'secretlint', command: ['npx', 'secretlint', 'src/code.ts'] }]);
+        const gitleaks = { tool: 'gitleaks', command: 'gitleaks protect --staged --verbose --redact' };
+        expect(selecting(staged)()).toEqual([gitleaks, { tool: 'secretlint', command: ['npx', 'secretlint', 'src/code.ts', '--maskSecrets'] }]);
         expect(selecting(['sparse/absent.ts'])()).toEqual([gitleaks]);
       });
 
@@ -527,7 +527,7 @@ describe('secret-scanning', () => {
     it('does not start secretlint when what is staged holds no content', () => {
       mockSecretlintConfigExists();
       expect(selecting([])()).toEqual([]);
-      expect(selectToolsToRun(undefined, '/test')).toEqual([{ tool: 'secretlint', command: ['npx', 'secretlint', '.'] }]);
+      expect(selectToolsToRun(undefined, '/test')).toEqual([{ tool: 'secretlint', command: ['npx', 'secretlint', '.', '--maskSecrets'] }]);
     });
 
     it('should fall back to scan all when no staged files', () => {

@@ -16,7 +16,7 @@ On macOS `$TMPDIR` is usually a long path below `/private/var/folders`, not `/tm
 ```
 vibe-validate-1000/
   runs/2026-02-05/abc123-14-31-10-combined.jsonl     # vibe-validate run
-  steps/2026-02-05/...                               # steps of validate and pre-commit
+  steps/2026-02-05/...                               # steps of validate and pre-commit; with --debug also validation.log
   watch-pr-cache/, watch-pr-logs/                    # vibe-validate watch-pr
   locks/                                             # see Locking
 ```
@@ -67,7 +67,7 @@ vibe-validate cleanup-temp --all
 vibe-validate cleanup-temp --dry-run
 ```
 
-This covers the folders `runs` and `steps`, below `VV_TEMP_DIR` when it is set, and nothing else there. It deletes only files and folders named as vibe-validate names them. If `vibe-validate`, `runs` or `steps` is a link, it reports an error and deletes nothing; `VV_TEMP_DIR` itself may be a link. The output of a validation that is still going on is kept. The other folders are yours to delete; the system usually empties its temp folder by itself.
+This covers the folders `runs` and `steps`, below `VV_TEMP_DIR` when it is set, and nothing else there. It deletes only files and folders named as vibe-validate names them. If `vibe-validate`, `runs` or `steps` is a link, it reports an error and deletes nothing; `VV_TEMP_DIR` itself may be a link. The output of a validation that is still going on is kept. The `validation-<time>.log` files that versions up to 0.20 left in the default folder are deleted too, also when `VV_TEMP_DIR` is set. The other folders are yours to delete; the system usually empties its temp folder by itself.
 
 ## Related documentation
 

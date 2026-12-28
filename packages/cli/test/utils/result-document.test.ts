@@ -3,6 +3,9 @@
  * and state, always valid against the strict schema.
  */
 
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { RuntimeSchema, ValidationResultStrictSchema, type ValidationResult } from '@vibe-validate/core';
 import { computeRuntime, type Decision } from '@vibe-validate/history';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +15,7 @@ import { displayCoverage } from '../../src/utils/display-cached-result.js';
 import { buildRequest, type BuiltRequest } from '../../src/utils/request.js';
 import { buildResultDocument, type ResultDocumentInput } from '../../src/utils/result-document.js';
 import { outcomeOf, type Outcome } from '../../src/utils/verdict.js';
+import { setupTempDirTest } from '../helpers/commander-test-setup.js';
 import {
   ALL_PASSED,
   createRequest,
@@ -89,6 +93,25 @@ describe('a check or state that is not covered', () => {
     expect(stepsOf(document).get('typecheck')?.provenance).toBe('cached');
   });
 
+  it('names the saved output of the failed step, for as long as it is there', () => {
+    const { testDir, cleanup } = setupTempDirTest('vv-saved-output');
+    try {
+      const combined = join(testDir, 'combined.jsonl');
+      const stderr = join(testDir, 'stderr.log');
+      const outputFiles = { combined, stderr };
+      const decision = decideFrom(request, recordFor(request, { ...ALL_PASSED, lint: 'failed' }, { outputFiles }));
+      const shown = () => stepsOf(answer('state', request, decision)).get('lint')?.outputFiles;
+
+      expect(shown()).toBeUndefined();
+      writeFileSync(combined, '{}\n');
+      expect(shown()).toEqual({ combined });
+      writeFileSync(stderr, 'boom\n');
+      expect(shown()).toEqual(outputFiles);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('blames the step that failed, not one vv stopped, even when the stopped step comes first', () => {
     const document = answer('state', request, decideFrom(request, recordFor(request, { typecheck: 'stopped', lint: 'failed' })));
     expect(document).toMatchObject({ verdict: 'failed', checkExitCode: 1, failedStep: 'lint', summary: 'lint failed' });
@@ -97,7 +120,7 @@ describe('a check or state that is not covered', () => {
 
   it('names no failed step when the only recorded non-pass was stopped', () => {
     const document = answer('state', request, decideFrom(request, recordFor(request, { ...ALL_PASSED, typecheck: 'stopped' })));
-    expect(document).toMatchObject({ verdict: 'failed', checkExitCode: 1, summary: 'Validation failed' });
+    expect(document).toMatchObject({ verdict: 'not-verified', checkExitCode: 2, notVerified: { detail: `stopped in run ${RUN_ID}, nothing executed: typecheck` } });
     expect(document).not.toHaveProperty('failedStep');
   });
 

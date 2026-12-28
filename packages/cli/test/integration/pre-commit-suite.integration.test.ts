@@ -31,7 +31,7 @@ function tiers(modes: { c?: string; d?: string } = {}, hook: (cmd: Parameters<Co
     return {
       validation: {
         suites: TWO_TIER_SUITES,
-        phases: [phase('Checks', [step('c', cmd('c', modes.c), { suites: ['commit'] })]), phase('Later', [step('d', cmd('d', modes.d))])],
+        phases: [phase('Checks', [step('c', cmd('c', modes.c), { suites: ['commit'] })]), phase('Later', [step('d', cmd('d', modes.d), { needs: [] })])],
       },
       ...settings,
       hooks: { preCommit: { ...settings.hooks.preCommit, ...hook(cmd) } },
@@ -181,6 +181,10 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     const half = await fx.vv(['pre-commit']);
     expect(half, half.output).toMatchObject({ exitCode: 1, steps: [] });
     expect(half.stderr).toContain('Partially staged files detected');
+    writeFiles(fx.dir, { 'b $(c).txt': 'staged\n' });
+    fx.git('add', 'b $(c).txt');
+    writeFiles(fx.dir, { 'b $(c).txt': 'not staged\n' });
+    expect((await fx.vv(['pre-commit'])).stderr).toContain("git add -- a.txt 'b $(c).txt'\n");
 
     for (const refused of [leaked, behind, half]) expect(refused.output).not.toContain('Running validation');
   });

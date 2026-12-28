@@ -1406,8 +1406,7 @@ rawOutput: |
       expect(result.passed).toBe(passed);
       expect(result.outputFiles).toBeDefined();
       expect(result.outputFiles?.combined).toBeDefined();
-      expect(toForwardSlash(result.outputFiles!.combined)).toContain('/validation-');
-      expect(result.outputFiles?.combined).toContain('.log');
+      expect(toForwardSlash(result.outputFiles!.combined)).toMatch(/\/steps\/[^/]+\/[^/]+\/validation\.log$/);
       expect(existsSync(result.outputFiles!.combined)).toBe(true);
     });
 

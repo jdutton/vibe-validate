@@ -7,11 +7,10 @@
 import type { Command } from 'commander';
 
 import { checkValidationStatus } from '../utils/check-validation.js';
-import { reportUnusableConfig } from '../utils/config-error-reporter.js';
-import { loadConfigWithDir } from '../utils/config-loader.js';
 import { detectContext } from '../utils/context-detector.js';
 import { inProjectDir } from '../utils/project-dir.js';
-import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
+import { loadProjectOrExit } from '../utils/requested-project.js';
+import { addSuiteOption, rejectPositionalArgs } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
 import { LOCK_WAIT_SECS } from '../utils/validation-lock-wrapper.js';
 import { parseWholeNumber } from '../utils/whole-number.js';
@@ -25,7 +24,7 @@ export function validateCommand(program: Command): void {
     .option('-y, --yaml', 'Output validation result as YAML to stdout')
     .option('-c, --check', 'Check if validation has already passed (do not run)')
     .option('-d, --debug', 'Create output files for all steps (for debugging)')
-    .option('--retry-failed', 'Run only the steps without a recorded pass, and say when there is nothing to retry')
+    .option('--retry-failed', 'Run only the steps without a recorded pass and those they depend on, and say when there is nothing to retry')
     .option('--no-lock', 'Run without the lock, even while another run holds it; no pass is recorded')
     .option('--no-wait', 'Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)')
     .option('--wait-timeout <seconds>', `Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: ${LOCK_WAIT_SECS})`, parseWholeNumber, LOCK_WAIT_SECS)
@@ -37,22 +36,14 @@ export function validateCommand(program: Command): void {
       try {
         rejectPositionalArgs(cmd.args);
 
-        const loaded = await loadConfigWithDir();
-        if (!loaded) {
-          await reportUnusableConfig();
-          process.exit(1);
-        }
-        const { config, configDir } = loaded;
-        const suite = resolveSuiteOrExit(config, options.suite, options.check ? 'check' : 'validate');
+        const loadProject = () => loadProjectOrExit(options.suite, options.check ? 'check' : 'validate');
 
         if (options.check) {
-          process.exit(await checkValidationStatus(config, { configDir, suite, yaml: options.yaml }));
+          process.exit(await checkValidationStatus(loadProject, { yaml: options.yaml }));
         }
 
-        const { exitCode } = await runValidateWorkflow(config, {
+        const { exitCode } = await runValidateWorkflow(loadProject, {
           command: 'validate',
-          suite,
-          configDir,
           force: options.force,
           verbose: options.verbose,
           yaml: options.yaml,
@@ -94,7 +85,7 @@ The \`validate\` command is the core of vibe-validate. It executes your validati
 1. **Calculates git tree hash** of working directory (tracked and untracked files; ignored paths excluded)
 2. **Asks the ledger** which of the suite's steps already passed on this tree, with this runtime
 3. **If all did:** exits immediately, runs nothing (sub-second)
-4. **Otherwise:** runs the steps that are not covered, plus the steps those need, and shows the rest as CACHED
+4. **Otherwise:** runs the steps that are not covered, plus the steps those depend on and the steps that depend on them (\`needs\`; without it, every step before counts), and shows the rest as CACHED
 5. **Records each step that ran** in the ledger for the next run
 
 A recorded failure is never the answer: the step runs again.
@@ -102,7 +93,7 @@ A recorded failure is never the answer: the step runs again.
 ## Options
 
 - \`-f, --force\` - Force validation even if already passed (ignores recorded passes, re-runs every step of the suite)
-- \`--retry-failed\` - Run only the steps without a recorded pass (as \`validate\` does), and say so when there is nothing to retry
+- \`--retry-failed\` - Run only the steps without a recorded pass and those they depend on (as \`validate\` does), and say so when there is nothing to retry
 - \`-v, --verbose\` - Show detailed progress and output
 - \`-y, --yaml\` - Output validation result as YAML to stdout (LLM-friendly)
 - \`-c, --check\` - Check if validation has already passed without running
@@ -143,7 +134,7 @@ vibe-validate validate --verbose --yaml
 | Flag | Re-runs | Uses recorded passes | Use when |
 |------|---------|----------------------|----------|
 | \`--force\` | Every step of the suite | No | A pass may be stale (ignored files, state outside the repo) |
-| \`--retry-failed\` | Steps without a recorded pass | Yes | Transient failure, flaky test |
+| \`--retry-failed\` | Steps without a recorded pass, and those they depend on | Yes | Transient failure, flaky test |
 
 ## Caching Behavior
 
@@ -163,9 +154,9 @@ vibe-validate validate --verbose --yaml
 
 ### Cache Miss
 - Says why steps are not covered (never ran, a recorded failure, another runtime)
-- Runs those steps, and the steps they need
+- Runs those steps, the steps they depend on, and the steps that depend on them
 - Waits for another run in the same project first, and uses what it recorded
-- Passes are not recorded when the tree changed during the run, a submodule's state is unknown, or the run had no lock or lost it (unless \`locking.enabled\` is \`false\`)
+- Passes are not recorded when the tree changed during the run, a submodule's state is unknown, or the run had no lock or lost it (unless \`locking.enabled\` is \`false\`), and not for a step when one it depends on did not pass
 
 ### Cache Invalidation
 - Any change to a tracked or untracked file (content or path)

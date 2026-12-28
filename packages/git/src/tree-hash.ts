@@ -14,7 +14,7 @@
  * shared with {@link "./tree-snapshot".getGitTreeSnapshot}.
  */
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { withStagedTempIndex, type StagedIndexContext, type StagedIndexOptions } from './temp-index.js';
@@ -46,7 +46,7 @@ interface AmbientOverride {
  *    index (`rev-parse`, `add --all`; see `./temp-index.js`)
  * 2. Calculate the tree hash with `git write-tree` on that index
  * 3. List submodules with `git submodule status` on that same index
- * 4. Hash each initialized submodule (recursively) into the submodule map
+ * 4. Hash each checked-out submodule (recursively) into the submodule map
  *
  * Why this is better than git stash create:
  * - git stash create: includes timestamps in commit → different hash each time
@@ -55,14 +55,15 @@ interface AmbientOverride {
  * ## The submodule map is complete or `'unknown'`
  *
  * vv caches verdicts per tree hash, so a map that silently drops a submodule
- * keys two different trees the same. The map therefore holds every initialized
- * submodule (nested ones under their full path) and every uninitialized one (as
- * its recorded gitlink), or it is `'unknown'` with
+ * keys two different trees the same. The map therefore holds every checked-out
+ * submodule (nested ones under their full path) and every absent one (as its
+ * recorded gitlink), or it is `'unknown'` with
  * {@link TreeHashResult.submoduleUnknownCause} naming why:
  * - `git submodule status` failed. An unmapped gitlink (mode 160000 with no
  *   `.gitmodules` entry, such as a repository copied into the tree and staged
  *   by `git add --all`) makes it exit 128.
  * - A submodule could not be hashed, or its own map is unknown.
+ * - A submodule's folder holds files but no repository.
  *
  * There is no `.gitmodules` fast path: a missing `.gitmodules` proves nothing,
  * because a gitlink can be staged without one. The listing runs on the
@@ -156,6 +157,48 @@ function unknownMap(cause: string): ResolvedSubmoduleMap {
   return { map: 'unknown', cause };
 }
 
+/** What a folder holds; nothing when there is no such folder. */
+function listFolder(path: string): string[] {
+  try {
+    return readdirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** The entries of one submodule and those nested in it, or why they are unknown. */
+async function resolveSubmodule(topLevel: string, sub: SubmoduleInfo): Promise<ResolvedSubmoduleMap> {
+  const folder = join(topLevel, sub.path);
+  if (sub.status === '-') {
+    // Git says so of every submodule that .git/config does not name, whatever its folder holds.
+    const entries = listFolder(folder);
+    // No working tree to hash, so the recorded commit stands in.
+    if (entries.length === 0) return { map: { [sub.path]: sub.gitlink as TreeHash } };
+    if (!entries.includes('.git')) {
+      // No git command sees changes to these files
+      return unknownMap(`submodule '${sub.path}' is not initialized, but its folder is not empty: ${entries.slice(0, 3).join(', ')}`);
+    }
+  }
+
+  let subResult: TreeHashResult;
+  try {
+    subResult = await computeTreeHash({ cwd: folder });
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    return unknownMap(`submodule '${sub.path}' could not be hashed: ${errorMsg}`);
+  }
+  if (subResult.hash === ('unknown' as TreeHash) || subResult.submodules === undefined) {
+    return unknownMap(`submodule '${sub.path}' could not be hashed: not a git repository`);
+  }
+  if (subResult.submodules === 'unknown') {
+    return unknownMap(`submodule '${sub.path}': ${subResult.submoduleUnknownCause ?? 'submodule state unknown'}`);
+  }
+
+  const nested = Object.entries(subResult.submodules).map(([path, hash]) => [`${sub.path}/${path}`, hash] as const);
+  return { map: { [sub.path]: subResult.hash, ...Object.fromEntries(nested) } };
+}
+
 /**
  * Turn a submodule listing into the complete map, or `'unknown'` on the first
  * listing or hashing failure (one failure decides the whole map, so the rest
@@ -174,30 +217,9 @@ async function resolveSubmoduleMap(
   const map: Record<string, TreeHash> = {};
   const sorted = listing.submodules.toSorted((a, b) => a.path.localeCompare(b.path));
   for (const sub of sorted) {
-    if (sub.status === '-') {
-      // Uninitialized: no working tree to hash, so the recorded commit stands in.
-      map[sub.path] = sub.gitlink as TreeHash;
-      continue;
-    }
-
-    let subResult: TreeHashResult;
-    try {
-      subResult = await computeTreeHash({ cwd: join(topLevel, sub.path) });
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      return unknownMap(`submodule '${sub.path}' could not be hashed: ${errorMsg}`);
-    }
-    if (subResult.hash === ('unknown' as TreeHash) || subResult.submodules === undefined) {
-      return unknownMap(`submodule '${sub.path}' could not be hashed: not a git repository`);
-    }
-    if (subResult.submodules === 'unknown') {
-      return unknownMap(`submodule '${sub.path}': ${subResult.submoduleUnknownCause ?? 'submodule state unknown'}`);
-    }
-
-    map[sub.path] = subResult.hash;
-    for (const [nestedPath, nestedHash] of Object.entries(subResult.submodules)) {
-      map[`${sub.path}/${nestedPath}`] = nestedHash;
-    }
+    const resolved = await resolveSubmodule(topLevel, sub);
+    if (resolved.map === 'unknown') return resolved;
+    Object.assign(map, resolved.map);
   }
   return { map: Object.freeze(map) };
 }

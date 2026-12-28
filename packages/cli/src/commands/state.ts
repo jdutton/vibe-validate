@@ -54,7 +54,7 @@ export function stateCommand(program: Command): void {
       const write = options.yaml ? console.error : console.log;
       try {
         rejectPositionalArgs(cmd.args);
-        await executeStateCommand(options, await loadRequestedSuite(options.suite), write);
+        await executeStateCommand(options, write);
       } catch (error) {
         handleStateError(error, options.verbose, write);
       }
@@ -120,8 +120,10 @@ async function readLedgerState({ loaded, suite }: RequestedSuite, hash: TreeHash
 /**
  * Execute the state command logic
  */
-async function executeStateCommand(options: StateOptions, requested: RequestedSuite, write: Write): Promise<void> {
+async function executeStateCommand(options: StateOptions, write: Write): Promise<void> {
+  // The config is part of the tree, so it is loaded after hashing
   const hash = await getGitTreeHash();
+  const requested = await loadRequestedSuite(options.suite);
   // Not in a git repository: nothing to look up
   const inRepository = isHashed(hash);
 

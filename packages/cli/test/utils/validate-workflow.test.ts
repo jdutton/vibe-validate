@@ -52,11 +52,10 @@ const POOR_EXTRACTION = {
   metadata: { confidence: 10, completeness: 10, issues: [] },
 };
 
-function run(config: VibeValidateConfig, options: Partial<ValidateWorkflowOptions> = {}) {
-  return runValidateWorkflow(config, {
+function run(config: VibeValidateConfig | (() => VibeValidateConfig), { suite = 'default', ...options }: Partial<ValidateWorkflowOptions> & { suite?: string } = {}) {
+  const load = async () => ({ config: typeof config === 'function' ? config() : config, configDir: process.cwd(), suite });
+  return runValidateWorkflow(load, {
     command: 'validate',
-    suite: 'default',
-    configDir: process.cwd(),
     context: { isAgent: false, isCI: false, isInteractive: true },
     lock: { waitSecs: 0 },
     ...options,
@@ -251,6 +250,24 @@ describe('runValidateWorkflow', () => {
       expect(await lockIsFree()).toBe(true);
     });
 
+    it('takes the config from after hashing, both times', async () => {
+      const { getGitTreeHash } = await vi.importActual<typeof git>('@vibe-validate/git');
+      let edits = 0;
+      vi.mocked(git.getGitTreeHash).mockImplementation(async () => {
+        const hash = await getGitTreeHash();
+        edits++;
+        return hash;
+      });
+      const pending = run(() => createLedgerConfig({ locking: { enabled: true }, git: { mainBranch: `edit-${edits}` } }), { lock: { waitSecs: 60 } });
+      await waitUntil(() => printed('error').includes('Waiting'), 'the run to wait');
+      expect(edits).toBe(1);
+      await release();
+
+      const { project } = await pending;
+      expect(project.config.git?.mainBranch).toBe('edit-2');
+      vi.mocked(git.getGitTreeHash).mockImplementation(getGitTreeHash);
+    });
+
     it('with noWait runs nothing, and with force too', async () => {
       await recordOutcomes(config, EVERY_STEP_PASSED);
       const { exitCode, result } = await run(config, { force: true, lock: { noWait: true, waitSecs: 60 } });
@@ -422,6 +439,20 @@ describe('runValidateWorkflow', () => {
       await run(checked, { suite: 'commit', command: 'pre-commit', force: true });
       expect(utils.runDependencyCheck).toHaveBeenCalledTimes(validate + preCommit);
       expect(printed('error')).not.toContain('Dependency lock check');
+    });
+
+    it.each([
+      { why: 'every step has a pass', command: 'pre-commit', config: { command: 'node check.cjs' }, says: true },
+      { why: 'the command is validate', command: 'validate', config: { command: 'node check.cjs', runOn: 'validate' }, says: false },
+      { why: 'it is disabled', command: 'pre-commit', config: { command: 'node check.cjs', runOn: 'disabled' }, says: false },
+      { why: 'there is nothing to check', command: 'pre-commit', config: {}, says: false },
+    ] as const)('on a hit, says that it did not run: $says when $why', async ({ command, config: dependencyLockCheck, says }) => {
+      const checked = createLedgerConfig({ ci: { dependencyLockCheck } });
+      await recordOutcomes(checked, EVERY_STEP_PASSED);
+      expect((await run(checked, { command })).exitCode).toBe(0);
+      expect(utils.runDependencyCheck).not.toHaveBeenCalled();
+      const lines = printed('log').split('\n').filter((line) => line.includes('Dependency lock check did not run'));
+      expect(lines).toHaveLength(says ? 1 : 0);
     });
 
     it('gives the package manager the environment of a step, not the one that names this repository', async () => {

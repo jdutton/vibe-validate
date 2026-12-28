@@ -17,9 +17,9 @@ ci:
 | `validate` | checks | checks |
 | `disabled` | does not check | does not check |
 
-Without the setting it works like `pre-commit`, and `vv doctor` reminds you to choose if there is something to check.
+Without the setting it works like `pre-commit`. `vv doctor` then reminds you to choose, unless you set a [`command`](#your-own-command) or there is nothing to check.
 
-The check runs only when at least one step has to run. If every step already passed on the same content, there is nothing to protect.
+The check runs only when at least one step has to run. If every step already passed on the same content, `vv pre-commit` says that the check did not run. The reason is cost: an install on each such commit takes more time than it is worth. What can go unnoticed is that the passes come from `vv validate`, which does not check the lock file with `runOn: pre-commit`, and that its steps ran with old packages. CI finds that. To find it earlier, set `runOn: validate`: then the check comes before every pass.
 
 It looks only at the top level of the repository. Unless you set a [`command`](#your-own-command), it is skipped, with one line that says so, in these cases:
 
@@ -72,7 +72,7 @@ ci:
     command: npm ci --legacy-peer-deps
 ```
 
-The command runs at the top of the repository and without a shell, so `&&`, pipes and quotes do not work in it. With Yarn 1, set `yarn install --frozen-lockfile`; `--immutable` is an option of later versions.
+The command runs at the top of the repository and without a shell, so quotes do not work in it, and a configuration with `&&`, `||`, `|`, `;`, `>`, `<` or `&` in it is refused. Put such a command in a script, and name the script here. With Yarn 1, set `yarn install --frozen-lockfile`; `--immutable` is an option of later versions.
 
 ## When it fails
 

@@ -15,11 +15,12 @@ import { stringify as stringifyYaml, parse as parseYaml } from 'yaml';
 import { getCommandName } from '../utils/command-name.js';
 import { configExists } from '../utils/config-loader.js';
 import { detectGitConfig, type DetectedGitConfig } from '../utils/git-detection.js';
+import { messageOf } from '../utils/ledger-answer.js';
 import { detectPackageManager } from '../utils/package-manager-commands.js';
 import { GitignoreSetupCheck } from '../utils/setup-checks/gitignore-check.js';
 import { HooksSetupCheck } from '../utils/setup-checks/hooks-check.js';
-import { WorkflowSetupCheck } from '../utils/setup-checks/workflow-check.js';
-import type { SetupCheck, PreviewResult } from '../utils/setup-engine.js';
+import { WORKFLOW_FILE_PATH, WorkflowSetupCheck } from '../utils/setup-checks/workflow-check.js';
+import type { FixOptions, SetupCheck, PreviewResult } from '../utils/setup-engine.js';
 import { discoverTemplates } from '../utils/template-discovery.js';
 
 /**
@@ -53,27 +54,21 @@ export function initCommand(program: Command): void {
     .option('--setup-hooks', 'Install pre-commit hook')
     .option('--setup-workflow', 'Create GitHub Actions workflow')
     .option('--fix-gitignore', 'No effect: vibe-validate writes no state file')
-    .action(async (options) => {
+    .action(async (options: InitOptions, command: Command) => {
       try {
         const cwd = process.cwd();
         const isDryRun = options.dryRun ?? false;
+        const hasSetup = Boolean(options.setupHooks ?? options.setupWorkflow ?? options.fixGitignore);
+        // A setup option alone adds to a project that has its configuration; a template asks for a new one
+        const writesConfig = !hasSetup || command.getOptionValueSource('template') === 'cli';
 
-        // Check if this is a focused operation
-        const isFocusedOperation = options.setupHooks ?? options.setupWorkflow ?? options.fixGitignore;
-
-        // Handle focused operations
-        if (isFocusedOperation) {
-          await handleFocusedOperations(cwd, options, isDryRun);
-          return;
-        }
-
-        // Handle config initialization
-        await handleConfigInitialization(cwd, options, isDryRun);
-
+        if (writesConfig) handleConfigInitialization(cwd, options, isDryRun, hasSetup);
+        if (hasSetup) await handleFocusedOperations(cwd, options, isDryRun, writesConfig);
       } catch (error) {
-        console.error(chalk.red('❌ Failed to initialize configuration:'), error);
+        console.error(chalk.red('❌ Failed to initialize:'), messageOf(error));
         process.exit(1);
       }
+      process.exit(0);
     });
 }
 
@@ -98,19 +93,30 @@ function displayPreviewChanges(operationName: string, preview: PreviewResult): v
   }
 }
 
+/** A preview of the workflow; before there is a configuration, its content is not known */
+async function previewOperation(check: SetupCheck, options: FixOptions, writesConfig: boolean): Promise<PreviewResult> {
+  if (!writesConfig || !(check instanceof WorkflowSetupCheck) || (await check.check(options)).passed) return check.preview(options);
+  return {
+    description: 'Create GitHub Actions workflow from the new configuration',
+    filesAffected: [WORKFLOW_FILE_PATH],
+    changes: [{ file: WORKFLOW_FILE_PATH, action: 'create' }],
+  };
+}
+
 /**
  * Handle focused operations (--setup-hooks, --setup-workflow, --fix-gitignore)
  *
- * Executes specific setup tasks independently without creating config files.
+ * Executes specific setup tasks independently of the config file.
  * All operations are idempotent and can be safely run multiple times.
  *
  * @param cwd - Current working directory
  * @param options - Init command options
  * @param isDryRun - Preview mode (no file modifications)
+ * @param writesConfig - Whether this command also writes the configuration
  * @throws Error if setup check fails
  */
 // eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 33 acceptable for init workflow coordination (manages multiple optional setup operations: gitignore, package.json, workflow generation)
-async function handleFocusedOperations(cwd: string, options: InitOptions, isDryRun: boolean): Promise<void> {
+async function handleFocusedOperations(cwd: string, options: InitOptions, isDryRun: boolean, writesConfig: boolean): Promise<void> {
   const fixOptions = { cwd, dryRun: isDryRun, force: options.force };
   const operations: SetupOperation[] = [];
 
@@ -119,6 +125,15 @@ async function handleFocusedOperations(cwd: string, options: InitOptions, isDryR
     operations.push({
       name: 'Gitignore',
       check: new GitignoreSetupCheck(),
+      enabled: true,
+    });
+  }
+
+  // Before the hook: it fails without a usable configuration, and then nothing is written
+  if (options.setupWorkflow) {
+    operations.push({
+      name: 'GitHub Actions workflow',
+      check: new WorkflowSetupCheck(),
       enabled: true,
     });
   }
@@ -132,22 +147,13 @@ async function handleFocusedOperations(cwd: string, options: InitOptions, isDryR
     });
   }
 
-  // Setup workflow check
-  if (options.setupWorkflow) {
-    operations.push({
-      name: 'GitHub Actions workflow',
-      check: new WorkflowSetupCheck(),
-      enabled: true,
-    });
-  }
-
   // Execute operations
   for (const operation of operations) {
     if (!operation.enabled) continue;
 
     if (isDryRun) {
       // Preview mode
-      const preview = await operation.check.preview(fixOptions);
+      const preview = await previewOperation(operation.check, fixOptions, writesConfig);
       displayPreviewChanges(operation.name, preview);
     } else {
       // Fix mode
@@ -167,8 +173,6 @@ async function handleFocusedOperations(cwd: string, options: InitOptions, isDryR
   if (isDryRun) {
     console.log(chalk.yellow('\n💡 Run without --dry-run to apply changes'));
   }
-
-  process.exit(0);
 }
 
 /**
@@ -180,13 +184,13 @@ async function handleFocusedOperations(cwd: string, options: InitOptions, isDryR
  * @param cwd - Current working directory
  * @param options - Init command options
  * @param isDryRun - Preview mode (no file modifications)
- * @throws Error if config already exists (unless force is true)
+ * @param hasSetup - Whether a setup option was given as well
  */
-async function handleConfigInitialization(cwd: string, options: InitOptions, isDryRun: boolean): Promise<void> {
+function handleConfigInitialization(cwd: string, options: InitOptions, isDryRun: boolean, hasSetup: boolean): void {
   // Check if config already exists
   if (configExists(cwd) && !options.force && !isDryRun) {
     console.error(chalk.red('❌ Configuration file already exists'));
-    console.error(chalk.gray('   Use --force to overwrite'));
+    console.error(chalk.gray(hasSetup ? '   Use --force to overwrite it, or leave out --template to keep it' : '   Use --force to overwrite'));
     process.exit(1);
   }
 
@@ -217,8 +221,8 @@ async function handleConfigInitialization(cwd: string, options: InitOptions, isD
     console.log(chalk.gray(`   - ${configPath}`));
     console.log(chalk.gray(`   - Template: ${templateName}`));
     console.log();
-    console.log(chalk.yellow('💡 Run without --dry-run to create configuration'));
-    process.exit(0);
+    if (!hasSetup) console.log(chalk.yellow('💡 Run without --dry-run to create configuration'));
+    return;
   }
 
   // Write config file
@@ -235,8 +239,6 @@ async function handleConfigInitialization(cwd: string, options: InitOptions, isD
   console.log(chalk.gray('  3. Add to package.json scripts:'));
   console.log(chalk.gray('     "validate": "vibe-validate validate"'));
   console.log(chalk.gray('     "pre-commit": "vibe-validate pre-commit"'));
-
-  process.exit(0);
 }
 
 /**
@@ -356,6 +358,8 @@ The \`init\` command sets up vibe-validate in your project by creating configura
 2. **Optionally sets up pre-commit hooks** via Husky (with \`--setup-hooks\`)
 3. **Optionally creates GitHub Actions workflow** (with \`--setup-workflow\`)
 
+Without \`--template\`, \`--setup-hooks\` and \`--setup-workflow\` leave the configuration alone: use them in a project that has one.
+
 ## Options
 
 - \`-t, --template <name>\` - Template to use (default: "minimal")
@@ -372,7 +376,7 @@ The \`init\` command sets up vibe-validate in your project by creating configura
 
 ## Files Created/Modified
 
-- \`vibe-validate.config.yaml\` (always created)
+- \`vibe-validate.config.yaml\` (unless only \`--setup-hooks\` or \`--setup-workflow\` is given)
 - \`.husky/pre-commit\` (with \`--setup-hooks\`)
 - \`.github/workflows/validate.yml\` (with \`--setup-workflow\`)
 

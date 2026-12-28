@@ -133,6 +133,8 @@ export const GitConfigSchema = z.object({
 
 export type GitConfig = z.infer<typeof GitConfigSchema>;
 
+const SHELL_OPERATORS: ReadonlySet<string> = new Set(['&&', '||', '|', ';', '>', '<', '&']);
+
 /**
  * Dependency Lock Check Configuration Schema
  *
@@ -166,8 +168,14 @@ export const DependencyLockCheckSchema = z.object({
    * - pnpm: pnpm install --frozen-lockfile
    * - yarn: yarn install --immutable
    * - bun: bun install --frozen-lockfile
+   *
+   * It runs without a shell, which would hand an operator to the command as an
+   * argument: `cd app && false` can then exit 0.
    */
-  command: z.string().optional(),
+  command: z.string().refine(
+    (command) => !command.split(/\s+/).some((word) => SHELL_OPERATORS.has(word)),
+    { message: 'It runs without a shell, so &&, ||, |, ;, >, < and & do not work. Put them in a script and name the script here, for example: node check-lock.mjs' },
+  ).optional(),
 }).strict();
 
 export type DependencyLockCheckConfig = z.infer<typeof DependencyLockCheckSchema>;
@@ -254,7 +262,7 @@ export const SecretScanningSchema = z.object({
 
   /**
    * Command to run for secret scanning (optional)
-   * - Explicit command: "gitleaks protect --staged --verbose"
+   * - Explicit command: "gitleaks protect --staged --verbose --redact"
    * - Omit or "autodetect": Automatically detect and run available tools
    *
    * Default: autodetect (runs tools based on config file presence)

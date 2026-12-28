@@ -57,6 +57,8 @@ export const LedgerStepEntrySchema = MinimalStepEntrySchema.extend({
   scope: z.string(),
   /** `executed`; `tool-replayed` reserved. */
   provenance: z.string(),
+  /** Earlier steps the suite left out although this one may read their output: a pass does not count where one of them is requested. */
+  without: z.array(z.string()).optional(),
   /** Failed steps only: core's step fields. */
   extraction: CommandExecutionSchema.shape.extraction,
   outputFiles: OutputFilesSchema.optional(),

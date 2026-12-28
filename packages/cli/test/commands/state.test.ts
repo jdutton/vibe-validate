@@ -5,7 +5,7 @@
 
 import { appendFileSync, writeFileSync } from 'node:fs';
 
-import { validateConfig } from '@vibe-validate/config';
+import { validateConfig, type VibeValidateConfig } from '@vibe-validate/config';
 import * as git from '@vibe-validate/git';
 import * as history from '@vibe-validate/history';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,6 +63,11 @@ async function state(env: CommanderTestEnv, ...args: string[]): Promise<number> 
 /** The document, which is the first thing printed. */
 function shown(): Record<string, unknown> {
   return yaml.parse(String(vi.mocked(console.log).mock.calls[0]?.[0]));
+}
+
+/** What `validate --check` exits with. */
+function check(checked: VibeValidateConfig, suite: string): Promise<number> {
+  return checkValidationStatus(async () => ({ config: checked, configDir: process.cwd(), suite }));
 }
 
 describe('state command', () => {
@@ -162,7 +167,7 @@ describe('state command', () => {
       ['the commit suite passed', { lint: 'passed' }, { commit: expect.stringContaining(`covered (run ${RUN_ID}, `), default: 'uncovered, 1 step: never ran' }],
       ['a step outside the commit suite failed', { lint: 'passed', unit: 'failed' }, { commit: expect.stringMatching(/^covered/), default: `failed, 1 step: recorded failure ${RAN}` }],
       ['the included suite failed', { lint: 'failed', unit: 'passed' }, { commit: `failed, 1 step: recorded failure ${RAN}`, default: `failed, 1 step: recorded failure ${RAN}` }],
-      ['a step was stopped', { lint: 'stopped', links: 'passed' }, { commit: `failed, 1 step: stopped ${RAN}`, docs: expect.stringMatching(/^covered/) }],
+      ['a step was stopped', { lint: 'stopped', links: 'passed' }, { commit: `uncovered, 1 step: stopped ${RAN}`, docs: expect.stringMatching(/^covered/) }],
       ['an outcome this version does not know', { lint: 'vacuous' }, { commit: expect.stringMatching(/^uncovered/) }],
       ['every suite passed', { lint: 'passed', links: 'passed', unit: 'passed' }, { commit: expect.stringMatching(/^covered/), docs: expect.stringMatching(/^covered/), default: expect.stringMatching(/^covered/) }],
     ])('%s: each line agrees with --check of that suite', async (_name, outcomes, expected) => {
@@ -181,7 +186,7 @@ describe('state command', () => {
       expect(Object.keys(suites)).toEqual(['commit', 'docs', 'default']);
 
       for (const [suite, line] of Object.entries(suites)) {
-        const code = await checkValidationStatus(three, { configDir: process.cwd(), suite });
+        const code = await check(three, suite);
         expect(line.split(/[ ,]/)[0], suite).toBe(WORD_BY_CHECK_CODE[code]);
         vi.mocked(console.log).mockClear();
         await state(env, '--suite', suite);
@@ -288,7 +293,7 @@ describe('state command', () => {
       error: 'Could not read the validation ledger: bad object',
       suites: { commit: 'uncovered, 1 step: the ledger could not be read', default: 'uncovered, 2 steps: the ledger could not be read' },
     });
-    expect(await checkValidationStatus(config, { configDir: process.cwd(), suite: 'default' })).toBe(2);
+    expect(await check(config, 'default')).toBe(2);
     expect(printed('log')).not.toMatch(/never ran|No validation or run cache found/);
   });
 
@@ -301,7 +306,7 @@ describe('state command', () => {
     loseObject(process.cwd(), revision((await git.getGitTreeHash()).hash));
     expect(await state(env, '--verbose')).toBe(0);
     expect(shown()).toMatchObject({ exists: false, error: expect.stringMatching(/^Could not read the validation ledger: .*missing/) });
-    expect(await checkValidationStatus(config, { configDir: process.cwd(), suite: 'default' })).toBe(2);
+    expect(await check(config, 'default')).toBe(2);
     expect(printed('log')).not.toMatch(/never ran|No validation or run cache found/);
   });
 
@@ -312,7 +317,7 @@ describe('state command', () => {
     await state(env, '--verbose');
     expect(printed('log')).toMatch(/Re-run: vibe-validate validate$/m);
     expect(printed('log')).toMatch(/force re-validation: vibe-validate validate --force$/m);
-    await checkValidationStatus(config, { configDir: process.cwd(), suite: 'commit' });
+    await check(config, 'commit');
     expect(printed('log')).toMatch(/Run validation:.* vibe-validate validate --suite commit$/m);
   });
 
@@ -392,7 +397,7 @@ describe('state command', () => {
       writeConfig();
       expect(await state(env)).toBe(0);
       expect(shown()).toEqual({ exists: false, treeHash: 'unknown' });
-      expect(await checkValidationStatus(config, { configDir: process.cwd(), suite: 'commit' })).toBe(2);
+      expect(await check(config, 'commit')).toBe(2);
     } finally {
       outside.cleanup();
     }

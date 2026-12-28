@@ -3,11 +3,11 @@
  * running anything.
  */
 
-import type { VibeValidateConfig } from '@vibe-validate/config';
 import chalk from 'chalk';
 
 import { displayCoverage } from './display-cached-result.js';
 import { askLedger, hashWorkingTree, isHashed, type LedgerAnswer, type WorkingTree } from './ledger-answer.js';
+import type { RequestedProject } from './requested-project.js';
 import { buildResultDocument } from './result-document.js';
 import { stateCommandFor, validateCommandFor } from './suite-option.js';
 import { checkExitCodeFor, outcomeOf, verdictLineOf, verdictReasons, type Outcome } from './verdict.js';
@@ -21,14 +21,15 @@ function checkOutcome(tree: WorkingTree, { request, decision }: LedgerAnswer): O
 /**
  * Report whether the current tree is covered.
  *
+ * @param loadProject - Loads the config and the suite, after the tree is hashed
  * @returns The exit code: 0 covered, 1 a recorded failure, 2 no answer
  */
 export async function checkValidationStatus(
-  config: VibeValidateConfig,
-  options: { configDir: string; suite: string; yaml?: boolean },
+  loadProject: () => Promise<RequestedProject>,
+  { yaml = false }: { yaml?: boolean } = {},
 ): Promise<0 | 1 | 2> {
-  const { configDir, suite, yaml = false } = options;
   const hash = await hashWorkingTree();
+  const { config, configDir, suite } = await loadProject();
   const answer = await askLedger(config, configDir, suite, hash);
   const { request, decision, exists } = answer;
   const outcome = checkOutcome(hash, answer);

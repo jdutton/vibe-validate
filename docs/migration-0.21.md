@@ -20,6 +20,8 @@ Then run:
 npx vibe-validate doctor
 ```
 
+Consider declaring `needs` on your steps. Only steps without a pass run now, but vibe-validate stores results and not build output, so a step must not run on a `dist/` that other content left there. As long as steps do not say what they need, the steps before and after one that has to run also run again. That is safe and slow. `needs: [build]` runs only the build again, and `needs: []`, for example on lint, nothing. See [`needs`](skills/setting-up-projects/configuration-reference.md#needs).
+
 ### 2. Replace `runScope` with suites
 
 A configuration with `runScope` no longer loads. The error names the steps and shows the [recipes below](#replacing-runscope).
@@ -128,7 +130,7 @@ hooks: { preCommit: { suite: default } }
 ci: { suite: full }
 ```
 
-The third recipe is not a replacement. It shows what suites add: a small set of checks for each commit, and everything else in `default`. Steps that passed for the commit are not run again, except those that a step still to run needs, here `build`.
+The third recipe is not a replacement. It shows what suites add: a small set of checks for each commit, and everything else in `default`. Steps that passed for the commit are not run again, except those that a step still to run depends on, here `build`.
 
 <!-- config:example -->
 ```yaml
@@ -169,7 +171,7 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 
 - A pass is valid only for the exact Node.js version, Bun version, platform and architecture it was recorded with. After a Node.js update, everything runs once more.
 - A step that did not run is never reported as passed. The last line of a run says `PASSED`, `FAILED` or `NOT VERIFIED`, and why passes were not recorded.
-- No pass is recorded when files changed during the run, with `--no-lock`, or when the wait for another run took too long. Failures are recorded.
+- No pass is recorded when files changed during the run, with `--no-lock`, when the wait for another run took too long, or for a step when one it depends on did not pass. Failures are recorded.
 - Commands refuse options and arguments they do not know. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it. In npm scripts, options need the `--` shown above.
 - Ctrl-C, SIGTERM and a closed terminal stop the running steps. vibe-validate then exits with `130`, `143` or `129`.
 

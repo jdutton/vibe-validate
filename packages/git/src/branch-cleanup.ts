@@ -14,7 +14,7 @@
  * @packageDocumentation
  */
 
-import { isToolAvailable } from '@vibe-validate/utils';
+import { isToolAvailable, quoteName } from '@vibe-validate/utils';
 
 import { listPullRequests, fetchPRDetails, type GitHubPullRequest } from './gh-commands.js';
 import { getCurrentBranch } from './git-commands.js';
@@ -698,7 +698,7 @@ function describePullRequest({ prNumber, prState, mergeMethod, mergedAt, mergedB
  */
 export function tryDeleteBranch(gitFacts: BranchGitFacts): { deleted: boolean; error?: string } {
   try {
-    execGitCommand(['branch', '-d', gitFacts.name]);
+    execGitCommand(['branch', '-d', '--', gitFacts.name]);
     return { deleted: true };
   } catch (error) {
     return {
@@ -771,13 +771,24 @@ export function categorizeBranches(
   return { autoDeleted, wouldDelete, needsReview: branchesNeedingReview };
 }
 
+/** The commands that delete a branch and bring it back, to paste into a shell */
+function branchCommands(branch: string, commit: string): Pick<BranchAssessment, 'deleteCommand' | 'recoveryCommand'> {
+  const name = quoteName(branch);
+  if (branch.startsWith('-')) {
+    // git branch deletes such a name but does not create it
+    const ref = quoteName(`refs/heads/${branch}`);
+    return { deleteCommand: `git branch -D -- ${name}`, recoveryCommand: `git update-ref ${ref} ${commit}` };
+  }
+  return { deleteCommand: `git branch -D ${name}`, recoveryCommand: `git branch ${name} ${commit}` };
+}
+
 /**
  * Perform comprehensive branch cleanup
  *
  * This is the main entry point for branch cleanup. It:
- * 1. Sets up context and switches branches if needed
- * 2. Gathers all local branches
- * 3. Analyzes each branch (git facts + GitHub enrichment)
+ * 1. Gathers all local branches
+ * 2. Analyzes each branch (git facts + GitHub enrichment)
+ * 3. Switches to the default branch if the current one is to be cleaned up
  * 4. Categorizes branches (auto-delete vs needs-review)
  * 5. Deletes safe branches (or reports `wouldDelete` if `dryRun` is true)
  * 6. Returns structured result with YAML-compatible format
@@ -791,8 +802,8 @@ export async function cleanupBranches(
 ): Promise<CleanupResult> {
   const { dryRun = false } = options;
 
-  // Step 1: Setup context (may switch branches, unless dry-run)
-  const context = await setupCleanupContext({ dryRun });
+  // Step 1: Setup context, without switching branches yet
+  let context = await setupCleanupContext({ dryRun: true });
 
   // Step 2: Get all local branches (excluding protected)
   // The short form of a name that is also a tag is heads/<name>
@@ -819,14 +830,16 @@ export async function cleanupBranches(
       gitFacts,
       assessment: {
         summary: '',
-        deleteCommand: `git branch -D ${branch}`,
-        recoveryCommand: `git branch ${branch} ${gitFacts.lastCommit}`,
+        ...branchCommands(branch, gitFacts.lastCommit),
       },
     });
   }
 
   // Step 5: Enrich with GitHub data (throws if gh not available)
   await enrichWithGitHubData(analyses, context.repository);
+
+  // Only now: without an answer from GitHub the cleanup fails, and must leave everything as it was
+  if (!dryRun) context = await setupCleanupContext();
 
   // Step 6: Categorize and (unless dry-run) delete safe branches
   const { autoDeleted, wouldDelete, needsReview } = categorizeBranches(analyses, { dryRun });

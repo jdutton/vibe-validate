@@ -87,20 +87,24 @@ function secretlintProgram(cwd: string): string[] {
  */
 function getSecretlintCommandForStaged(cwd: string, stagedFiles: string[]): string[] {
   const program = secretlintProgram(cwd);
-  const scanAll = [...program, '.'];
+  // Last: releases that do not know the option, those before 4, would take a file name after it for its value
+  const mask = '--maskSecrets';
+  const scanAll = [...program, '.', mask];
   if (stagedFiles.length === 0 || stagedFiles.length > MAX_FILE_COUNT || !stagedFiles.every((file) => LITERAL_ARGUMENT.test(file))) {
     return scanAll;
   }
-  const command = [...program, ...stagedFiles];
+  const command = [...program, ...stagedFiles, mask];
   return command.join(' ').length > MAX_COMMAND_LENGTH ? scanAll : command;
 }
 
 /**
  * gitleaks diffs the folder it is given and nothing above it, so from a subfolder
  * it is given the top level; it would then look there for its config.
+ *
+ * What it finds ends up in terminals, CI logs and agent transcripts, so without the secret itself.
  */
 function getGitleaksCommand(cwd: string, above: string): string {
-  const command = 'gitleaks protect --staged --verbose';
+  const command = 'gitleaks protect --staged --verbose --redact';
   if (above === '') return command;
   const config = existsSync(resolve(cwd, GITLEAKS_CONFIG)) ? ` --config ${GITLEAKS_CONFIG}` : '';
   return `${command} --source ${above}${config}`;

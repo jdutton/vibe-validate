@@ -48,6 +48,14 @@ let child: ChildProcess;
 /** What the process group gets, in order, without the questions whether it is there. */
 let signals: Array<[string, number]>;
 
+function noSuchProcess(): never {
+  throw new Error('ESRCH');
+}
+
+function emitClose(): void {
+  child.emit('close', 0, null);
+}
+
 /** A process group that goes when `endsAfterMs` have passed since it got `endsOn`. */
 function fakeGroup(endsOn?: 'SIGTERM' | 'SIGKILL', endsAfterMs = 0): void {
   let gone = Infinity;
@@ -147,7 +155,7 @@ describe('process-utils', () => {
     it('gives up a second after the kill, and does not say that it stopped', async () => {
       fakeGroup();
       expect(await msToStop('Hung')).toBeLessThan(2100);
-      expect(console.error).not.toHaveBeenCalled();
+      expect(console.error).not.toHaveBeenCalledWith('🛑 Hung stopped');
     });
 
     it('leaves alone the pid of a command that ended and left nothing, as another program may have it by now', async () => {
@@ -169,6 +177,47 @@ describe('process-utils', () => {
       child.emit('exit');
       await msToStop();
       expect(signals.map(([signal]) => signal)).toEqual(['SIGTERM']);
+    });
+
+    describe('a command that ended while a process it started still holds its output', () => {
+      let onClose: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        onClose = vi.fn();
+        Object.assign(child, { stdout: { destroy: vi.fn() }, stderr: { destroy: vi.fn() }, exitCode: 0, signalCode: null });
+        child.on('close', onClose);
+        // Nothing of its group is left: that process has a group of its own, or this is Windows
+        vi.spyOn(process, 'kill').mockImplementation(noSuchProcess);
+        child.emit('exit');
+      });
+
+      it('lets go of the output soon after the stop, so that the command closes', async () => {
+        vi.mocked(child.stdout?.destroy as () => void).mockImplementation(emitClose);
+        const stopping = stopProcessGroup(child, 'Tests');
+        await vi.advanceTimersByTimeAsync(500);
+        expect(child.stdout?.destroy).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1000);
+        await stopping;
+        expect(child.stderr?.destroy).toHaveBeenCalled();
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Tests left a process running'));
+      });
+
+      it('settles the command once even when that does not close it', async () => {
+        await msToStop('Tests');
+        expect(onClose).toHaveBeenCalledWith(0, null);
+        child.emit('close', 0, null);
+        expect(onClose).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves the output alone when the command closes by itself', async () => {
+        const stopping = stopProcessGroup(child, 'Tests');
+        child.emit('close', 0, null);
+        await vi.runAllTimersAsync();
+        await stopping;
+        expect(child.stdout?.destroy).not.toHaveBeenCalled();
+        expect(onClose).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('is waited for until all of it is gone, also after it has closed', async () => {

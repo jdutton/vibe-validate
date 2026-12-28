@@ -132,11 +132,34 @@ async function endGroup(childProcess: ChildProcess, pid: number, graceMs: number
 }
 
 /**
+ * Make sure that a command that was stopped also closes
+ *
+ * It closes only when nobody holds its output any more. A process that got away from the stop, such as one
+ * with a group of its own, or on Windows one whose parent is gone, can hold it for as long as it lives.
+ */
+function letGoOfOutput(child: ChildProcess, processName: string | undefined): void {
+  closeAfterStop(child, processName).catch((error: unknown) => { console.error(error); });
+}
+
+async function closeAfterStop(child: ChildProcess, processName: string | undefined): Promise<void> {
+  const hasClosed = (): boolean => !running.has(child) || interruptedAt !== undefined;
+  if (await comesTrue(hasClosed, defaultGraceMs())) return;
+  if (processName) console.error(`⚠️  ${processName} left a process running that holds its output; not waiting for it`);
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  if (await comesTrue(hasClosed, defaultGraceMs())) return;
+  // Its end was not seen either
+  child.emit('close', child.exitCode, child.signalCode ?? (child.exitCode === null ? 'SIGKILL' : null));
+  child.removeAllListeners('close');
+}
+
+/**
  * Stop a command started by `spawnCommand`, with its children
  *
  * On Unix its process group gets SIGTERM, and SIGKILL when any member outlives
  * the grace. On Windows `taskkill` ends the process tree at once. A command that
- * has ended is left alone, with whatever it left running.
+ * has ended is left alone, with whatever it left running. In every case the
+ * command closes soon after, whoever still holds its output.
  *
  * @param childProcess - The command to stop
  * @param processName - Named on stderr once it has stopped; left out, nothing is printed
@@ -149,9 +172,14 @@ export async function stopProcessGroup(
   { graceMs = defaultGraceMs() }: { graceMs?: number } = {}
 ): Promise<void> {
   const { pid } = childProcess;
-  if (!pid || !groups.has(childProcess)) return;
+  if (!pid) return;
+  if (!groups.has(childProcess)) {
+    letGoOfOutput(childProcess, processName);
+    return;
+  }
 
   const stop = endGroup(childProcess, pid, graceMs).then((stopped) => {
+    letGoOfOutput(childProcess, processName);
     if (!stopped) return;
     groups.delete(childProcess);
     // stderr: under --yaml, stdout carries only the result document

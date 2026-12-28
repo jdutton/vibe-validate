@@ -560,7 +560,7 @@ export function generateWorkflowCommand(program: Command): void {
         const ciOptions = ciConfigToWorkflowOptions(config);
         const generateOptions: GenerateWorkflowOptions = {
           projectRoot,
-          packageManager: detectPackageManager(projectRoot),
+          packageManager: ciOptions.packageManager,
           enableCoverage: options.coverage ?? ciOptions.enableCoverage ?? false,
           nodeVersions: options.nodeVersions
             ? options.nodeVersions.split(',').map(v => v.trim())

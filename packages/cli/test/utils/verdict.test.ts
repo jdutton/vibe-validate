@@ -61,8 +61,14 @@ describe('outcomeOf', () => {
     expect(outcomeFor(ALL_PASSED)).toEqual({ kind: 'hit' });
   });
 
-  it.each(['failed', 'killed', 'timed-out', 'stopped'])('%s is a recorded failure, even beside steps that never ran', (outcome) => {
+  it.each(['failed', 'killed', 'timed-out'])('%s is a recorded failure, even beside steps that never ran', (outcome) => {
     expect(outcomeFor({ lint: outcome })).toMatchObject({ kind: 'uncovered', recordedFailure: true });
+  });
+
+  it('a step that vv stopped is no answer, not a failure', () => {
+    const outcome = outcomeFor({ ...ALL_PASSED, lint: 'stopped' });
+    expect(outcome).toMatchObject({ kind: 'uncovered', recordedFailure: false });
+    expect(checkExitCodeFor(outcome)).toBe(2);
   });
 
   it('an outcome this version does not know is no answer, not a failure', () => {
@@ -106,7 +112,11 @@ describe('describeCoverage', () => {
     expect(coverageLineFor([{ typecheck: 'passed', lint: 'passed', build: 'passed' }])).toBe('uncovered, 1 step: never ran');
   });
 
-  it('says failed when a step is recorded as failed or stopped', () => {
+  it('is not failed by a step that was only stopped', () => {
+    expect(coverageLineFor([{ ...ALL_PASSED, lint: 'stopped' }])).toBe(`uncovered, 1 step: stopped in run ${RUN_ID}`);
+  });
+
+  it('says failed when a step is recorded as failed', () => {
     expect(coverageLineFor([{ typecheck: 'stopped', lint: 'failed' }])).toBe(
       `failed, 1 step: stopped in run ${RUN_ID}, 1 step: recorded failure in run ${RUN_ID}, 2 steps: never ran`,
     );
@@ -185,7 +195,8 @@ describe('step outcomes', () => {
 });
 
 /** Each reason passes were withheld: its verdict wording and what reached the ledger. */
-const NOT_RECORDED: Array<[NotRecorded, string, 'failures-only' | 'none']> = [
+const NOT_RECORDED: Array<[NotRecorded, string, 'some' | 'failures-only' | 'none']> = [
+  [{ reason: 'dependency-not-passed', steps: ['unit', 'e2e'] }, 'passes not recorded, because an earlier step did not pass: unit, e2e', 'some'],
   [{ reason: 'tree-changed', changedPaths: ['coverage/lcov.info', 'a.txt'] }, 'not recorded: the tree changed during the run: coverage/lcov.info, a.txt', 'failures-only'],
   [{ reason: 'tree-changed', changedPaths: [] }, 'not recorded: the tree changed during the run', 'failures-only'],
   [{ reason: 'tree-not-hashed', cause: 'index is corrupt' }, 'not recorded: the tree could not be hashed: index is corrupt', 'none'],
@@ -211,6 +222,10 @@ describe('what was recorded', () => {
     const several: NotRecorded[] = [{ reason: 'tree-changed', changedPaths: ['a.txt'] }, { reason: 'write-failed', cause: 'x' }];
     expect(recordingStatus(several)).toEqual({ recorded: 'none', reason: 'tree-changed,write-failed', changedPaths: ['a.txt'] });
     expect(verdictReasons({ outcome: EXECUTED_FAIL, notRecorded: several })).toHaveLength(2);
+  });
+
+  it('says failures only when every pass was withheld for another reason too', () => {
+    expect(recordingStatus([{ reason: 'no-lock' }, { reason: 'dependency-not-passed', steps: ['unit'] }])).toMatchObject({ recorded: 'failures-only' });
   });
 
   it('shortens a long list of changed paths in the line, not in the document', () => {
@@ -292,6 +307,7 @@ describe('formatVerdictLine', () => {
 describe('describeUncovered', () => {
   it.each([
     [{ code: 'never-ran' }, 'never ran'],
+    [{ code: 'ran-without', steps: ['build'] }, 'passed only in a run without build'],
     [{ code: 'failed', runId: RUN_ID, outcome: 'killed' }, `recorded failure in run ${RUN_ID}`],
     [{ code: 'failed', runId: RUN_ID, outcome: 'stopped' }, `stopped in run ${RUN_ID}`],
     [{ code: 'failed', runId: RUN_ID, outcome: 'vacuous' }, `outcome "vacuous" recorded in run ${RUN_ID} is not known to this version`],

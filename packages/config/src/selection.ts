@@ -87,6 +87,30 @@ export function selectPhases(config: VibeValidateConfig, suite: string): Selecte
 }
 
 /**
+ * For each selected step, the steps that must have run for this content before
+ * it may run: what it `needs`, or when it does not say, every selected step
+ * before it. Steps of its own parallel phase are not before it.
+ *
+ * `needs: []` therefore says something else than no `needs`: that the step
+ * reads nothing another step writes.
+ *
+ * @param options.mustPass - Only those whose pass counts: without `continueOnError` steps, which
+ *   may always fail, and which no `needs` can name
+ */
+export function stepDependencies(phases: readonly SelectedPhase[], { mustPass = false } = {}): Map<string, readonly string[]> {
+  const dependencies = new Map<string, readonly string[]>();
+  const before: string[] = [];
+  for (const { phase, steps } of phases) {
+    const earlierPhases = [...before];
+    for (const { name, needs, continueOnError } of steps) {
+      dependencies.set(name, needs ?? (phase.parallel === true ? earlierPhases : [...before]));
+      if (!mustPass || continueOnError !== true) before.push(name);
+    }
+  }
+  return dependencies;
+}
+
+/**
  * The suite a command runs: the requested one, else `hooks.preCommit.suite`
  * for `pre-commit` and `default` for the rest. `--suite default` is always
  * accepted so generic tooling can pass it (2.18).

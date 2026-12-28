@@ -103,7 +103,7 @@ describe('doctor in a real repository', () => {
       name: 'Dependency lock check configuration', passed: false, skipped: true,
       message: 'Skipped (no package.json at the top level of the repository)',
     });
-    expect(await lockCheck({ dependencyLockCheck: { command: 'uv lock --check' } })).toMatchObject({ passed: false, suggestion: expect.stringContaining('runOn') });
+    expect(await lockCheck({ dependencyLockCheck: { command: 'uv lock --check' } })).toMatchObject({ passed: true });
     expect(await lockCheck({}, { 'package.json': '{"dependencies":{"ms":"2.1.3"}}' })).toMatchObject({ passed: false, suggestion: expect.stringContaining('runOn') });
   });
 

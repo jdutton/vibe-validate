@@ -234,7 +234,7 @@ if (files.some(holds)) { console.error('found it'); process.exit(1); }
 `;
       writeFiles(join(superproject, 'node_modules', 'secretlint'), {
         'package.json': JSON.stringify({ name: 'secretlint', version: '0.0.0', bin: './cli.js' }),
-        'cli.js': `const files = process.argv.slice(2);\n${scanFiles}`,
+        'cli.js': `const files = process.argv.slice(2).filter((argument) => !argument.startsWith('--'));\n${scanFiles}`,
       });
       writeFileSync(join(superproject, '.secretlintrc.json'), '{}');
       writeFileSync(join(superproject, 'scan.cjs'), `const staged = require('node:child_process').execFileSync('git', ['diff', '--cached'], { encoding: 'utf8' });

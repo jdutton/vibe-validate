@@ -858,7 +858,7 @@ describe('Branch Cleanup - tryDeleteBranch', () => {
 
     expect(result.deleted).toBe(true);
     expect(result.error).toBeUndefined();
-    expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['branch', '-d', 'feature/test']);
+    expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['branch', '-d', '--', 'feature/test']);
   });
 
   it('should handle deletion failure', () => {

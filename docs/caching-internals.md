@@ -27,9 +27,10 @@ The steps still run and the verdict still counts, but the next run cannot use it
 - files changed during the run, for example because a step writes to a file that git does not ignore
 - the run did not hold the lock: `--no-lock`, or another run held it for too long (see [Locking](locking-configuration.md))
 - the state of a submodule could not be determined
+- an earlier step that the step depends on did not pass (see [`needs`](skills/setting-up-projects/configuration-reference.md#needs)); passes of other steps are recorded
 - the folder is not in a git repository
 
-Failures are recorded in the first three cases.
+Failures are recorded in all cases but the last.
 
 ## Controlling it
 

@@ -189,7 +189,7 @@ function showComprehensiveHelp(program: Command): void {
         '1. Calculates git tree hash of working directory',
         '2. Asks the ledger which steps of the suite already passed on it',
         '3. If all did: exits immediately (sub-second)',
-        '4. Otherwise: runs the steps that are not covered',
+        '4. Otherwise: runs the steps that are not covered, the steps those depend on, and the steps that depend on them',
         '5. Records what ran for the next run'
       ],
       exitCodes: {
@@ -217,7 +217,7 @@ function showComprehensiveHelp(program: Command): void {
         1: 'Failed (config exists without --force, or invalid template)'
       },
       creates: [
-        'vibe-validate.config.yaml (always)',
+        'vibe-validate.config.yaml (unless only --setup-hooks or --setup-workflow is given)',
         '.husky/pre-commit (with --setup-hooks)',
         '.github/workflows/validate.yml (with --setup-workflow)'
       ],

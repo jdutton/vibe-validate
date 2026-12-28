@@ -1,9 +1,9 @@
 /**
  * Shared Validation Workflow
  *
- * What `validate` and `pre-commit` do with a suite: hash the tree,
- * ask the ledger, and on a full hit stop there. Otherwise take the lock, and
- * after waiting for it ask again. Then check the dependency lock, run the steps
+ * What `validate` and `pre-commit` do with a suite: hash the tree, load the
+ * config, ask the ledger, and on a full hit stop there. Otherwise take the lock,
+ * and after waiting for it do all of that again. Then check the dependency lock, run the steps
  * the ledger does not cover, record what ran, release the lock, and report.
  */
 
@@ -12,18 +12,19 @@ import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
 import { findFailedStepResult, isOwnStepFailure, runValidation, stoppingOnSignals } from '@vibe-validate/core';
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { checkLedgerHealth, cleanupOldRefs } from '@vibe-validate/history';
-import { runDependencyCheck, type DependencyCheckResult, type SkipReason } from '@vibe-validate/utils';
+import { nothingToCheck, runDependencyCheck, type DependencyCheckResult, type SkipReason } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import { stringify as yamlStringify } from 'yaml';
 
 import type { AgentContext } from './context-detector.js';
-import { displayCoverage, displayUncovered } from './display-cached-result.js';
+import { displayCoverage, displayRunAgain, displayUncovered } from './display-cached-result.js';
 import { detectFlakiness } from './flakiness-detector.js';
 import { formatWorktreeDisplay } from './format-worktree.js';
 import { askLedger, hashWorkingTree, isHashed, type LedgerAnswer, type WorkingTree } from './ledger-answer.js';
 import { createPerfTimer } from './logger.js';
 import { getInstallCommandUnfrozen } from './package-manager-commands.js';
 import { createRunId, recordRun } from './record-run.js';
+import type { RequestedProject } from './requested-project.js';
 import { buildResultDocument } from './result-document.js';
 import { buildRetryPlan } from './retry-plan.js';
 import { createRunnerConfig } from './runner-adapter.js';
@@ -35,10 +36,6 @@ import { outputYamlResult } from './yaml-output.js';
 export interface ValidateWorkflowOptions {
   /** Which command is running; it decides the dependency lock check and the exit codes */
   command: 'validate' | 'pre-commit';
-  /** A suite the config declares */
-  suite: string;
-  /** The directory the config was found in */
-  configDir: string;
   force?: boolean;
   verbose?: boolean;
   yaml?: boolean;
@@ -52,6 +49,12 @@ export interface ValidateWorkflowResult {
   /** What the command exits with */
   exitCode: 0 | 1 | 3;
   result: ValidationResult;
+  /** The config and the suite that were answered: those on disk when the tree was hashed */
+  project: RequestedProject;
+}
+
+function isCommit(command: ValidateWorkflowOptions['command']): boolean {
+  return command === 'pre-commit';
 }
 
 /**
@@ -160,6 +163,18 @@ async function runDependencyLockCheck(
 }
 
 /**
+ * Say that a commit went without the lock check. An install on each commit that
+ * needs no step would cost more than it finds, but the passes may come from
+ * `validate`, which by default does not check the lock file either.
+ */
+function displayLockCheckNotRun({ project: { config }, tree }: Answer, write: (text: string) => void): void {
+  const lockCheck = config.ci?.dependencyLockCheck;
+  if (!shouldRunDependencyCheck(lockCheck, true) || process.env.VV_SKIP_DEPENDENCY_CHECK) return;
+  if (tree.topLevel === undefined || nothingToCheck(tree.topLevel, lockCheck?.command)) return;
+  write(chalk.gray('   ℹ️  Dependency lock check did not run, because no step had to run'));
+}
+
+/**
  * Display failure information and extraction quality feedback
  *
  * @param result - Validation result (failed)
@@ -218,28 +233,33 @@ function maintainHistory(): void {
   }
 }
 
-/** What the ledger answers for the tree as it is now. */
+/** What the ledger answers for the tree as it is now, by the config in it. */
 interface Answer extends LedgerAnswer {
   tree: WorkingTree;
+  project: RequestedProject;
 }
 
+/** Loads the config and the suite; exits when they cannot be used. */
+type LoadProject = () => Promise<RequestedProject>;
+
 async function askNow(
-  config: VibeValidateConfig,
-  { configDir, suite, force }: ValidateWorkflowOptions,
+  loadProject: LoadProject,
+  { force }: ValidateWorkflowOptions,
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<Answer> {
   const tree = await hashWorkingTree();
   timer.markWithThreshold('getGitTreeHash', 2000);
-  const answer = await askLedger(config, configDir, suite, tree, { ignoreRecorded: force });
+  // After hashing: an edit in between is then a new tree when the run ends, instead of going unnoticed
+  const project = await loadProject();
+  const answer = await askLedger(project.config, project.configDir, project.suite, tree, { ignoreRecorded: force });
   timer.mark('ledger read');
-  return { ...answer, tree };
+  return { ...answer, tree, project };
 }
 
 /** Run what the ledger does not cover, and record it. */
 async function runUncovered(
-  config: VibeValidateConfig,
   options: ValidateWorkflowOptions,
-  { tree: hashBefore, request, decision }: Answer,
+  { tree: hashBefore, project: { config }, request, decision }: Answer,
   { whyNoPasses }: RunLock,
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<Ending> {
@@ -247,12 +267,14 @@ async function runUncovered(
 
   // Progress goes to stderr, so with --yaml stdout holds only the document
   console.error(formatWorktreeDisplay(hashBefore));
+  const plan = buildRetryPlan(request, decision);
   if (!force && isHashed(hashBefore)) {
     displayUncovered(request, decision, { write: console.error });
+    displayRunAgain(request, decision, plan.execute, console.error);
   }
 
   let dependencyCheck: Awaited<ReturnType<typeof runDependencyLockCheck>> = 'done';
-  if (shouldRunDependencyCheck(config.ci?.dependencyLockCheck, command === 'pre-commit')) {
+  if (shouldRunDependencyCheck(config.ci?.dependencyLockCheck, isCommit(command))) {
     // Verbose, it prints its command on stdout
     dependencyCheck = await runDependencyLockCheck(config, verbose && !yaml);
     // A package-manager install: often the costliest thing before the steps run
@@ -273,7 +295,7 @@ async function runUncovered(
   const result = await runValidation({
     ...runnerConfig,
     phases: request.phases.map(({ phase, steps }) => ({ ...phase, steps }) as ValidationPhase),
-    plan: buildRetryPlan(request, decision, runnerConfig.needs),
+    plan,
     // Hashed once for the ledger lookup; don't hash the worktree again
     treeHash: hashBefore.hash,
   });
@@ -294,21 +316,21 @@ async function writeDocumentToStderr(result: ValidationResult): Promise<void> {
 
 /** Answer from the ledger, or wait for the lock and run what the ledger does not cover. */
 async function answerOrRun(
-  config: VibeValidateConfig,
+  loadProject: LoadProject,
   options: ValidateWorkflowOptions,
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<{ answer: Answer; ending: Ending }> {
   const hit: Ending = { outcome: { kind: 'hit' } };
-  let answer = await askNow(config, options, timer);
+  let answer = await askNow(loadProject, options, timer);
   if (answer.decision.kind === 'hit') return { answer, ending: hit };
 
-  const lock = await acquireForRun(options.configDir, answer.tree.hash, config.locking, options.lock);
+  const lock = await acquireForRun(answer.project.configDir, answer.tree.hash, answer.project.config.locking, options.lock);
   timer.markWithThreshold('validation lock', 5000);
   if (lock.kind === 'lock-held') return { answer, ending: { outcome: lock } };
   try {
-    // The run it waited for may have answered this one
-    if (lock.waited) answer = await askNow(config, options, timer);
-    return { answer, ending: answer.decision.kind === 'hit' ? hit : await runUncovered(config, options, answer, lock, timer) };
+    // The run it waited for may have answered this one, and the files, config included, may have changed
+    if (lock.waited) answer = await askNow(loadProject, options, timer);
+    return { answer, ending: answer.decision.kind === 'hit' ? hit : await runUncovered(options, answer, lock, timer) };
   } finally {
     await lock.release();
   }
@@ -321,19 +343,26 @@ function displayVerdict(result: ValidationResult, report: Parameters<typeof verd
   if (interference !== undefined) write(chalk.yellow(`⚠️  ${interference}`));
 }
 
+/** Where the answer comes from, when no step had to run. */
+function displayHit(answer: Answer, command: ValidateWorkflowOptions['command'], write: (text: string) => void): void {
+  if (answer.decision.kind !== 'hit') return;
+  displayCoverage(answer.request, answer.decision, { write });
+  if (isCommit(command)) displayLockCheckNotRun(answer, write);
+}
+
 /** Answer the suite, and report. */
 async function answerSuite(
-  config: VibeValidateConfig,
+  loadProject: LoadProject,
   options: ValidateWorkflowOptions,
   timer: ReturnType<typeof createPerfTimer>
 ): Promise<ValidateWorkflowResult> {
   const { command, yaml = false } = options;
   // A step of a forced run may be a vv command itself
   const force = (options.force ?? false) || process.env.VV_FORCE_EXECUTION === '1';
-  const { answer, ending } = await answerOrRun(config, { ...options, force }, timer);
+  const { answer, ending } = await answerOrRun(loadProject, { ...options, force }, timer);
 
   const write = yaml ? console.error : console.log;
-  if (answer.decision.kind === 'hit') displayCoverage(answer.request, answer.decision, { write });
+  displayHit(answer, command, write);
   const { outcome, runId, notRecorded, dependencyCheckSkipped } = ending;
 
   const result = buildResultDocument({ command, request: answer.request, decision: answer.decision, outcome, runId, notRecorded });
@@ -344,7 +373,7 @@ async function answerSuite(
   if (outcome.kind === 'lock-held' && !yaml) await writeDocumentToStderr(result);
   if (outcome.kind === 'executed') {
     if (!yaml && !passed) {
-      displayFailureInfo(result, config);
+      displayFailureInfo(result, answer.project.config);
       await writeDocumentToStderr(result);
     }
     const flaky = yaml ? undefined : detectFlakiness(answer.request, answer.decision, result, notRecorded);
@@ -353,25 +382,25 @@ async function answerSuite(
   }
   if (yaml) await outputYamlResult(result);
 
-  return { exitCode: exitCodeFor(command, outcome), result };
+  return { exitCode: exitCodeFor(command, outcome), result, project: answer.project };
 }
 
 /**
  * Validate a suite: answer it from the ledger, or run what the ledger does not
  * cover. Shared by `validate` and `pre-commit`.
  *
- * @param config - Loaded vibe-validate configuration
- * @param options - The command, its suite and its flags
- * @returns The exit code and the result document
+ * @param loadProject - Loads the config and the suite; called again when the tree is hashed again
+ * @param options - The command and its flags
+ * @returns The exit code, the result document, and the config and suite it answers
  * @throws Error if validation encounters fatal error
  */
 export async function runValidateWorkflow(
-  config: VibeValidateConfig,
+  loadProject: LoadProject,
   options: ValidateWorkflowOptions
 ): Promise<ValidateWorkflowResult> {
   const timer = createPerfTimer('runValidateWorkflow');
   try {
-    const answered = await stoppingOnSignals(() => answerSuite(config, options, timer));
+    const answered = await stoppingOnSignals(() => answerSuite(loadProject, options, timer));
     timer.done();
     return answered;
   } catch (error) {

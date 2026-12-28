@@ -1608,6 +1608,16 @@ describe('doctor command', () => {
       });
     });
 
+    it('should pass when only a command is set', async () => {
+      await mockDoctorDefaults();
+      mockLoadedConfig({ ...mockConfig, ci: { dependencyLockCheck: { command: 'uv lock --check' } } });
+
+      assertCheck(await runDoctor({ verbose: true }), 'Dependency lock check configuration', {
+        passed: true,
+        messageContains: 'Dependency lock check configured (runOn: pre-commit, the default; command: uv lock --check)',
+      });
+    });
+
     it('should pass when runOn is set to disabled', async () => {
       const configWithDisabled: VibeValidateConfig = {
         ...mockConfig,

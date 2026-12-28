@@ -665,6 +665,15 @@ describe('DependencyLockCheckSchema', () => {
     expect(result.data?.ci?.dependencyLockCheck?.command).toBe('custom-lock-check.sh');
   });
 
+  it.each(['&&', '||', '|', ';', '>', '<', '&'])('refuses a lock check command with the shell operator %s, because there is no shell', (operator) => {
+    const config = createBaseConfig({ ci: { dependencyLockCheck: { command: `cd app ${operator} false` } } });
+    expectInvalidConfig(config, /runs without a shell/);
+  });
+
+  it('accepts a lock check command whose arguments only contain such characters', () => {
+    expectValidConfig(createBaseConfig({ ci: { dependencyLockCheck: { command: 'check --range=>=1.0 a&b' } } }));
+  });
+
   it('should validate config with disabled lock check', () => {
     const config = createBaseConfig({
       ci: {
