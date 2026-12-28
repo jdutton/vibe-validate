@@ -6,7 +6,6 @@
  * 1. Executes validation steps in parallel for speed
  * 2. Tracks state using git tree hashes for caching
  * 3. Provides fail-fast execution with proper cleanup
- * 4. Handles signals (SIGTERM/SIGINT) gracefully
  *
  * @packageDocumentation
  */
@@ -1775,54 +1774,5 @@ export async function runValidation(config: ValidationConfig): Promise<Validatio
     treeHash: currentTreeHash,
     debug: config.debug ?? false,
     logPath,
-  });
-}
-
-/**
- * Setup signal handlers for graceful cleanup
- *
- * Registers SIGTERM and SIGINT handlers to ensure all active child processes
- * are properly terminated when the validation runner is interrupted.
- *
- * @param activeProcesses - Set of active child processes to track for cleanup
- *
- * @example
- * ```typescript
- * const activeProcesses = new Set<ChildProcess>();
- * setupSignalHandlers(activeProcesses);
- *
- * // When spawning new processes:
- * const proc = spawn('npm', ['test']);
- * activeProcesses.add(proc);
- *
- * // Cleanup is automatic on SIGTERM/SIGINT
- * ```
- *
- * @public
- */
-export function setupSignalHandlers(activeProcesses: Set<ChildProcess>): void {
-  const cleanup = async (signal: string): Promise<void> => {
-    console.log(`\n⚠️  Received ${signal}, cleaning up ${activeProcesses.size} active processes...`);
-
-    // Kill all active processes
-    const cleanupPromises = [...activeProcesses].map(proc =>
-      stopProcessGroup(proc, 'Validation step')
-    );
-
-    await Promise.all(cleanupPromises);
-    process.exit(1);
-  };
-
-  process.on('SIGTERM', () => {
-    cleanup('SIGTERM').catch((error) => {
-      console.error('Error during SIGTERM cleanup:', error);
-      process.exit(1);
-    });
-  });
-  process.on('SIGINT', () => {
-    cleanup('SIGINT').catch((error) => {
-      console.error('Error during SIGINT cleanup:', error);
-      process.exit(1);
-    });
   });
 }

@@ -9,7 +9,7 @@
 
 import { DEFAULT_SUITE, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
-import { findFailedStepResult, isOwnStepFailure, runValidation, shouldSkipByRunScope } from '@vibe-validate/core';
+import { findFailedStepResult, isOwnStepFailure, runValidation, shouldSkipByRunScope, stoppingOnSignals } from '@vibe-validate/core';
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { checkLedgerHealth, cleanupOldRefs } from '@vibe-validate/history';
 import { runDependencyCheck } from '@vibe-validate/utils';
@@ -370,7 +370,7 @@ export async function runValidateWorkflow(
 ): Promise<ValidateWorkflowResult> {
   const timer = createPerfTimer('runValidateWorkflow');
   try {
-    const answered = await answerSuite(config, options, timer);
+    const answered = await stoppingOnSignals(() => answerSuite(config, options, timer));
     timer.done();
     return answered;
   } catch (error) {

@@ -3,14 +3,15 @@
  * does and records is tested in validate-workflow.test.ts.
  */
 
-import { rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, rmSync } from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as projectId from '../../src/utils/project-id.js';
 import { acquireForRun, type RunLockOptions } from '../../src/utils/validation-lock-wrapper.js';
 import { setupTempDirTest, type TempDirTestEnv } from '../helpers/commander-test-setup.js';
-import { lockPathsOf, waitUntil } from '../helpers/marker-fixture.js';
+import { ageLock, lockPathsOf, waitUntil } from '../helpers/marker-fixture.js';
 
 vi.mock('../../src/utils/project-id.js', () => ({ detectProjectId: vi.fn() }));
 
@@ -48,8 +49,8 @@ describe('acquireForRun', () => {
   });
 
   afterEach(async () => {
-    vi.useRealTimers();
     for (const lock of taken) await lock.release();
+    for (const path of Object.values(lockPathsOf(configDir))) rmSync(path, { recursive: true, force: true });
     vi.restoreAllMocks();
     env.cleanup();
   });
@@ -95,20 +96,31 @@ describe('acquireForRun', () => {
     expect(shown).not.toMatch(/PID|Started/);
   });
 
-  it('knows when the lock was lost', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const lock = await take();
-    rmSync(lockPathsOf(configDir).lock, { recursive: true });
-    expect(lock.whyNoPasses()).toBeUndefined();
-    vi.advanceTimersByTime(10_000);
-    vi.useRealTimers();
-    await waitUntil(() => lock.whyNoPasses() !== undefined, 'the loss to be noticed');
-    expect(lock.whyNoPasses()).toEqual({ reason: 'lock-lost' });
+  it('leaves a lock that went stale to the run that took it over', async () => {
+    const first = await take();
+    ageLock(lockPathsOf(configDir).lock);
+    const second = await take();
+    expect(first.whyNoPasses()).toEqual({ reason: 'lock-lost' });
+
+    await first.release();
+    expect(second.whyNoPasses()).toBeUndefined();
+    expect((await attempt()).kind).toBe('lock-held');
+    await second.release();
+    expect((await take()).whyNoPasses()).toBeUndefined();
   });
 
-  it.each([['project-from-config', { ...PROJECT, projectId: 'vv-run-lock-config' }], ['project-detected', PROJECT]])('shares one lock between directories: %s', async (_name, locking) => {
-    vi.mocked(projectId.detectProjectId).mockReturnValue('vv-run-lock-detected');
-    await take({}, locking, '/worktree-1');
+  it.each(['lock', 'holder'] as const)('counts the lock as lost, and removes nothing, when its %s file is gone', async (file) => {
+    const { [file]: gone, ...others } = lockPathsOf(configDir);
+    const lock = await take();
+    rmSync(gone, { recursive: true });
+    expect(lock.whyNoPasses()).toEqual({ reason: 'lock-lost' });
+    await lock.release();
+    expect(Object.values(others).map((path) => existsSync(path))).toEqual([true]);
+  });
+
+  it.each([['project-from-config', { ...PROJECT, projectId: randomUUID() }], ['project-detected', PROJECT]])('shares one lock between directories: %s', async (_name, locking) => {
+    vi.mocked(projectId.detectProjectId).mockReturnValue(randomUUID());
+    expect((await take({}, locking, '/worktree-1')).whyNoPasses()).toBeUndefined();
     expect((await attempt(locking, '/worktree-2')).kind).toBe('lock-held');
   });
 

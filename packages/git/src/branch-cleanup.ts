@@ -105,11 +105,17 @@ export interface CleanupContext {
   switchReason?: string;
 }
 
+/** The branch a full ref names, if this repository has it as a local branch */
+function localBranchNamed(ref: string, prefix: string): string | undefined {
+  const name = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
+  return name && tryGitCommand(['rev-parse', '--verify', `refs/heads/${name}`]) ? name : undefined;
+}
+
 /**
  * Detect the repository's default branch
  *
  * Tries multiple methods in order of reliability:
- * 1. Remote HEAD symbolic ref (most reliable)
+ * 1. Remote HEAD symbolic ref (most reliable), if this repository has that branch
  * 2. Git config init.defaultBranch, if this repository has that branch
  * 3. Fallback to 'main'
  *
@@ -123,10 +129,9 @@ export function detectDefaultBranch(options: { throwOnError?: boolean } = {}): s
   try {
     // Try remote HEAD symbolic ref first (most reliable)
     const symbolicRef = execGitCommand(['symbolic-ref', 'refs/remotes/origin/HEAD']);
-    const regex = /refs\/heads\/(.+)$/;
-    const match = regex.exec(symbolicRef);
-    if (match) {
-      return match[1];
+    const remoteDefault = localBranchNamed(symbolicRef, 'refs/remotes/origin/');
+    if (remoteDefault) {
+      return remoteDefault;
     }
   } catch {
     // Fall through to next method
@@ -135,8 +140,8 @@ export function detectDefaultBranch(options: { throwOnError?: boolean } = {}): s
   try {
     // Try git config
     // It names the first branch of new repositories, not of this one: Git for Windows can set it to master
-    const configBranch = execGitCommand(['config', '--get', 'init.defaultBranch']).replace(/^refs\/heads\//, '');
-    if (configBranch && tryGitCommand(['rev-parse', '--verify', `refs/heads/${configBranch}`])) {
+    const configBranch = localBranchNamed(execGitCommand(['config', '--get', 'init.defaultBranch']), 'refs/heads/');
+    if (configBranch) {
       return configBranch;
     }
   } catch {

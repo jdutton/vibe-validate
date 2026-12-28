@@ -8,7 +8,7 @@
  * - **Git Tree Hash Caching**: Skip validation if code unchanged
  * - **Parallel Execution**: Run validation steps concurrently for speed
  * - **Fail-Fast**: Stop on first failure with proper process cleanup
- * - **Signal Handling**: Graceful cleanup on SIGTERM/SIGINT
+ * - **Signal Handling**: Ctrl-C and SIGTERM stop the running steps, with their children, before vv exits
  * - **Language Agnostic**: Works with any command-line tool
  *
  * ## Example Usage
@@ -76,7 +76,6 @@ export {
   runValidation,
   runStepsInParallel,
   parseFailures,
-  setupSignalHandlers,
   findPreviousStepResult,
   shouldUseCachedResult,
 } from './runner.js';
@@ -84,6 +83,7 @@ export {
 // Export process utilities
 export {
   stopProcessGroup,
+  stoppingOnSignals,
   spawnCommand,
   captureCommandOutput,
   getGitRoot,

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-import { stopProcessGroup, getGitRoot, resolveGitRelativePath, spawnCommand } from '../src/process-utils.js';
+import { PARENT_CONTEXT_ENV } from '../src/parent-context.js';
+import { stopProcessGroup, stoppingOnSignals, getGitRoot, resolveGitRelativePath, spawnCommand } from '../src/process-utils.js';
 
 interface CapturedChildEnv {
   GIT_DIR?: string;
@@ -35,218 +36,161 @@ function captureChildEnv(envOverride?: Record<string, string>): Promise<Captured
   });
 }
 
+const PID = 12345;
+/** The process under test. */
+let child: ChildProcess;
+/** What the process group gets, in order, without the questions whether it is there. */
+let signals: Array<[string, number]>;
+
+/** A process group that goes when `endsAfterMs` have passed since it got `endsOn`. */
+function fakeGroup(endsOn?: 'SIGTERM' | 'SIGKILL', endsAfterMs = 0): void {
+  let gone = Infinity;
+  vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    expect(pid).toBe(-PID);
+    if (Date.now() >= gone) throw new Error('ESRCH');
+    if (signal !== 0) signals.push([String(signal), Date.now()]);
+    if (signal === endsOn) gone = Date.now() + endsAfterMs;
+    return true;
+  });
+}
+
+async function msToStop(...args: [string?, { graceMs?: number }?]): Promise<number> {
+  const stopping = stopProcessGroup(child, ...args).then(() => Date.now());
+  await vi.runAllTimersAsync();
+  return stopping;
+}
+
+/** Tell this process's own listener, as the signal would. */
+function send(signal: NodeJS.Signals): void {
+  (process.listeners(signal).at(-1) as (name: NodeJS.Signals) => void)(signal);
+}
+
+/** The end of a command that ignores SIGTERM. */
+function ended(): Promise<void> {
+  return vi.waitFor(() => expect(child.exitCode ?? child.signalCode).not.toBeNull(), { timeout: 10_000 });
+}
+
+/** Have a signal interrupt work that would never end by itself. */
+function startEndlessWork(): void {
+  stoppingOnSignals(() => new Promise<never>(() => {})).catch(() => {});
+}
+
 describe('process-utils', () => {
-  describe('stopProcessGroup', () => {
-    let mockProcess: ChildProcess & EventEmitter;
-    let processKillSpy: ReturnType<typeof vi.spyOn>;
-    let consoleLogSpy: ReturnType<typeof vi.spyOn>;
-    let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-
-    const isWindows = process.platform === 'win32';
-
+  // Process groups are Unix only; on Windows the stoppingOnSignals tests go through taskkill
+  describe.skipIf(process.platform === 'win32')('stopProcessGroup', () => {
     beforeEach(() => {
-      // Create mock child process
-      mockProcess = new EventEmitter() as ChildProcess & EventEmitter;
-      mockProcess.killed = false;
-      mockProcess.pid = 12345;
-
-      // Spy on process.kill
-      processKillSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
-
-      // Spy on console.log
-      consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-      consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.useFakeTimers({ now: 0, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+      child = Object.assign(new EventEmitter(), { killed: false, pid: PID }) as unknown as ChildProcess;
+      signals = [];
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
     });
 
     afterEach(() => {
-      vi.clearAllTimers();
+      vi.useRealTimers();
       vi.restoreAllMocks();
+      vi.unstubAllEnvs();
     });
 
-    it.skipIf(isWindows)('should send SIGTERM to process group (Unix only)', async () => {
-      const stopPromise = stopProcessGroup(mockProcess, 'TestProcess');
-
-      // Immediately emit exit to resolve quickly
-      setImmediate(() => mockProcess.emit('exit', 0, null));
-
-      await stopPromise;
-
-      // Should kill with negative PID (process group)
-      expect(processKillSpy).toHaveBeenCalledWith(-12345, 'SIGTERM');
+    it('asks the group to end, waits until all of it is gone, and names it on stderr', async () => {
+      fakeGroup('SIGTERM', 300);
+      const stoppedAt = await msToStop('Lint');
+      expect(stoppedAt).toBeGreaterThanOrEqual(300);
+      expect(stoppedAt).toBeLessThan(400);
+      expect(signals).toEqual([['SIGTERM', 0]]);
+      expect(console.error).toHaveBeenCalledWith('🛑 Lint stopped');
+      expect(console.log).not.toHaveBeenCalled();
     });
 
-    it('should name the stopped process on stderr, keeping stdout for --yaml documents', async () => {
-      const stopPromise = stopProcessGroup(mockProcess, 'MyTestProcess');
-
-      setImmediate(() => mockProcess.emit('exit', 0, null));
-
-      await stopPromise;
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 MyTestProcess stopped');
-      expect(consoleLogSpy).not.toHaveBeenCalled();
-    });
-
-    it('should use default process name if not provided', async () => {
-      const stopPromise = stopProcessGroup(mockProcess);
-
-      setImmediate(() => mockProcess.emit('exit', 0, null));
-
-      await stopPromise;
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 Process stopped');
-    });
-
-    it.skipIf(isWindows)('should send SIGKILL after 1 second if process does not exit (Unix only)', async () => {
-      vi.useFakeTimers();
-
-      const stopPromise = stopProcessGroup(mockProcess, 'StubbornProcess');
-
-      // Fast-forward 1 second
-      vi.advanceTimersByTime(1000);
-
-      // Should send SIGKILL to process group
-      expect(processKillSpy).toHaveBeenCalledWith(-12345, 'SIGKILL');
-
-      // Now emit exit
-      mockProcess.emit('exit', 0, null);
-
-      vi.useRealTimers();
-      await stopPromise;
-    });
-
-    it.skipIf(isWindows)('waits the given grace before SIGKILL (a timeout passes 10 s) (Unix only)', async () => {
-      vi.useFakeTimers();
-
-      const stopPromise = stopProcessGroup(mockProcess, 'TimedOutProcess', { graceMs: 10_000 });
-
-      vi.advanceTimersByTime(9_999);
-      expect(processKillSpy).not.toHaveBeenCalledWith(-12345, 'SIGKILL');
-      vi.advanceTimersByTime(1);
-      expect(processKillSpy).toHaveBeenCalledWith(-12345, 'SIGKILL');
-
-      mockProcess.emit('exit', 0, null);
-      vi.useRealTimers();
-      await stopPromise;
-    });
-
-    it('should resolve after 2 seconds regardless of exit event', async () => {
-      vi.useFakeTimers();
-
-      const stopPromise = stopProcessGroup(mockProcess, 'HungProcess');
-
-      // Fast-forward 2 seconds without emitting exit
-      vi.advanceTimersByTime(2000);
-
-      vi.useRealTimers();
-
-      // Should resolve due to ultimate timeout
-      await expect(stopPromise).resolves.toBeUndefined();
-    });
-
-    it('should handle process already killed', async () => {
-      mockProcess.killed = true;
-
-      await expect(stopProcessGroup(mockProcess, 'AlreadyKilled')).resolves.toBeUndefined();
-
-      // Should not attempt to kill
-      expect(processKillSpy).not.toHaveBeenCalled();
-    });
-
-    it('should handle missing PID', async () => {
-      mockProcess.pid = undefined;
-
-      await expect(stopProcessGroup(mockProcess, 'NoPID')).resolves.toBeUndefined();
-
-      // Should not attempt to kill
-      expect(processKillSpy).not.toHaveBeenCalled();
-    });
-
-    it('should handle process.kill throwing error on SIGTERM', async () => {
-      processKillSpy.mockImplementation(() => {
-        throw new Error('No such process');
+    it('waits for a group that is dying, which macOS answers with EPERM', async () => {
+      vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('kill'), { code: Date.now() < 300 ? 'EPERM' : 'ESRCH' });
       });
-
-      const stopPromise = stopProcessGroup(mockProcess, 'ErrorProcess');
-
-      setImmediate(() => mockProcess.emit('exit', 0, null));
-
-      // Should not throw - error is caught
-      await expect(stopPromise).resolves.toBeUndefined();
+      expect(await msToStop()).toBeGreaterThanOrEqual(300);
     });
 
-    it('should handle process.kill throwing error on SIGKILL', async () => {
-      vi.useFakeTimers();
-
-      let callCount = 0;
-      processKillSpy.mockImplementation(() => {
-        callCount++;
-        if (callCount === 1) {
-          return true; // SIGTERM succeeds
-        }
-        throw new Error('Process already dead'); // SIGKILL fails
-      });
-
-      const stopPromise = stopProcessGroup(mockProcess, 'ErrorProcess');
-
-      // Fast-forward to SIGKILL
-      vi.advanceTimersByTime(1000);
-
-      // Fast-forward to ultimate timeout
-      vi.advanceTimersByTime(1000);
-
-      vi.useRealTimers();
-
-      // Should not throw - error is caught
-      await expect(stopPromise).resolves.toBeUndefined();
+    it('prints nothing without a name', async () => {
+      fakeGroup('SIGTERM');
+      await msToStop();
+      expect(console.error).not.toHaveBeenCalled();
     });
 
-    it('should handle multiple simultaneous stop attempts', async () => {
-      vi.useFakeTimers();
-
-      const stopPromise1 = stopProcessGroup(mockProcess, 'Process1');
-      const stopPromise2 = stopProcessGroup(mockProcess, 'Process2');
-
-      // Emit exit after 500ms
-      vi.advanceTimersByTime(500);
-      mockProcess.emit('exit', 0, null);
-
-      vi.useRealTimers();
-
-      // Both should resolve
-      await expect(Promise.all([stopPromise1, stopPromise2])).resolves.toBeDefined();
+    it.each([[undefined, 1000], [10_000, 10_000]])('kills what outlives a grace of %s', async (graceMs, killedAt) => {
+      fakeGroup('SIGKILL');
+      await msToStop('Stubborn', { graceMs });
+      expect(signals.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(signals[1]?.[1]).toBeGreaterThanOrEqual(killedAt);
+      expect(signals[1]?.[1]).toBeLessThan(killedAt + 100);
     });
 
-    it.skipIf(isWindows)('should kill entire process group (negative PID) (Unix only)', async () => {
-      const stopPromise = stopProcessGroup(mockProcess, 'GroupProcess');
-
-      setImmediate(() => mockProcess.emit('exit', 0, null));
-
-      await stopPromise;
-
-      // Verify negative PID is used (kills entire process group)
-      const calls = processKillSpy.mock.calls;
-      expect(calls[0][0]).toBe(-12345); // Negative PID
-      expect(calls[0][1]).toBe('SIGTERM');
+    it('is done sooner inside a step, before the vv around it stops waiting', async () => {
+      const context = { runId: 'r', treeHash: 't', depth: 1, stepName: 's', outputDir: 'o', capturing: true, caching: true, extracting: true, verbose: false, forceExecution: false };
+      vi.stubEnv(PARENT_CONTEXT_ENV, JSON.stringify(context));
+      fakeGroup('SIGKILL');
+      expect(await msToStop()).toBeLessThan(600);
     });
 
-    it('should handle exit event with non-zero code', async () => {
-      const stopPromise = stopProcessGroup(mockProcess, 'FailedProcess');
-
-      setImmediate(() => mockProcess.emit('exit', 1, null));
-
-      await stopPromise;
-
-      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 FailedProcess stopped');
+    it('gives up a second after the kill, and does not say that it stopped', async () => {
+      fakeGroup();
+      expect(await msToStop('Hung')).toBeLessThan(2100);
+      expect(console.error).not.toHaveBeenCalled();
     });
 
-    it('should handle exit event with signal', async () => {
-      const stopPromise = stopProcessGroup(mockProcess, 'SignalledProcess');
+    it.each([['was killed', { killed: true }], ['never started', { pid: undefined }]])('leaves alone a process that %s', async (_name, state) => {
+      Object.assign(child, state);
+      fakeGroup();
+      await msToStop('Gone');
+      expect(process.kill).not.toHaveBeenCalled();
+    });
+  });
 
-      setImmediate(() => mockProcess.emit('exit', null, 'SIGTERM'));
+  describe('stoppingOnSignals', () => {
+    let exit: ReturnType<typeof vi.spyOn>;
+    let onClose: ReturnType<typeof vi.fn>;
 
-      await stopPromise;
+    beforeEach(async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+      onClose = vi.fn();
+      child = spawnCommand(`node -e "process.on('SIGTERM', function () {}); console.log('up'); setTimeout(function () {}, 60000)"`);
+      child.on('close', onClose);
+      await new Promise((resolve) => { child.stdout?.once('data', resolve); });
+    });
 
-      expect(consoleErrorSpy).toHaveBeenCalledWith('🛑 SignalledProcess stopped');
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await stopProcessGroup(child, undefined, { graceMs: 0 });
+    });
+
+    it.each([['SIGINT', 130], ['SIGTERM', 143]] as const)('on %s stops the command, then exits %i, and tells nobody that it closed', async (signal, code) => {
+      startEndlessWork();
+      send(signal);
+      expect(exit).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(code), { timeout: 10_000 });
+      await ended();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledTimes(1);
+      process.removeAllListeners(signal);
+    });
+
+    it('exits at once on a second signal, but not on the echo of the first', async () => {
+      const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+      startEndlessWork();
+      send('SIGINT');
+      now.mockReturnValue(1100);
+      send('SIGINT');
+      expect(exit).not.toHaveBeenCalled();
+      now.mockReturnValue(1500);
+      send('SIGINT');
+      expect(exit).toHaveBeenCalledWith(130);
+      await ended();
+    });
+
+    it('stops listening when the work is done or fails', async () => {
+      const before = process.listenerCount('SIGINT');
+      expect(await stoppingOnSignals(async () => process.listenerCount('SIGINT'))).toBe(before + 1);
+      await expect(stoppingOnSignals(async () => { throw new Error('failed'); })).rejects.toThrow('failed');
+      expect(process.listenerCount('SIGINT')).toBe(before);
     });
   });
 

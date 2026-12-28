@@ -96,7 +96,7 @@ const EVERY_STEP_PASSED = { lint: 'passed', unit: 'passed' };
 
 /** Try to take this project's lock, as another run would. */
 function tryLock() {
-  return acquireLock(process.cwd(), 'other-tree', { onCompromised: vi.fn() });
+  return acquireLock(process.cwd(), 'other-tree');
 }
 
 /** Take this project's lock, as another run would. @returns How to release it */

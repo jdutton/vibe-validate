@@ -4,7 +4,7 @@
  * Runs validation phases with git tree hash caching and history recording.
  */
 
-import type { Command } from 'commander';
+import { InvalidArgumentError, type Command } from 'commander';
 
 import { checkValidationStatus } from '../utils/check-validation.js';
 import { reportUnusableConfig } from '../utils/config-error-reporter.js';
@@ -13,6 +13,11 @@ import { detectContext } from '../utils/context-detector.js';
 import { inProjectDir } from '../utils/project-dir.js';
 import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
+
+function parseWholeSeconds(value: string): number {
+  if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Give a whole number of seconds, 0 or more.');
+  return Number(value);
+}
 
 export function validateCommand(program: Command): void {
   const cmd = program
@@ -26,7 +31,7 @@ export function validateCommand(program: Command): void {
     .option('--retry-failed', 'Run only the steps without a recorded pass, and say when there is nothing to retry')
     .option('--no-lock', 'Run without the lock, even while another run holds it; no pass is recorded')
     .option('--no-wait', 'Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)')
-    .option('--wait-timeout <seconds>', 'Maximum time to wait for another run; after it, run without the lock and record no pass (default: 300)', '300')
+    .option('--wait-timeout <seconds>', 'Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: 300)', parseWholeSeconds, 300)
     // Accepted here so the action can refuse them with a message about --suite
     .allowExcessArguments(true);
 
@@ -60,7 +65,7 @@ export function validateCommand(program: Command): void {
           lock: {
             noLock: options.lock === false,
             noWait: options.wait === false,
-            waitSecs: Number.parseInt(options.waitTimeout, 10) || 300,
+            waitSecs: options.waitTimeout,
           },
         });
         process.exit(exitCode);
@@ -112,6 +117,7 @@ A recorded failure is never the answer: the step runs again.
 - \`1\` - Validation failed, or a configuration or usage error
 - \`2\` - With \`--check\` only: no recorded result for this tree
 - \`3\` - With \`--no-wait\` only: nothing ran, because another run holds the lock and this tree is not covered
+- \`130\`, \`143\` - Ctrl-C or SIGTERM: the running steps were stopped, and nothing was recorded
 
 ## Examples
 

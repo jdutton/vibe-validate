@@ -1,0 +1,94 @@
+/** Which branches a cleanup deletes, in real repositories: only GitHub is faked. */
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { normalizedTmpdir, normalizePath } from '@vibe-validate/utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { cleanupBranches, detectDefaultBranch } from '../src/branch-cleanup.js';
+
+import { fixtureGit as git, unsetEnv } from './helpers/hook-repos.js';
+
+vi.mock('@vibe-validate/utils', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  isToolAvailable: () => true,
+}));
+vi.mock('../src/gh-commands.js', async (importOriginal) => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  listPullRequests: () => [],
+}));
+
+const startedIn = process.cwd();
+let repo: string;
+
+/** A commit on a new branch that starts at the current one. */
+function commitOnNew(branch: string): void {
+  git(repo, 'checkout', '-q', '-b', branch);
+  git(repo, 'commit', '-q', '--allow-empty', '-m', `work on ${branch}`);
+}
+
+/** Make `branch` the default branch of the remote, as a clone records it. */
+function setRemoteDefault(branch: string): void {
+  git(repo, 'update-ref', `refs/remotes/origin/${branch}`, 'HEAD');
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${branch}`);
+}
+
+function localBranches(): string[] {
+  return git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads').split('\n').map((ref) => ref.trim().replace('refs/heads/', ''));
+}
+
+beforeEach(() => {
+  for (const name of Object.keys(process.env).filter((key) => key.startsWith('GIT_'))) unsetEnv(name);
+  repo = normalizePath(mkdtempSync(join(normalizedTmpdir(), 'vv-cleanup-')));
+  git(repo, 'init', '-q');
+  git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+  // Outranks the machine's setting, and names no branch here
+  git(repo, 'config', 'init.defaultBranch', 'unused');
+  process.chdir(repo);
+});
+
+afterEach(() => {
+  process.chdir(startedIn);
+  vi.unstubAllEnvs();
+  rmSync(repo, { recursive: true, force: true });
+});
+
+describe("cleanup with a remote default branch that is not 'main'", () => {
+  it.each(['trunk', 'release/next'])('protects %s and compares with it', async (trunk) => {
+    git(repo, 'branch', trunk);
+    setRemoteDefault(trunk);
+    // Merged into main only
+    commitOnNew('only-in-main');
+    git(repo, 'checkout', '-q', 'main');
+    git(repo, 'merge', '-q', '--ff-only', 'only-in-main');
+    // Merged into the default branch only
+    git(repo, 'checkout', '-q', trunk);
+    commitOnNew('done');
+    git(repo, 'checkout', '-q', trunk);
+    git(repo, 'merge', '-q', '--ff-only', 'done');
+
+    const { context, autoDeleted } = await cleanupBranches();
+
+    expect(context.defaultBranch).toBe(trunk);
+    expect(autoDeleted.map(({ name }) => name)).toEqual(['done']);
+    expect(localBranches()).toEqual(['main', 'only-in-main', trunk]);
+  });
+
+  it('does not delete a branch that is merged only into the branch it runs on', async () => {
+    git(repo, 'branch', 'trunk');
+    setRemoteDefault('trunk');
+    commitOnNew('only-in-main');
+    git(repo, 'checkout', '-q', 'main');
+    git(repo, 'merge', '-q', '--ff-only', 'only-in-main');
+
+    expect((await cleanupBranches()).autoDeleted).toEqual([]);
+    expect(localBranches()).toContain('only-in-main');
+  });
+
+  it('ignores it when there is no such local branch', () => {
+    setRemoteDefault('trunk');
+    expect(detectDefaultBranch()).toBe('main');
+  });
+});

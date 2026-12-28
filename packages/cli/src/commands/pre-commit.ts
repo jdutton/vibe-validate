@@ -250,13 +250,11 @@ function handleScanResult(
   verbose: boolean,
   scanCommand: string | undefined
 ): void {
-  // Handle skipped scans (e.g., gitleaks not available but config exists)
+  // Only gitleaks is ever skipped, and only when it is not installed
   if (result.skipped) {
-    const gitleaksConfig = findGitleaksConfig();
-    if (gitleaksConfig) {
-      console.warn(chalk.yellow(`⚠️  Found ${gitleaksConfig} but gitleaks command not available, skipping`));
-      console.warn(chalk.gray('   Install gitleaks: brew install gitleaks'));
-    }
+    const wantedBy = findGitleaksConfig() ?? 'secretScanning.scanCommand';
+    console.warn(chalk.yellow(`⚠️  Found ${wantedBy} but gitleaks command not available, skipping the scan`));
+    console.warn(chalk.gray('   Install gitleaks: brew install gitleaks'));
     return;
   }
 

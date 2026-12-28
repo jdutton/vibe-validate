@@ -4,7 +4,8 @@
  * read from side effects rather than from display text.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { executeGitCommand, stripGitEnv } from '@vibe-validate/git';
@@ -23,12 +24,14 @@ export const CONFIG_FILE = 'vibe-validate.config.yaml';
 const RUN_TIMEOUT_MS = 60_000;
 export const SCENARIO_TIMEOUT_MS = 90_000;
 const DEPS_MARKER = 'vv-deps';
-
+/** Longer than any scenario, so that only the scenario's own timeout can end a step that holds, or its vv. */
+const HOLD_LIMIT_MS = 4 * SCENARIO_TIMEOUT_MS;
 
 /**
  * Marker script. Modes: pass, fail, toggle (fails while <name>.fail exists), slow (sleeps 5 s
  * while <name>.slow exists), sleep <ms>, kill (SIGKILLs itself while <name>.kill exists),
- * touch (rewrites the tracked README.md), hold (first invocation only: waits for `release`).
+ * touch (rewrites the tracked README.md), hold [key] (first invocation only: writes `held<key>`, then
+ * waits for `release<key>`, or for this directory to go).
  */
 const MARKER_SCRIPT = String.raw`const fs = require('node:fs');
 const path = require('node:path');
@@ -44,11 +47,11 @@ if (mode === 'sleep') sleep(Number(arg));
 if (mode === 'kill' && has('kill')) process.kill(process.pid, 'SIGKILL');
 if (mode === 'touch') fs.writeFileSync('README.md', 'changed ' + Date.now() + '\n');
 if (mode === 'hold') {
-  const held = path.join(__dirname, 'held');
+  const held = path.join(__dirname, 'held' + (arg || ''));
   if (!fs.existsSync(held)) {
     fs.writeFileSync(held, '');
-    const end = Date.now() + 50000;
-    while (Date.now() < end && !fs.existsSync(path.join(__dirname, 'release'))) sleep(100);
+    const end = Date.now() + ${HOLD_LIMIT_MS};
+    while (Date.now() < end && fs.existsSync(held) && !fs.existsSync(path.join(__dirname, 'release' + (arg || '')))) sleep(100);
   }
 }
 `;
@@ -87,6 +90,9 @@ export interface VvOptions {
   preload?: string;
   /** Called with everything vv has printed so far, each time it prints more. */
   onOutput?: (output: string) => void;
+  /** Called with the vv process once it is started. */
+  onSpawn?: (child: ChildProcess) => void;
+  timeout?: number;
 }
 
 export interface Fixture {
@@ -173,8 +179,9 @@ export async function spawnVv(fixtureDir: string, args: string[], options: VvOpt
   return executeCommandWithSeparateStreams(getCliPath('vibe-validate'), args, {
     cwd: options.cwd ? join(fixtureDir, options.cwd) : fixtureDir,
     env: vvEnv(options),
-    timeout: RUN_TIMEOUT_MS,
+    timeout: options.timeout ?? RUN_TIMEOUT_MS,
     onSpawn: (child) => {
+      options.onSpawn?.(child);
       child.stdout.on('data', collect);
       child.stderr.on('data', collect);
     },
@@ -186,12 +193,18 @@ export interface BackgroundVv {
   finished: ReturnType<typeof spawnVv>;
   /** Wait until it has printed `text`. */
   printed(text: string): Promise<void>;
+  signal(name: NodeJS.Signals): void;
 }
 
 export function startVv(fixtureDir: string, args: string[], options: VvOptions = {}): BackgroundVv {
   let output = '';
-  const finished = spawnVv(fixtureDir, args, { ...options, onOutput: (soFar) => { output = soFar; } });
-  return { finished, printed: (text) => waitUntil(() => output.includes(text), `vv ${args.join(' ')} to print "${text}"`) };
+  let vv: ChildProcess | undefined;
+  const finished = spawnVv(fixtureDir, args, { ...options, onOutput: (soFar) => { output = soFar; }, onSpawn: (child) => { vv = child; } });
+  return {
+    finished,
+    printed: (text) => waitUntil(() => output.includes(text), `vv ${args.join(' ')} to print "${text}"`),
+    signal: (name) => { vv?.kill(name); },
+  };
 }
 
 /** The lock of the config in `dir`, or of a project id, and the file that says who holds it. */
@@ -201,13 +214,19 @@ export function lockPathsOf(dir: string, projectId?: string): { lock: string; ho
   return { lock: `${file}.lock`, holder: `${file}.meta.json` };
 }
 
+/** Make a lock look as if its holder had not refreshed it for two minutes. */
+export function ageLock(lock: string): void {
+  const then = new Date(Date.now() - 120_000);
+  utimesSync(lock, then, then);
+}
+
 export async function waitUntil(condition: () => boolean, what: string): Promise<void> {
-  await vi.waitFor(() => expect(condition(), `waited for ${what}`).toBe(true), { timeout: 45_000, interval: 50 });
+  await vi.waitFor(() => expect(condition(), `waited for ${what}`).toBe(true), { timeout: RUN_TIMEOUT_MS, interval: 50 });
 }
 
 /** Start a vv whose step `name` is in `hold` mode, and wait until that step runs: vv then holds its lock. */
 export async function startHolding(fx: Pick<Fixture, 'dir' | 'markDir'>, name: string, args: string[], options?: VvOptions): Promise<BackgroundVv> {
-  const holder = startVv(fx.dir, args, options);
+  const holder = startVv(fx.dir, args, { timeout: HOLD_LIMIT_MS, ...options });
   await waitUntil(() => existsSync(join(fx.markDir, 'held')), `step ${name} to start`);
   takeMarkerLines(fx.markDir);
   return holder;
@@ -372,5 +391,6 @@ export function addSubmodule(fx: Pick<Fixture, 'dir'>, relPath: string): void {
 
 /** Remove every directory the fixtures created; call it in `afterAll`. */
 export function removeFixtures(): void {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  // Marker directories first: without them a step that still holds ends, and lets go of the others
+  for (const dir of tempDirs.toReversed()) rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
 }

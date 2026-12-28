@@ -94,24 +94,18 @@ export async function acquireForRun(
   if (locking?.enabled === false) return withoutLock(false);
   if (noLock) return withoutLock(false, { reason: 'no-lock' });
 
-  let lost = false;
-  const options = {
-    ...lockScope(locking),
-    onCompromised: (error: Error) => {
-      lost = true;
-      console.error(chalk.yellow(`⚠️  The validation lock was lost: ${error.message}`));
-    },
-  };
+  const scope = lockScope(locking);
   const deadline = Date.now() + waitSecs * 1000;
   for (let waited = false; ; waited = true) {
     let attempt;
     try {
-      attempt = await acquireLock(configDir, treeHash, options);
+      attempt = await acquireLock(configDir, treeHash, scope);
     } catch (error) {
       return ranUnlocked(waited, messageOf(error));
     }
     if (attempt.acquired) {
-      return { kind: 'ready', waited, whyNoPasses: () => (lost ? { reason: 'lock-lost' } : undefined), release: attempt.release };
+      const { isMine, release } = attempt;
+      return { kind: 'ready', waited, whyNoPasses: () => (isMine() ? undefined : { reason: 'lock-lost' }), release };
     }
     const holder = attempt.existingLock;
     if (noWait) return { kind: 'lock-held', holder };

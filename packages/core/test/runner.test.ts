@@ -2,7 +2,6 @@
 /* eslint-disable sonarjs/deprecation */
  
  
-import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -19,7 +18,6 @@ import {
   parseFailures,
   runStepsInParallel,
   runValidation,
-  setupSignalHandlers,
 } from '../src/runner.js';
 import type { ValidationConfig } from '../src/runner.js';
 import { shouldSkipByRunScope } from '../src/step-guards.js';
@@ -107,32 +105,6 @@ function createAsyncErrorConfig(options: { verbose?: boolean; parallel?: boolean
     debug: true,
     verbose: options.verbose,
   };
-}
-
-/**
- * Helper to test signal handler cleanup behavior
- */
-async function testSignalHandler(signalName: 'SIGTERM' | 'SIGINT'): Promise<void> {
-  const activeProcesses: Set<ChildProcess> = new Set();
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  const processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-
-  setupSignalHandlers(activeProcesses);
-
-  // Get the signal handler
-  const handler = process.listeners(signalName).pop() as (() => void);
-  expect(handler).toBeDefined();
-
-  // Trigger the handler
-  handler();
-
-  // Allow async cleanup to run
-  await new Promise((resolve) => {
-    setTimeout(resolve, 100);
-  });
-
-  // Verify process.exit was called
-  expect(processExitSpy).toHaveBeenCalled();
 }
 
 /**
@@ -968,26 +940,6 @@ describe('runner', () => {
     });
   });
 
-  describe('setupSignalHandlers', () => {
-    it('should register SIGTERM handler', () => {
-      const activeProcesses = new Set<ChildProcess>();
-      const onSpy = vi.spyOn(process, 'on');
-
-      setupSignalHandlers(activeProcesses);
-
-      expect(onSpy).toHaveBeenCalledWith('SIGTERM', expect.any(Function));
-    });
-
-    it('should register SIGINT handler', () => {
-      const activeProcesses = new Set<ChildProcess>();
-      const onSpy = vi.spyOn(process, 'on');
-
-      setupSignalHandlers(activeProcesses);
-
-      expect(onSpy).toHaveBeenCalledWith('SIGINT', expect.any(Function));
-    });
-  });
-
   describe('extractionQuality behavior', () => {
     describe('developerFeedback=false (default)', () => {
       it('should NOT include extractionQuality when developerFeedback is false', async () => {
@@ -1700,16 +1652,6 @@ rawOutput: |
 
       const warnings = consoleWarnSpy.mock.calls.map(call => call.join(' ')).join('\n');
       expect(warnings).toContain('Could not write output files: Simulated async error');
-    });
-  });
-
-  describe('signal handler error paths', () => {
-    it('should handle SIGTERM cleanup errors', async () => {
-      await testSignalHandler('SIGTERM');
-    });
-
-    it('should handle SIGINT cleanup errors', async () => {
-      await testSignalHandler('SIGINT');
     });
   });
 

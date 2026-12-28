@@ -142,6 +142,8 @@ function mockGitForNeverPushedBranch(commitDate: string, author: string) {
 describe('Branch Cleanup - Default Branch Detection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Every branch asked about exists
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -149,7 +151,7 @@ describe('Branch Cleanup - Default Branch Detection', () => {
   });
 
   it('should detect default branch from remote HEAD symbolic ref', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('ref: refs/heads/main');
+    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('refs/remotes/origin/main');
 
     const result = detectDefaultBranch();
     expect(result).toBe('main');
@@ -160,14 +162,14 @@ describe('Branch Cleanup - Default Branch Detection', () => {
   });
 
   it('should handle non-standard default branch (master)', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('ref: refs/heads/master');
+    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('refs/remotes/origin/master');
 
     const result = detectDefaultBranch();
     expect(result).toBe('master');
   });
 
   it('should handle non-standard default branch (develop)', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('ref: refs/heads/develop');
+    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('refs/remotes/origin/develop');
 
     const result = detectDefaultBranch();
     expect(result).toBe('develop');
@@ -179,7 +181,6 @@ describe('Branch Cleanup - Default Branch Detection', () => {
         throw new Error('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref');
       })
       .mockReturnValueOnce('refs/heads/trunk');
-    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
 
     const result = detectDefaultBranch();
     expect(result).toBe('trunk');
@@ -1110,7 +1111,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
 function resolveOrchestrationGitCommand(args: string[], branches: string[]): string {
   // Default-branch detection + repo setup
   if (args[0] === 'symbolic-ref' && args[1] === 'refs/remotes/origin/HEAD') {
-    return 'refs/heads/main';
+    return 'refs/remotes/origin/main';
   }
   if (args[0] === 'remote' && args[1] === 'get-url') {
     return 'https://github.com/owner/repo.git';

@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
@@ -12,6 +12,7 @@ import yaml from 'yaml';
 
 import { getCliPath } from '../helpers/cli-execution-helpers.js';
 import {
+  ageLock,
   CONFIG_FILE,
   createFixture,
   createPreCommitFixture,
@@ -31,6 +32,7 @@ import {
   stepNamesOf,
   takeMarkerLines,
   writeFiles,
+  waitUntil,
   type Fixture,
 } from '../helpers/marker-fixture.js';
 
@@ -43,17 +45,11 @@ function killHolder(holderFile: string): void {
   process.kill(pid, 'SIGKILL');
 }
 
-/** What a lock looks like once its holder has not refreshed it for two minutes. */
-function age(lock: string): void {
-  const then = new Date(Date.now() - 120_000);
-  utimesSync(lock, then, then);
-}
-
-/** Two projects in one repository, `app` and `lib`, whose one step holds; `locking` goes in both configs. */
-function createTwoProjects(locking: Record<string, unknown>): Fixture {
+/** Two projects in one repository, `app` and `lib`, whose one step holds, until its own key when `keys` names one; `locking` goes in both configs. */
+function createTwoProjects(locking: Record<string, unknown>, keys: Record<string, string> = {}): Fixture {
   const fx = createFixture(null, { files: { 'README.md': 'two projects\n' } });
   for (const name of ['app', 'lib']) {
-    const config = onePhase([step(name, fx.cmd(name, 'hold'))], { locking });
+    const config = onePhase([step(name, fx.cmd(name, 'hold', keys[name]))], { locking });
     writeFiles(fx.dir, { [join(name, CONFIG_FILE)]: yaml.stringify(config) });
   }
   fx.git('add', '-A');
@@ -117,7 +113,7 @@ describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, (
   });
 
   it.each<[string, (lock: string, holder: string) => void]>([
-    ['goes stale', age],
+    ['goes stale', ageLock],
     ['is removed by hand', (lock, holder) => { rmSync(lock, { recursive: true }); rmSync(holder); }],
   ])('a run takes over the lock of a holder that died once it %s', async (_name, free) => {
     const fx = createFixture(HELD_STEP);
@@ -137,6 +133,32 @@ describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, (
     expectVerdict(run, 'PASSED', 'default', { executed: 1, cached: 0 });
     expect(run.output).not.toContain('not recorded');
     expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['h']]);
+  });
+
+  it('a run whose stale lock was taken over records no pass, and leaves the lock to its new holder', async () => {
+    const projectId = randomUUID();
+    const fx = createTwoProjects({ concurrencyScope: 'project', projectId }, { lib: '.lib' });
+    const { lock, holder } = lockPathsOf(fx.dir, projectId);
+    const app = await startHolding(fx, 'app', ['validate'], { cwd: 'app' });
+    ageLock(lock);
+    const lib = startVv(fx.dir, ['validate'], { cwd: 'lib' });
+    await waitUntil(() => existsSync(join(fx.markDir, 'held.lib')), 'the second run to take over');
+    const held = readFileSync(holder, 'utf8');
+
+    fx.flag('release', true);
+    const first = await app.finished;
+    expect(first.exitCode, first.output).toBe(0);
+    expect(first.output).toContain('(passes not recorded: lock lost)');
+    expect(readFileSync(holder, 'utf8') === held).toBe(true);
+    const third = await fx.vv(['validate', '--no-wait'], { cwd: 'app' });
+    expect(third.exitCode, third.output).toBe(3);
+
+    fx.flag('release.lib', true);
+    const second = await lib.finished;
+    expect(second.exitCode, second.output).toBe(0);
+    expect(second.output).not.toContain('not recorded');
+    expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['lib']]);
+    expect(existsSync(lock)).toBe(false);
   });
 
   it('two configs in one worktree do not wait for each other, and both records survive', async () => {
@@ -183,9 +205,12 @@ describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, (
       },
       hooks: { preCommit: { suite: 'default' } },
     }));
-    const run = await fx.vv(['validate']);
+    // Verbose shows what the inner run prints
+    const run = await fx.vv(['validate', '--verbose']);
 
     expect(run.exitCode, run.output).toBe(0);
+    expect(run.output).toContain(WAITING);
+    expect(run.output).toMatch(/passes not recorded: ran without the lock: another run \(pid \d+\) still held it after 1s/);
     expect(run.steps).toEqual(['i']);
     expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['outer']]);
   });

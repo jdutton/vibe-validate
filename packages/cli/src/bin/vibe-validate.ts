@@ -17,10 +17,9 @@
  * caching but still get error extraction.
  */
 
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -180,7 +179,7 @@ function resolveBinary(projectRoot: string, debug: boolean): BinaryLocation {
 /**
  * Main entry point - detects context and executes appropriate binary
  */
-function main(): void {
+async function main(): Promise<void> {
   const cwd = process.cwd();
   const args = process.argv.slice(2);
   const debug = process.env.VV_DEBUG === '1';
@@ -216,24 +215,12 @@ function main(): void {
   // Extract basename (e.g., "vv" from "/usr/local/bin/vv")
   const commandName = __filename.includes('vv') ? 'vv' : 'vibe-validate';
 
-  // Execute the binary with all arguments
-  const result: SpawnSyncReturns<Buffer> = spawnSync(
-    process.execPath,
-    [binPath, ...args],
-    {
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        VV_CONTEXT: context, // Pass context for debugging
-        VV_COMMAND_NAME: commandName, // Pass original command name
-      },
-    }
-  );
+  process.env.VV_CONTEXT = context; // Pass context for debugging
+  process.env.VV_COMMAND_NAME = commandName; // Pass original command name
 
-  // Exit with same code as child process
-  const exitCode: number = result.status ?? 1;
-  process.exit(exitCode);
+  // In this process, not a child: a signal sent to vv must reach the code that stops the running steps
+  process.argv = [process.execPath, binPath, ...args];
+  await import(pathToFileURL(binPath).href);
 }
 
-// Run main function
-main();
+await main();

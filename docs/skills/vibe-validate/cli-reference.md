@@ -52,7 +52,7 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `--retry-failed` - Run only the steps without a recorded pass, and say when there is nothing to retry
 - `--no-lock` - Run without the lock, even while another run holds it; no pass is recorded
 - `--no-wait` - Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)
-- `--wait-timeout <seconds>` - Maximum time to wait for another run; after it, run without the lock and record no pass (default: 300)
+- `--wait-timeout <seconds>` - Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: 300)
 - `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Examples:**

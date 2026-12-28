@@ -622,6 +622,16 @@ describe('pre-commit command', () => {
       expectValidationRan();
     });
 
+    it('says so when an explicit gitleaks scan is skipped because gitleaks is not installed', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupSuccessfulPreCommit(createConfigWithSecretScanning(true, 'gitleaks protect --staged'));
+
+      await runPreCommit(env, 0);
+
+      expect(warn.mock.calls.join('\n')).toContain('gitleaks command not available, skipping');
+      expectValidationRan();
+    });
+
     it('should provide helpful error message when secrets detected', async () => {
       vi.mocked(configLoader.loadConfig).mockResolvedValue(
         createConfigWithSecretScanning(true, 'echo "Found: AWS_SECRET_KEY=abc123" && exit 1')

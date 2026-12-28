@@ -13,6 +13,7 @@ import {
   createCombinedJsonl,
   createLogFileWrite,
   spawnCommand,
+  stoppingOnSignals,
   parseVibeValidateOutput,
   getGitRoot,
   getTempFilename,
@@ -127,7 +128,7 @@ export function runCommand(program: Command): void {
       if (parent?.capturing) {
         let passThroughExitCode: number;
         try {
-          passThroughExitCode = await executePassThrough(commandString, parent, actualOptions.cwd);
+          passThroughExitCode = await stoppingOnSignals(() => executePassThrough(commandString, parent, actualOptions.cwd));
         } catch (error) {
           console.error(error instanceof Error ? error.message : String(error));
           process.exit(1);
@@ -179,7 +180,7 @@ export function runCommand(program: Command): void {
         if (cachedResult) {
           result = cachedResult;
         } else {
-          const executeResult = await executeAndExtract(commandString, actualOptions.cwd);
+          const executeResult = await stoppingOnSignals(() => executeAndExtract(commandString, actualOptions.cwd));
           result = executeResult.result;
           context = executeResult.context;
 

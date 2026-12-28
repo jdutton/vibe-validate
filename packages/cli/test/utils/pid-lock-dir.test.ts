@@ -29,7 +29,6 @@ vi.mock('node:fs', async () => {
 const realFs = await vi.importActual<typeof fs>('node:fs');
 
 const PROJECT_DIR = '/Users/test/my-project';
-const onCompromised = vi.fn();
 const isWindows = process.platform === 'win32';
 const realPlatform = process.platform;
 
@@ -40,17 +39,28 @@ function stubPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value: platform, configurable: true });
 }
 
-/** Acquire a lock that must succeed; it is released after the test */
-async function acquireHeld(treeHash: string, options?: LockOptions): Promise<string> {
-  return `${await acquireFor(PROJECT_DIR, treeHash, options)}.meta.json`;
+function metaFileFor(scope: 'directory' | 'project', id: string): string {
+  return join(getLockDirectory(), `${lockNameFor(scope, id)}.meta.json`);
 }
 
-/** @returns The lock file */
-async function acquireFor(directory: string, treeHash: string, options?: LockOptions): Promise<string> {
-  const result = await acquireLock(directory, treeHash, { ...options, onCompromised });
+/** Acquire a lock that must succeed; it is released after the test */
+async function acquireHeld(treeHash: string, options?: LockOptions): Promise<string> {
+  return acquireFor(PROJECT_DIR, treeHash, options);
+}
+
+/** @returns The file that says who holds the lock */
+async function acquireFor(directory: string, treeHash: string, options: LockOptions = {}): Promise<string> {
+  const result = await acquireLock(directory, treeHash, options);
   if (!result.acquired) throw new Error('the lock is held');
   releases.push(result.release);
-  return result.lockFile;
+  const { scope = 'directory', projectId = directory } = options;
+  return metaFileFor(scope, projectId);
+}
+
+/** A lock whose details cannot be written is not taken: nothing could show later that it is ours. */
+async function expectRefused(why: string): Promise<void> {
+  await expect(acquireLock(PROJECT_DIR, 'hash')).rejects.toThrow(why);
+  expect(fs.existsSync(join(getLockDirectory(), `${lockNameFor('directory', PROJECT_DIR)}.lock`))).toBe(false);
 }
 
 function readTreeHash(metaFile: string): string {
@@ -95,7 +105,7 @@ describe('getLockDirectory', () => {
   it('should refuse a link and write no lock through it', async () => {
     const target = plantDirectoryLink(join(ensurePrivateTempDir(), 'locks'), join(tempRoot, 'link-target'));
 
-    await expect(acquireLock(PROJECT_DIR, 'hash', { onCompromised })).rejects.toBeInstanceOf(PrivateDirectoryError);
+    await expect(acquireLock(PROJECT_DIR, 'hash')).rejects.toBeInstanceOf(PrivateDirectoryError);
     expect(fs.readdirSync(target)).toEqual([]);
   });
 });
@@ -104,7 +114,22 @@ describe('lockNameFor', () => {
   it('should keep the existing name for each scope', () => {
     expect(lockNameFor('directory', '/Users/jeff/app')).toBe('dir-_Users_jeff_app.lock');
     expect(lockNameFor('directory', String.raw`C:\Users\jeff`)).toBe('dir-C-_Users_jeff.lock');
+    expect(lockNameFor('directory', '/Users/my user/@app')).toBe('dir-_Users_my user_@app.lock');
     expect(lockNameFor('project', 'my-app_1.0')).toBe('project-my-app_1.0.lock');
+  });
+
+  it.each([
+    ['directory', `/${'d'.repeat(300)}`],
+    // Few characters, but a file name is limited in bytes
+    ['directory', `/${'\u00E9'.repeat(130)}`],
+    ['project', 'p'.repeat(300)],
+  ] as const)('should shorten a long %s, and still tell two apart', async (scope, id) => {
+    const metaFile = await acquireFor(PROJECT_DIR, 'hash', { scope: 'project', projectId: id });
+    expect(readTreeHash(metaFile)).toBe('hash');
+    const name = lockNameFor(scope, id);
+    expect(name).toMatch(/^(dir|project)-[0-9a-f]{64}\.lock$/);
+    expect(lockNameFor(scope, id)).toBe(name);
+    expect(lockNameFor(scope, `${id}x`)).not.toBe(name);
   });
 
   it.each(['../../etc/passwd', 'a/b', String.raw`a\..\b`, '..', 'c:d', 'a\0b'])(
@@ -131,7 +156,7 @@ describe('lock metadata writes', () => {
     });
 
     it('should replace a symlink at the metadata path, not write through it', async () => {
-      const metaFile = join(getLockDirectory(), `${lockNameFor('directory', PROJECT_DIR)}.meta.json`);
+      const metaFile = metaFileFor('directory', PROJECT_DIR);
       fs.symlinkSync(victim, metaFile);
 
       await acquireHeld('new-hash');
@@ -142,7 +167,6 @@ describe('lock metadata writes', () => {
     });
 
     it('should not follow a symlink at the temp name', async () => {
-      const warn = silenceWarnings();
       const planted: string[] = [];
       vi.mocked(fs.writeFileSync).mockImplementation((path, data, options) => {
         planted.push(String(path));
@@ -150,12 +174,11 @@ describe('lock metadata writes', () => {
         realFs.writeFileSync(path, data, options);
       });
 
-      await acquireHeld('new-hash');
+      await expectRefused('EEXIST');
 
       expect(planted).toHaveLength(1);
       expect(planted[0]).toMatch(/[/\\][0-9a-f]{16}\.tmp$/);
       expect(fs.readFileSync(victim, 'utf8')).toBe('precious');
-      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -164,9 +187,10 @@ describe('lock metadata writes', () => {
     // dir-<path>.lock.meta.json comes to 249 of the usual 255 characters
     const directory = `/${'d'.repeat(229)}`;
 
-    const lockFile = await acquireFor(directory, 'hash');
+    const metaFile = await acquireFor(directory, 'hash');
 
-    expect(readTreeHash(`${lockFile}.meta.json`)).toBe('hash');
+    expect(basename(metaFile)).toHaveLength(249);
+    expect(readTreeHash(metaFile)).toBe('hash');
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -181,7 +205,7 @@ describe('lock metadata writes', () => {
 
     beforeEach(() => {
       stubPlatform('win32');
-      metaFile = join(getLockDirectory(), `${lockNameFor('directory', PROJECT_DIR)}.meta.json`);
+      metaFile = metaFileFor('directory', PROJECT_DIR);
       fs.writeFileSync(metaFile, JSON.stringify({ treeHash: 'old-hash' }));
     });
 
@@ -197,32 +221,27 @@ describe('lock metadata writes', () => {
       expect(warn).not.toHaveBeenCalled();
     });
 
-    it('should give up after a second, keep the old metadata and the lock, and warn once', async () => {
-      const warn = silenceWarnings();
+    it('should give up after a second, and leave the lock free', async () => {
       vi.mocked(fs.renameSync).mockImplementation(renameFailure('EPERM'));
 
       const started = Date.now();
-      await acquireHeld('new-hash');
+      await expectRefused('EPERM');
 
       // Lower bound has slack for timer rounding; the upper one only rules out an unbounded retry
       expect(Date.now() - started).toBeGreaterThanOrEqual(900);
       expect(Date.now() - started).toBeLessThan(10_000);
-      expect(readTreeHash(metaFile)).toBe('old-hash');
       expect(leftoverTempFiles()).toEqual([]);
-      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 
   it('should not retry a failed rename off Windows', async () => {
     stubPlatform('linux');
-    const warn = silenceWarnings();
     const rename = vi.mocked(fs.renameSync);
     rename.mockClear();
     rename.mockImplementation(renameFailure('EPERM'));
 
-    await acquireHeld('hash');
+    await expectRefused('EPERM');
 
     expect(rename).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

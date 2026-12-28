@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { VibeValidateConfig } from '@vibe-validate/config';
 import * as core from '@vibe-validate/core';
 import type { ValidationResult } from '@vibe-validate/core';
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import { mkdirSyncReal } from '@vibe-validate/utils';
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 
 import { validateCommand } from '../../src/commands/validate.js';
@@ -231,7 +231,7 @@ describe('validate command', () => {
     // Default lock mocks - lock acquired successfully
     vi.mocked(pidLock.acquireLock).mockResolvedValue({
       acquired: true,
-      lockFile: join(normalizedTmpdir(), 'test.lock'),
+      isMine: () => true,
       release: async () => {},
     });
 
@@ -565,6 +565,24 @@ describe('validate command', () => {
           }]
         }
       }));
+    });
+
+    it('--wait-timeout 0 tries the lock once, then runs without it', async () => {
+      vi.mocked(pidLock.acquireLock).mockResolvedValue({ acquired: false });
+      setupSuccessfulValidation({ timestamp: '2025-11-24T00:00:00.000Z' });
+      validateCommand(env.program);
+
+      expect(await parseCommand(env, ['validate', '--wait-timeout', '0'])).toBe(0);
+      expect(pidLock.acquireLock).toHaveBeenCalledTimes(1);
+      expect(core.runValidation).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['-1', '1.5', '10s', 'soon', ''])('refuses --wait-timeout %j', async (value) => {
+      setupSuccessfulValidation({ timestamp: '2025-11-24T00:00:00.000Z' });
+      validateCommand(env.program);
+
+      expect(await parseCommand(env, ['validate', '--wait-timeout', value])).toBe(1);
+      expect(core.runValidation).not.toHaveBeenCalled();
     });
 
     it('should auto-output YAML to stderr on validation failure (without --yaml flag)', async () => {
