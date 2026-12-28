@@ -122,7 +122,8 @@ async function computeTreeHash(staged: StagedIndexOptions): Promise<TreeHashResu
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
 
-    if (errorMessage.includes('not a git repository')) {
+    // With the parenthesis: git says "not a git repository: <path>" of a broken submodule
+    if (errorMessage.includes('not a git repository (or any')) {
       // Not in git repo - return "unknown" (caller should skip caching)
       return {
         hash: 'unknown' as TreeHash

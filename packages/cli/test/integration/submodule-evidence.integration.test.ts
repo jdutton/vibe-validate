@@ -47,8 +47,8 @@ async function requestNow(): Promise<{ request: BuiltRequest; cause: string | un
   return { request: buildRequest(createSuiteConfig(), repo, 'default', hash), cause: hash.submoduleUnknownCause };
 }
 
-function answerNow(request: BuiltRequest): Decision {
-  return decide(request.decision, readLedgerNote(request.decision.tree));
+async function answerNow(request: BuiltRequest): Promise<Decision> {
+  return decide(request.decision, await readLedgerNote(request.decision.tree));
 }
 
 function editRegisteredSubmodule(): void {
@@ -73,12 +73,12 @@ describe('an edit inside a registered submodule after a pass', () => {
   it('is not covered when every submodule is registered: the map changed', async () => {
     const before = await requestNow();
     await writeLedgerRecord(before.request.decision.tree, () => recordFor(before.request, ALL_PASSED));
-    expect(answerNow(before.request).kind).toBe('hit');
+    expect((await answerNow(before.request)).kind).toBe('hit');
 
     editRegisteredSubmodule();
     const after = await requestNow();
     expect(after.request.decision.tree).toBe(before.request.decision.tree);
-    expect(answerNow(after.request)).toMatchObject({ kind: 'miss', covered: new Map() });
+    expect(await answerNow(after.request)).toMatchObject({ kind: 'miss', covered: new Map() });
   });
 
   it('is not covered beside an unregistered embedded repository, even if a pass was recorded', async () => {
@@ -97,7 +97,7 @@ describe('an edit inside a registered submodule after a pass', () => {
     const after = await requestNow();
     expect(after.request.decision.tree).toBe(before.request.decision.tree);
     for (const { request } of [before, after]) {
-      const decision = answerNow(request);
+      const decision = await answerNow(request);
       expect(decision.covered.size).toBe(0);
       expect(decision.kind === 'miss' && [...decision.uncovered.values()].map(({ code }) => code)).toEqual(
         Object.keys(ALL_PASSED).map(() => 'submodule-state-unknown'),

@@ -51,8 +51,7 @@ vi.mock('@vibe-validate/git', async () => {
     readCommit: vi.fn(),
     compareWithCommit: () => ({ isWhatWasChecked: true, unstagedFiles: [], untrackedFiles: [], submodules: [] }),
     readLedgerNote: vi.fn(),
-    isMergeInProgress: vi.fn(),
-    isRebaseInProgress: vi.fn(),
+    operationsInProgress: vi.fn(),
   };
 });
 
@@ -256,7 +255,7 @@ function setupBranchBehind(behindBy: number, hasTracking = true) {
 function setupCacheHit() {
   const hash = createTreeHash();
   vi.mocked(git.getGitTreeHash).mockResolvedValue(hash);
-  vi.mocked(git.readLedgerNote).mockImplementation((tree) => (tree === hash.hash ? passedNote(hash) : { kind: 'missing' }));
+  vi.mocked(git.readLedgerNote).mockImplementation(async (tree) => (tree === hash.hash ? passedNote(hash) : { kind: 'missing' }));
 }
 
 /** A ledger note in which every step of the default config passed. */
@@ -270,7 +269,7 @@ function passedNote(hash: git.TreeHashResult): git.NoteRead {
  */
 function setupCacheMiss(treeHash: string) {
   vi.mocked(git.getGitTreeHash).mockResolvedValue(createTreeHash({ hash: treeHash as git.TreeHash }));
-  vi.mocked(git.readLedgerNote).mockReturnValue({ kind: 'missing' });
+  vi.mocked(git.readLedgerNote).mockResolvedValue({ kind: 'missing' });
 }
 
 /**
@@ -278,7 +277,7 @@ function setupCacheMiss(treeHash: string) {
  */
 function setupMergeTest(isMerging: boolean) {
   vi.mocked(configLoader.loadConfig).mockResolvedValue(createConfig());
-  vi.mocked(git.isMergeInProgress).mockReturnValue(isMerging);
+  vi.mocked(git.operationsInProgress).mockReturnValue({ merge: isMerging, rebase: false });
   vi.mocked(git.checkBranchSync).mockResolvedValue(
     createBranchSyncResult({ isUpToDate: false, behindBy: 3 })
   );
@@ -482,9 +481,7 @@ describe('pre-commit command', () => {
     vi.mocked(git.getTrackingDivergence).mockReset();
     vi.mocked(git.getUpstreamRef).mockReset();
     vi.mocked(git.readCommit).mockReset();
-    vi.mocked(git.readLedgerNote).mockReset().mockReturnValue({ kind: 'missing' });
-    vi.mocked(git.isMergeInProgress).mockReset();
-    vi.mocked(git.isRebaseInProgress).mockReset();
+    vi.mocked(git.readLedgerNote).mockReset().mockResolvedValue({ kind: 'missing' });
     vi.mocked(utils.safeExecSync).mockReset();
     vi.mocked(utils.safeExecFromString).mockReset();
     vi.mocked(utils.isToolAvailable).mockReset();
@@ -500,8 +497,7 @@ describe('pre-commit command', () => {
     vi.mocked(git.getUpstreamRef).mockReturnValue(UPSTREAM_REF); // Branch tracks origin/feature/test
     vi.mocked(git.fetchRemoteRefs).mockReturnValue(allRefsFresh()); // Remote reachable by default
     vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env }); // No partially staged by default
-    vi.mocked(git.isMergeInProgress).mockReturnValue(false); // No merge by default
-    vi.mocked(git.isRebaseInProgress).mockReturnValue(false); // No rebase by default
+    vi.mocked(git.operationsInProgress).mockReset().mockReturnValue({ merge: false, rebase: false });
     vi.mocked(utils.safeExecSync).mockReturnValue(''); // Default empty output
     vi.mocked(utils.safeExecFromString).mockReturnValue(''); // Default empty output
     vi.mocked(utils.isToolAvailable).mockReturnValue(false); // No tools available by default
@@ -705,7 +701,7 @@ describe('pre-commit command', () => {
 
       await runPreCommit(env, 0);
 
-      expect(git.isMergeInProgress).toHaveBeenCalled();
+      expect(git.operationsInProgress).toHaveBeenCalled();
       expect(git.checkBranchSync).not.toHaveBeenCalled();
     });
 
@@ -716,7 +712,7 @@ describe('pre-commit command', () => {
       // no longer gates the commit.
       await runPreCommit(env, 0);
 
-      expect(git.isMergeInProgress).toHaveBeenCalled();
+      expect(git.operationsInProgress).toHaveBeenCalled();
       expect(git.checkBranchSync).toHaveBeenCalled();
       expectWarnContains('Branch is behind origin/main by 3 commit(s)');
     });
@@ -745,11 +741,11 @@ describe('pre-commit command', () => {
       // rewinding; sync against origin/main is meaningless. Mirror the merge
       // short-circuit: skip checkBranchSync, let validation run.
       setupSuccessfulPreCommit();
-      vi.mocked(git.isRebaseInProgress).mockReturnValue(true);
+      vi.mocked(git.operationsInProgress).mockReturnValue({ merge: false, rebase: true });
 
       await runPreCommit(env, 0);
 
-      expect(git.isRebaseInProgress).toHaveBeenCalled();
+      expect(git.operationsInProgress).toHaveBeenCalled();
       expect(git.checkBranchSync).not.toHaveBeenCalled();
     });
   });
@@ -811,7 +807,7 @@ describe('pre-commit command', () => {
 
       it('should not fetch the base branch ref while a merge is in progress', async () => {
         setupSuccessfulPreCommit();
-        vi.mocked(git.isMergeInProgress).mockReturnValue(true);
+        vi.mocked(git.operationsInProgress).mockReturnValue({ merge: true, rebase: false });
 
         await runPreCommit(env, 0);
 
@@ -823,7 +819,7 @@ describe('pre-commit command', () => {
         // Mid-rebase HEAD is detached: the base comparison is meaningless and
         // there is no upstream to compare against either.
         setupSuccessfulPreCommit();
-        vi.mocked(git.isRebaseInProgress).mockReturnValue(true);
+        vi.mocked(git.operationsInProgress).mockReturnValue({ merge: false, rebase: true });
 
         await runPreCommit(env, 0);
 
@@ -836,7 +832,7 @@ describe('pre-commit command', () => {
         // tracking branch", which is false — and it would print on every commit
         // during a conflict resolution.
         setupSuccessfulPreCommit();
-        vi.mocked(git.isRebaseInProgress).mockReturnValue(true);
+        vi.mocked(git.operationsInProgress).mockReturnValue({ merge: false, rebase: true });
 
         await runPreCommit(env, 0);
 

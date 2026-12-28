@@ -62,10 +62,10 @@ async function record(dir: string, { result = createRun(true), before, after, wh
 }
 
 /** What a later command on the same tree is told about `lint`, with the submodules at `submodules`. */
-function lintAnswer(dir: string, submodules: git.SubmoduleMap): string | undefined {
+async function lintAnswer(dir: string, submodules: git.SubmoduleMap): Promise<string | undefined> {
   if (committed === undefined) throw new Error('nothing was recorded');
   const request = buildRequest(createLedgerConfig(), dir, 'commit', { ...committed, topLevel: dir, submodules }).decision;
-  const decision = decide(request, git.readLedgerNote(request.tree));
+  const decision = decide(request, await git.readLedgerNote(request.tree));
   return decision.kind === 'hit' ? 'covered' : [...decision.uncovered.values()][0]?.code;
 }
 
@@ -131,18 +131,18 @@ describe('recordRun', () => {
     ['was unknown', { before: { submodules: 'unknown' }, after: { submodules: LIB_AT_B } }],
   ])('a failure while the submodule %s outweighs an older pass at B', async (_name, during) => {
     await record(repo.dir, { before: { submodules: LIB_AT_B }, after: { submodules: LIB_AT_B } });
-    expect(lintAnswer(repo.dir, LIB_AT_B)).toBe('covered');
+    expect(await lintAnswer(repo.dir, LIB_AT_B)).toBe('covered');
 
     await record(repo.dir, { ...during, result: createRun(false) });
-    expect(lintAnswer(repo.dir, LIB_AT_B)).toBe('failed');
+    expect(await lintAnswer(repo.dir, LIB_AT_B)).toBe('failed');
   });
 
   it('keeps a failure under its submodule map when nothing moved', async () => {
     const still = { before: { submodules: LIB_AT_B }, after: { submodules: LIB_AT_B } };
     await record(repo.dir, still);
     await record(repo.dir, { before: { submodules: LIB_AT_A }, after: { submodules: LIB_AT_A }, result: createRun(false) });
-    expect(lintAnswer(repo.dir, LIB_AT_A)).toBe('failed');
-    expect(lintAnswer(repo.dir, LIB_AT_B)).toBe('covered');
+    expect(await lintAnswer(repo.dir, LIB_AT_A)).toBe('failed');
+    expect(await lintAnswer(repo.dir, LIB_AT_B)).toBe('covered');
   });
 
   it('keeps a failure when the changed paths cannot be listed', async () => {
@@ -150,7 +150,7 @@ describe('recordRun', () => {
       throw new Error('bad object');
     });
     expect(await record(repo.dir, { result: createRun(false), after: { hash: OTHER_TREE } })).toEqual([{ reason: 'tree-changed', changedPaths: [] }]);
-    expect(lintAnswer(repo.dir, {})).toBe('failed');
+    expect(await lintAnswer(repo.dir, {})).toBe('failed');
   });
 
   it('keeps a failure, and no pass, when the tree cannot be hashed after the run', async () => {
@@ -159,7 +159,7 @@ describe('recordRun', () => {
     expect(await record(repo.dir, unhashable)).toEqual(notRecorded);
     expect(readLedgerRecords(repo.dir)).toEqual([]);
     expect(await record(repo.dir, { ...unhashable, result: createRun(false) })).toEqual(notRecorded);
-    expect(lintAnswer(repo.dir, {})).toBe('failed');
+    expect(await lintAnswer(repo.dir, {})).toBe('failed');
   });
 
   it('names the lock file that kept git from writing', async () => {

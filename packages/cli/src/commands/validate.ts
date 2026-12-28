@@ -13,6 +13,7 @@ import { detectContext } from '../utils/context-detector.js';
 import { inProjectDir } from '../utils/project-dir.js';
 import { addSuiteOption, rejectPositionalArgs, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
+import { LOCK_WAIT_SECS } from '../utils/validation-lock-wrapper.js';
 
 function parseWholeSeconds(value: string): number {
   if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Give a whole number of seconds, 0 or more.');
@@ -31,7 +32,7 @@ export function validateCommand(program: Command): void {
     .option('--retry-failed', 'Run only the steps without a recorded pass, and say when there is nothing to retry')
     .option('--no-lock', 'Run without the lock, even while another run holds it; no pass is recorded')
     .option('--no-wait', 'Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)')
-    .option('--wait-timeout <seconds>', 'Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: 300)', parseWholeSeconds, 300)
+    .option('--wait-timeout <seconds>', `Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: ${LOCK_WAIT_SECS})`, parseWholeSeconds, LOCK_WAIT_SECS)
     // Accepted here so the action can refuse them with a message about --suite
     .allowExcessArguments(true);
 

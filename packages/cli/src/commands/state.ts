@@ -99,10 +99,10 @@ interface LedgerState {
   readError?: string;
 }
 
-function readLedgerState({ loaded, suite }: RequestedSuite, hash: TreeHashResult): LedgerState | null {
+async function readLedgerState({ loaded, suite }: RequestedSuite, hash: TreeHashResult): Promise<LedgerState | null> {
   if (!loaded) return null;
   const { config, configDir } = loaded;
-  const answers = askLedgerForEverySuite(config, configDir, hash);
+  const answers = await askLedgerForEverySuite(config, configDir, hash);
   const { request, decision, exists, readError } = answers.get(suite) as LedgerAnswer;
   const outcome = outcomeOf(request.decision.required, decision);
   const commitSuite = resolveSuite(config, undefined, 'pre-commit');
@@ -125,7 +125,7 @@ async function executeStateCommand(options: StateOptions, requested: RequestedSu
   // Not in a git repository: nothing to look up
   const inRepository = isHashed(hash);
 
-  const state = inRepository && !options.runs ? readLedgerState(requested, hash) : null;
+  const state = inRepository && !options.runs ? await readLedgerState(requested, hash) : null;
   const wantsRuns = options.runs === true || options.all === true || findConfigPath() === null;
   const runs = inRepository && wantsRuns ? await getAllRunCacheForTree(hash.hash) : [];
 
@@ -179,7 +179,7 @@ function displaySuites(suites: Record<string, string>, write: Write): void {
  * Handle errors from state command
  */
 function handleStateError(error: unknown, verbose: boolean | undefined, write: Write): void {
-  if (error instanceof Error && error.message.includes('not a git repository')) {
+  if (error instanceof Error && error.message.includes('not a git repository (or any')) {
     console.log(stringifyYaml({ exists: false, error: 'Not in git repository' }));
 
     if (verbose) {

@@ -28,7 +28,7 @@ import { buildRetryPlan } from './retry-plan.js';
 import { createRunnerConfig } from './runner-adapter.js';
 import { stateCommandFor } from './suite-option.js';
 import { acquireForRun, type RunLock, type RunLockOptions } from './validation-lock-wrapper.js';
-import { exitCodeFor, verdictLineOf, verdictReasons, type NotRecorded, type Outcome } from './verdict.js';
+import { describeInterference, exitCodeFor, verdictLineOf, verdictReasons, type NotRecorded, type Outcome } from './verdict.js';
 import { outputYamlResult } from './yaml-output.js';
 
 export interface ValidateWorkflowOptions {
@@ -220,7 +220,7 @@ async function askNow(
 ): Promise<Answer> {
   const tree = await hashWorkingTree();
   timer.markWithThreshold('getGitTreeHash', 2000);
-  const answer = askLedger(config, configDir, suite, tree, { ignoreRecorded: force });
+  const answer = await askLedger(config, configDir, suite, tree, { ignoreRecorded: force });
   timer.mark('ledger read');
   return { ...answer, tree };
 }
@@ -304,6 +304,13 @@ async function answerOrRun(
   }
 }
 
+/** The verdict line, and what a failure may owe to another run. */
+function displayVerdict(result: ValidationResult, report: Parameters<typeof verdictReasons>[0], write: (text: string) => void): void {
+  write((result.verdict === 'passed' ? chalk.green : chalk.red)(`\n${verdictLineOf(result, verdictReasons(report))}`));
+  const interference = describeInterference(report.outcome, report.notRecorded);
+  if (interference !== undefined) write(chalk.yellow(`⚠️  ${interference}`));
+}
+
 /** Answer the suite, and report. */
 async function answerSuite(
   config: VibeValidateConfig,
@@ -321,14 +328,8 @@ async function answerSuite(
 
   const result = buildResultDocument({ command, request: answer.request, decision: answer.decision, outcome, runId, notRecorded });
   const passed = result.verdict === 'passed';
-  const reasons = verdictReasons({
-    outcome,
-    notRecorded,
-    advisoryFailures: result.advisoryFailures,
-    dependencyCheckSkipped,
-    nothingToRetry: options.retryFailed === true && outcome.kind === 'hit',
-  });
-  write((passed ? chalk.green : chalk.red)(`\n${verdictLineOf(result, reasons)}`));
+  const nothingToRetry = options.retryFailed === true && outcome.kind === 'hit';
+  displayVerdict(result, { outcome, notRecorded, advisoryFailures: result.advisoryFailures, dependencyCheckSkipped, nothingToRetry }, write);
 
   if (outcome.kind === 'lock-held' && !yaml) await writeDocumentToStderr(result);
   if (outcome.kind === 'executed') {

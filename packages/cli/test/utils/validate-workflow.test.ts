@@ -92,6 +92,8 @@ async function renderFailure(failedStep: string, phases: ReturnType<typeof phase
   return printed('error');
 }
 
+const ANOTHER_RUN = 'Another run was active while these steps ran and may have caused the failure.';
+
 const EVERY_STEP_PASSED = { lint: 'passed', unit: 'passed' };
 
 /** Try to take this project's lock, as another run would. */
@@ -263,13 +265,20 @@ describe('runValidateWorkflow', () => {
       ['with noLock', { noLock: true, waitSecs: 60 }, 'no-lock', '--no-lock'],
     ])('runs and records only failures %s', async (_name, lock, reason, wording) => {
       repo.breakUnit();
-      expect((await run(config, { lock })).exitCode).toBe(1);
+      const failing = await run(config, { lock });
+      expect(failing.exitCode).toBe(1);
       expect(printed('log')).toContain(`(passes not recorded: ${wording})`);
+      // With --no-lock nobody looked for another run
+      const blamed = reason === 'unlocked';
+      expect(printed('log').includes(ANOTHER_RUN)).toBe(blamed);
+      expect(failing.result.summary?.includes(ANOTHER_RUN)).toBe(blamed);
       expect(readLedgerRecords(repo.dir)).toMatchObject([{ passesWithheld: reason, steps: [{ name: 'unit', outcome: 'failed' }] }]);
 
       repo.repairUnit();
+      vi.mocked(console.log).mockClear();
       const passing = await run(config, { lock });
       expect(passing.exitCode).toBe(0);
+      expect(printed('log')).not.toContain(ANOTHER_RUN);
       expect(passing.result.recording).toEqual({ recorded: 'failures-only', reason });
       expect(readLedgerRecords(repo.dir)).toHaveLength(1);
     });
@@ -315,6 +324,7 @@ describe('runValidateWorkflow', () => {
         expect(result.recording).toEqual({ recorded: 'failures-only', reason: 'unlocked' });
         const advice = `set ${process.platform === 'win32' ? 'TEMP' : 'TMPDIR'} to a directory only you can write`;
         expect(printed('log')).toContain(advice);
+        expect(printed('log')).not.toContain(ANOTHER_RUN);
         expect(printed('error')).toContain(advice);
         expect(readLedgerRecords(repo.dir).map((entry) => stepNamesOf(entry))).toEqual([['unit']]);
       } finally {

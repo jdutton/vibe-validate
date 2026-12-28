@@ -81,7 +81,7 @@ describe('acquireForRun', () => {
     await take();
     const second = await take({ waitSecs: 1 });
     expect(second.waited).toBe(true);
-    expect(second.whyNoPasses()).toEqual({ reason: 'unlocked', why: `another run (pid ${process.pid}) still held it after 1s` });
+    expect(second.whyNoPasses()).toEqual({ reason: 'unlocked', why: `another run (pid ${process.pid}) still held it after 1s`, heldByAnother: true });
   });
 
   it('says that the holder is unknown when nothing readable names it', async () => {
@@ -90,7 +90,7 @@ describe('acquireForRun', () => {
 
     expect(await attempt()).toEqual({ kind: 'lock-held', holder: undefined });
     const second = await take({ waitSecs: 1 });
-    expect(second.whyNoPasses()).toEqual({ reason: 'unlocked', why: 'another run (holder unknown) still held it after 1s' });
+    expect(second.whyNoPasses()).toEqual({ reason: 'unlocked', why: 'another run (holder unknown) still held it after 1s', heldByAnother: true });
     const shown = vi.mocked(console.error).mock.calls.join('\n');
     expect(shown).toContain('Holder: unknown');
     expect(shown).not.toMatch(/PID|Started/);

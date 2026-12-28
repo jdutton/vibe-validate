@@ -65,6 +65,7 @@ describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, (
     const first = await startHolding(fx, 'h', ['validate']);
     const second = startVv(fx.dir, [command]);
     await second.printed(WAITING);
+    await second.printed('Timeout: 300s');
     fx.flag('release', true);
 
     expect((await first.finished).exitCode).toBe(0);
@@ -74,6 +75,22 @@ describe.concurrent('two runs that overlap', { timeout: SCENARIO_TIMEOUT_MS }, (
     expectVerdict(answer, 'PASSED', 'default', { executed: 0, cached: 1 });
     expect(answer.output).not.toContain('not recorded');
     expect(readLedgerRecords(fx.dir).map(stepNamesOf)).toEqual([['h']]);
+  });
+
+  // Windows has no way for a test to press Ctrl-C: kill() ends vv without telling it
+  it.skipIf(process.platform === 'win32')('Ctrl-C ends a pre-commit that waits, and leaves the run it waited for alone', async () => {
+    const fx = createPreCommitFixture(HELD_STEP);
+    const first = await startHolding(fx, 'h', ['validate']);
+    const second = startVv(fx.dir, ['pre-commit']);
+    await second.printed(WAITING);
+    second.signal('SIGINT');
+    const interrupted = await second.finished;
+    fx.flag('release', true);
+
+    expect(interrupted.exitCode, interrupted.output).toBe(130);
+    expect(interrupted.output).not.toMatch(/(PASSED|FAILED|NOT VERIFIED) suite=/);
+    expect((await first.finished).exitCode).toBe(0);
+    expect(takeMarkerLines(fx.markDir)).toEqual([]);
   });
 
   it('a covered suite is answered while another run holds the lock, and --check answers at once', async () => {

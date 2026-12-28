@@ -38,9 +38,9 @@ export function snapshotCommand(program: Command): void {
 const STATUS = { passed: chalk.green('✅ Passed'), failed: chalk.red('❌ Failed'), 'not-verified': chalk.yellow('❔ Not verified') };
 
 /** The newest record of a tree; null when it has none. */
-function readNewestRun(treeHash: string): RecordedRun | null {
+async function readNewestRun(treeHash: string): Promise<RecordedRun | null> {
   try {
-    const note = readLedgerNoteForDisplay(treeHash);
+    const note = await readLedgerNoteForDisplay(treeHash);
     return note && newestRun(note);
   } catch (error) {
     // The snapshot is there to recover files, which needs no ledger
@@ -51,8 +51,8 @@ function readNewestRun(treeHash: string): RecordedRun | null {
 /**
  * Display what is recorded of a tree hash
  */
-function displayValidationHistory(tree: TreeHashResult): void {
-  const run = isHashed(tree) ? readNewestRun(tree.hash) : null;
+async function displayValidationHistory(tree: TreeHashResult): Promise<void> {
+  const run = isHashed(tree) ? await readNewestRun(tree.hash) : null;
   if (run === null) {
     console.log(chalk.gray('  Validation Status: Not yet validated'));
     return;
@@ -86,7 +86,7 @@ async function executeSnapshotCommand(options: { verbose?: boolean }): Promise<v
   }
 
   // Check if snapshot has validation history
-  displayValidationHistory(treeHashResult);
+  await displayValidationHistory(treeHashResult);
 
   // Show recovery instructions
   console.log(chalk.blue('\n🔧 Recovery Instructions\n'));

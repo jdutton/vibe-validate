@@ -18,8 +18,7 @@ import {
   getRemoteUrl,
   verifyRef,
   verifyRefOrThrow,
-  isMergeInProgress,
-  isRebaseInProgress,
+  operationsInProgress,
   getDiffStats,
   getCommitCount,
 } from '../src/git-commands.js';
@@ -44,6 +43,16 @@ vi.mock('node:fs', async (importOriginal) => {
     existsSync: vi.fn(),
   };
 });
+
+const GIT_DIR = '/path/to/repo/.git';
+
+/** @param present - What the git directory holds, git's own names */
+function operationsWith(present: string[], success = true) {
+  vi.mocked(gitExecutor.executeGitCommand).mockReturnValue({ success, stdout: success ? GIT_DIR : '', stderr: '', exitCode: success ? 0 : 128 });
+  const paths = new Set(present.map((name) => join(GIT_DIR, name)));
+  vi.mocked(existsSync).mockImplementation((path) => paths.has(String(path)));
+  return operationsInProgress();
+}
 
 describe('git-commands', () => {
   beforeEach(() => {
@@ -189,79 +198,21 @@ describe('git-commands', () => {
     });
   });
 
-  describe('isMergeInProgress', () => {
-    it('should return true when merge is in progress', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
-
-      const result = isMergeInProgress();
-
-      expect(gitExecutor.tryGitCommand).toHaveBeenCalledWith(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
-      expect(result).toBe(true);
+  describe('operationsInProgress', () => {
+    it.each([
+      [['MERGE_HEAD'], { merge: true, rebase: false }],
+      [['rebase-merge'], { merge: false, rebase: true }],
+      [['rebase-apply'], { merge: false, rebase: true }],
+      [['rebase-merge', 'MERGE_HEAD'], { merge: true, rebase: true }],
+      [['rebase-stash'], { merge: false, rebase: false }],
+      [[], { merge: false, rebase: false }],
+    ])('with %j in the git directory', (present, expected) => {
+      expect(operationsWith(present)).toEqual(expected);
     });
 
-    it('should return false when no merge is in progress', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-      const result = isMergeInProgress();
-
-      expect(result).toBe(false);
-    });
-  });
-
-  describe('isRebaseInProgress', () => {
-    const GIT_DIR = '/path/to/repo/.git';
-    // Production uses path.join, which produces backslash separators on Windows.
-    // Build comparison paths the same way so the mock matches on every platform.
-    const REBASE_MERGE_PATH = join(GIT_DIR, 'rebase-merge');
-    const REBASE_APPLY_PATH = join(GIT_DIR, 'rebase-apply');
-    const MERGE_HEAD_PATH = join(GIT_DIR, 'MERGE_HEAD');
-    const REBASE_STASH_PATH = join(GIT_DIR, 'rebase-stash');
-
-    beforeEach(() => {
-      // Inside a git repo by default; the "no repo" test overrides this.
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(GIT_DIR);
-    });
-
-    it('should return true when .git/rebase-merge directory exists (interactive rebase)', () => {
-      vi.mocked(existsSync).mockImplementation((p) => p === REBASE_MERGE_PATH);
-
-      expect(isRebaseInProgress()).toBe(true);
-    });
-
-    it('should return true when .git/rebase-apply directory exists (am-based rebase)', () => {
-      vi.mocked(existsSync).mockImplementation((p) => p === REBASE_APPLY_PATH);
-
-      expect(isRebaseInProgress()).toBe(true);
-    });
-
-    it('should return true when both rebase directories exist', () => {
+    it('is neither outside a git repository', () => {
       vi.mocked(existsSync).mockReturnValue(true);
-
-      expect(isRebaseInProgress()).toBe(true);
-    });
-
-    it('should return false when no rebase is in progress', () => {
-      vi.mocked(existsSync).mockReturnValue(false);
-
-      expect(isRebaseInProgress()).toBe(false);
-    });
-
-    it('should not be confused by a similarly-named file (only checks rebase-merge/rebase-apply)', () => {
-      vi.mocked(existsSync).mockImplementation((p) =>
-        p === MERGE_HEAD_PATH || p === REBASE_STASH_PATH
-      );
-
-      expect(isRebaseInProgress()).toBe(false);
-    });
-
-    it('should return false (not throw) when outside a git repository', () => {
-      // Outside a repo, isRebaseInProgress short-circuits via isGitRepository
-      // before ever calling getGitDir, matching isMergeInProgress's contract.
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-      expect(() => isRebaseInProgress()).not.toThrow();
-      expect(isRebaseInProgress()).toBe(false);
+      expect(operationsWith([], false)).toEqual({ merge: false, rebase: false });
     });
   });
 

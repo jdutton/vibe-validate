@@ -134,6 +134,13 @@ export function writeFiles(dir: string, files: Record<string, string>): void {
   }
 }
 
+/** Point a submodule at no repository. Git hides its `.git` file on Windows, which refuses to overwrite a hidden one. */
+export function breakSubmodule(fx: Fixture, path: string): void {
+  const gitFile = join(fx.dir, path, '.git');
+  rmSync(gitFile);
+  writeFileSync(gitFile, 'gitdir: nowhere\n');
+}
+
 /** An empty repository on `main` with a user. */
 export const copyEmptyRepo = directoryTemplate(afterAll, (dir) => {
   gitIn(dir, 'init', '-q', '-b', 'main');

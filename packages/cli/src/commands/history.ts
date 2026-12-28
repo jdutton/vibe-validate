@@ -279,7 +279,7 @@ function exitWithoutHistory(treeHash: string, hasRunCache: boolean): never {
 /** Show the records of one tree in the order of its note, and with `--all`, or in a project without a config, its run cache. */
 async function showHistory(requested: string | undefined, { all = false, yaml = false }: ShowOptions): Promise<void> {
   const treeHash = await resolveTree(requested);
-  const note = FULL_TREE_HASH.test(treeHash) ? readLedgerNoteForDisplay(treeHash) : null;
+  const note = FULL_TREE_HASH.test(treeHash) ? await readLedgerNoteForDisplay(treeHash) : null;
   const wantsRunCache = all || (note === null && findConfigPath() === null);
   const runCache = wantsRunCache || note === null ? await getAllRunCacheForTree(treeHash) : [];
 

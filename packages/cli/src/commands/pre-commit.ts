@@ -25,8 +25,7 @@ import {
   getTrackingDivergence,
   getUpstreamRef,
   getGitTreeHash,
-  isMergeInProgress,
-  isRebaseInProgress,
+  operationsInProgress,
   readCommit,
   refKey,
   type Commit,
@@ -53,6 +52,7 @@ import {
 } from '../utils/secret-scanning.js';
 import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
+import { LOCK_WAIT_SECS } from '../utils/validation-lock-wrapper.js';
 import { counted, describeCommit, type CommitFacts } from '../utils/verdict.js';
 
 
@@ -413,8 +413,7 @@ export function preCommitCommand(program: Command): void {
         // mid-flight. During a merge, being behind origin/main is expected - the
         // merge commit resolves it. During a rebase, HEAD is transiently
         // rewinding. Decided here so we don't fetch a ref nothing will read.
-        const mergeInProgress = isMergeInProgress();
-        const rebaseInProgress = isRebaseInProgress();
+        const { merge: mergeInProgress, rebase: rebaseInProgress } = operationsInProgress();
         const baseGuardActive = branchMode !== 'off' && !mergeInProgress && !rebaseInProgress;
         // Mid-rebase HEAD is detached, so there is no upstream to compare
         // against - the tracking guard would report "no remote tracking branch",
@@ -513,8 +512,7 @@ export function preCommitCommand(program: Command): void {
           configDir: process.cwd(),
           verbose,
           context: detectContext(),
-          // Shorter than validate's 300: a commit is waiting
-          lock: { waitSecs: 30 },
+          lock: { waitSecs: LOCK_WAIT_SECS },
         });
 
         // Step 8: Report results

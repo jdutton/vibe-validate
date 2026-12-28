@@ -79,33 +79,17 @@ export function verifyRefOrThrow(ref: string): string {
 }
 
 /**
- * Check if git is currently in the middle of a merge
- * @returns true if MERGE_HEAD exists (merge in progress), false otherwise
- */
-export function isMergeInProgress(): boolean {
-  return tryGitCommand(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
-}
-
-/**
- * Check if git is currently in the middle of a rebase.
+ * Whether git is in the middle of a merge, of a rebase, or of both; neither
+ * outside a repository.
  *
  * Git uses two different scratch directories depending on which rebase
  * backend is active: `rebase-merge` (interactive / default since git 2.26)
- * and `rebase-apply` (legacy `am`-based). Either being present means a
- * rebase is mid-flight.
- *
- * Returns `false` (rather than throwing) when called outside a git
- * repository, matching the contract of `isMergeInProgress()`.
- *
- * @returns true if a rebase is in progress, false otherwise
+ * and `rebase-apply` (legacy `am`-based).
  */
-export function isRebaseInProgress(): boolean {
-  if (!isGitRepository()) {
-    return false;
-  }
-  const gitDir = getGitDir();
-  return existsSync(join(gitDir, 'rebase-merge'))
-    || existsSync(join(gitDir, 'rebase-apply'));
+export function operationsInProgress(): { merge: boolean; rebase: boolean } {
+  const { success, stdout: gitDir } = executeGitCommand(['rev-parse', '--git-dir'], { ignoreErrors: true });
+  const has = (name: string): boolean => success && existsSync(join(gitDir, name));
+  return { merge: has('MERGE_HEAD'), rebase: has('rebase-merge') || has('rebase-apply') };
 }
 
 /**

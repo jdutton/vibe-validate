@@ -189,7 +189,7 @@ const NOT_RECORDED: Array<[NotRecorded, string, 'failures-only' | 'none']> = [
   [{ reason: 'tree-changed', changedPaths: [] }, 'not recorded: the tree changed during the run', 'failures-only'],
   [{ reason: 'tree-not-hashed', cause: 'index is corrupt' }, 'not recorded: the tree could not be hashed: index is corrupt', 'none'],
   [{ reason: 'submodule-state-unknown', cause: "unmapped gitlink at 'vendor/emb'" }, "not recorded: submodule state unknown: unmapped gitlink at 'vendor/emb'", 'failures-only'],
-  [{ reason: 'unlocked', why: 'waited 30 s' }, 'passes not recorded: ran without the lock: waited 30 s', 'failures-only'],
+  [{ reason: 'unlocked', why: 'waited 30 s', heldByAnother: true }, 'passes not recorded: ran without the lock: waited 30 s', 'failures-only'],
   [{ reason: 'no-lock' }, 'passes not recorded: --no-lock', 'failures-only'],
   [{ reason: 'lock-lost' }, 'passes not recorded: lock lost', 'failures-only'],
   [{ reason: 'write-failed', cause: 'update-ref did not commit' }, 'not recorded: write-failed: update-ref did not commit', 'none'],
@@ -270,6 +270,10 @@ describe('formatVerdictLine', () => {
     const line = formatVerdictLine({ ...base, verdict, reasons: ['one'] });
     expect(hasVerdictLine(`> validate\n\n${line}\nmore\n`)).toBe(true);
     expect(hasVerdictLine(`the last run said ${line}`)).toBe(false);
+    // As `pnpm -r`, turbo and concurrently print the lines of several packages
+    for (const prefix of ['packages/x validate: ', '@scope/x:validate: ', '[0] ']) {
+      expect(hasVerdictLine(`${prefix}> validate\n${prefix}${line}\n`), prefix).toBe(true);
+    }
   });
 
   it('puts each reason in its own parentheses', () => {

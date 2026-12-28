@@ -106,45 +106,29 @@ describe('notePath', () => {
 });
 
 describe('readLedgerNote', () => {
-  it('asks cat-file --batch for the note path in Buffer mode with LC_ALL=C', () => {
-    stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`));
-    stubGit('');
-    expect(readLedgerNote(TREE)).toEqual({ kind: 'missing' });
-    const { args, options } = gitCall();
-    expect(args).toEqual(['cat-file', '--batch']);
-    expect(options.binary).toBe(true);
-    expect(options.env).toEqual({ LC_ALL: 'C' });
-    expect(Buffer.isBuffer(options.stdin) && options.stdin.toString()).toBe(`${LEDGER_REF}:ab/${'1'.repeat(38)}\n`);
+  it('returns the blob bytes', async () => {
+    const child = stubNextSpawn(createLedgerObjects({ [OID_D]: { type: 'blob', content: Buffer.from('x\r\n') } }));
+    expect(await readLedgerNote(TREE)).toEqual({ kind: 'bytes', bytes: Buffer.from('x\r\n') });
+    expect(child.stdin.writableEnded).toBe(true);
   });
 
-  it('returns the blob bytes', () => {
-    stubGit(Buffer.from(`${OID_D} blob 3\nx\r\n\n`));
-    const read = readLedgerNote(TREE);
-    expect(read.kind === 'bytes' && read.bytes.toString()).toBe('x\r\n');
+  it.each([
+    ['its directory', `cd${'1'.repeat(38)}`],
+    ['its file', `ab${'2'.repeat(38)}`],
+  ])('answers missing for a tree when the ledger has not %s, without another process', async (_what, tree) => {
+    stubNextSpawn(createLedgerObjects());
+    expect(await readLedgerNote(tree)).toEqual({ kind: 'missing' });
+    expect(executeGitCommand).not.toHaveBeenCalled();
   });
 
-  it('throws when git fails', () => {
-    stubGit(Buffer.alloc(0), 128);
-    expect(() => readLedgerNote(TREE)).toThrow(/cat-file/);
+  it('throws when git fails', async () => {
+    stubNextSpawn({}, { dieOnRequest: 1 });
+    await expect(readLedgerNote(TREE)).rejects.toThrow(/cat-file/);
   });
 
-  it('reads a note that another run wrote after the first request', () => {
-    stubGit(Buffer.from('x missing\n'));
-    stubGit('', 128);
-    stubGit(OID_A);
-    stubGit('100644 blob');
-    stubGit(Buffer.from(`${OID_D} blob 2\nx\n\n`));
-    expect(readLedgerNote(TREE)).toEqual({ kind: 'bytes', bytes: Buffer.from('x\n') });
-  });
-
-  it('throws when the note path names a tree', () => {
-    stubGit(Buffer.from(`${OID_D} tree 0\n\n`));
-    expect(() => readLedgerNote(TREE)).toThrow(/not a blob/);
-  });
-
-  it('throws on a truncated response', () => {
-    stubGit(Buffer.from(`${OID_D} blob 9\nab`));
-    expect(() => readLedgerNote(TREE)).toThrow(/incomplete/);
+  it('throws when the note path names a tree', async () => {
+    stubNextSpawn(createLedgerObjects({ [OID_C]: { type: 'tree', content: encodeTree([{ mode: '40000', name: '1'.repeat(38), oid: OID_D }]) } }));
+    await expect(readLedgerNote(TREE)).rejects.toThrow(/not a blob/);
   });
 });
 
@@ -296,10 +280,10 @@ describe('listings', () => {
 });
 
 describe('revParseDisplay', () => {
-  it('asks the three questions in one spawn, --abbrev-ref last', () => {
-    stubGit(`${OID_A}\n${OID_B}\nfeat/x`);
+  it('asks the three questions in one spawn, the name last', () => {
+    stubGit(`${OID_A}\n${OID_B}\nrefs/heads/feat/x`);
     expect(revParseDisplay()).toEqual({ headCommit: OID_A, headTree: OID_B, branch: 'feat/x' });
-    expect(gitCall().args).toEqual(['rev-parse', 'HEAD', 'HEAD^{tree}', '--abbrev-ref', 'HEAD']);
+    expect(gitCall().args).toEqual(['rev-parse', 'HEAD', 'HEAD^{tree}', '--symbolic-full-name', 'HEAD']);
   });
 
   it('omits the branch on a detached HEAD', () => {
@@ -412,37 +396,12 @@ describe('note size cap', () => {
     expect(LEDGER_NOTE_MAX_BYTES).toBe(8 * 1024 * 1024);
   });
 
-  it('readLedgerNote sizes maxBuffer to the cap plus the header margin', () => {
-    stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`));
-    stubGit('');
-    readLedgerNote(TREE);
-    expect(gitCall().options).toMatchObject({ maxBuffer: LEDGER_NOTE_MAX_BYTES + 256 });
-    stubGit(Buffer.from(`${OID_D} blob 3\nabc\n`));
-    readLedgerNote(TREE, 16);
-    expect(gitCall(2).options).toMatchObject({ maxBuffer: 16 + 256 });
-  });
-
-  it('readLedgerNote reports oversize from the header of a truncated, failed read (maxBuffer overrun)', () => {
-    stubGit(Buffer.from(`${OID_D} blob 5000\nabcdefgh`), 1);
-    expect(readLedgerNote(TREE, 1024)).toEqual({ kind: 'oversize', size: 5000 });
-  });
-
-  it('readLedgerNote reports oversize when the whole note arrived but is over the cap', () => {
-    stubGit(Buffer.from(`${OID_D} blob 5\nabcde\n`));
-    expect(readLedgerNote(TREE, 4)).toEqual({ kind: 'oversize', size: 5 });
-  });
-
-  it('readLedgerNote returns a note exactly at the cap', () => {
-    stubGit(Buffer.from(`${OID_D} blob 4\nabcd\n`));
-    const read = readLedgerNote(TREE, 4);
-    expect(read.kind === 'bytes' && read.bytes.toString()).toBe('abcd');
-  });
-
-  it('readLedgerNote throws when a read under the cap failed', () => {
-    stubGit(Buffer.from(`${OID_D} blob 3\nab`), 1);
-    expect(() => readLedgerNote(TREE, 1024)).toThrow(/exit code 1/);
-    stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`), 1);
-    expect(() => readLedgerNote(TREE)).toThrow(/exit code 1/);
+  it.each([
+    [4, { kind: 'oversize', size: 5 }],
+    [5, { kind: 'bytes', bytes: Buffer.from('note\n') }],
+  ])('readLedgerNote with a cap of %i bytes', async (cap, expected) => {
+    stubNextSpawn(createLedgerObjects());
+    expect(await readLedgerNote(TREE, cap)).toEqual(expected);
   });
 
   it('session readBlob defaults to the cap and reports oversize; readLedgerObjects reads any size', async () => {

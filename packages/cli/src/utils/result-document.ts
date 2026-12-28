@@ -11,6 +11,7 @@ import type { BuiltRequest } from './request.js';
 import { cachedFrom } from './retry-plan.js';
 import {
   checkExitCodeFor,
+  describeInterference,
   describeUncovered,
   exitCodeFor,
   failedOnItsOwn,
@@ -131,7 +132,8 @@ export function buildResultDocument(input: ResultDocumentInput): ValidationResul
   const why = notVerified(outcome);
   const advisory = advisoryFailures(input, run, phases);
   // The runner's words, unless they claim a pass this verdict does not
-  const summary = run?.passed === passed ? run.summary : summarize(verdict, failedStep, why?.detail);
+  const ended = run?.passed === passed ? run.summary : summarize(verdict, failedStep, why?.detail);
+  const summary = [ended, describeInterference(outcome, input.notRecorded)].filter(Boolean).join('. ') || undefined;
 
   return {
     passed,

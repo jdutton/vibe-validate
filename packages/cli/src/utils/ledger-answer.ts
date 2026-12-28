@@ -48,10 +48,10 @@ export function isHashed(tree: Pick<WorkingTree, 'hash'>): boolean {
 }
 
 /** A note git cannot read answers nothing: the steps run, which is always safe. */
-function readNote(hash: TreeHashResult): Note {
+async function readNote(hash: TreeHashResult): Promise<Note> {
   if (!isHashed(hash)) return NO_NOTE;
   try {
-    return readLedgerNote(hash.hash);
+    return await readLedgerNote(hash.hash);
   } catch (error) {
     const readError = `Could not read the validation ledger: ${messageOf(error)}`;
     console.error(chalk.yellow(`⚠️  ${readError}`));
@@ -69,19 +69,19 @@ function answerFrom(note: Note, request: BuiltRequest): LedgerAnswer {
  * @param options.ignoreRecorded - Ask as if nothing were recorded (`--force`)
  * @throws When the suite selects no steps, or is not declared
  */
-export function askLedger(
+export async function askLedger(
   config: VibeValidateConfig,
   configDir: string,
   suite: string,
   hash: TreeHashResult,
   { ignoreRecorded = false }: { ignoreRecorded?: boolean } = {},
-): LedgerAnswer {
+): Promise<LedgerAnswer> {
   const request = buildRequest(config, configDir, suite, hash);
-  return answerFrom(ignoreRecorded ? NO_NOTE : readNote(hash), request);
+  return answerFrom(ignoreRecorded ? NO_NOTE : await readNote(hash), request);
 }
 
 /** The answer for each declared suite, from one read of the ledger. */
-export function askLedgerForEverySuite(config: VibeValidateConfig, configDir: string, hash: TreeHashResult): Map<string, LedgerAnswer> {
-  const note = readNote(hash);
+export async function askLedgerForEverySuite(config: VibeValidateConfig, configDir: string, hash: TreeHashResult): Promise<Map<string, LedgerAnswer>> {
+  const note = await readNote(hash);
   return new Map(declaredSuites(config).map((suite) => [suite, answerFrom(note, buildRequest(config, configDir, suite, hash))]));
 }

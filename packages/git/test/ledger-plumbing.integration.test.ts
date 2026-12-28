@@ -116,7 +116,7 @@ async function setupNote(tree: string, bytes: Buffer): Promise<string> {
   return commit;
 }
 
-function expectBytes(read: ReturnType<typeof readLedgerNote>, bytes: Buffer): void {
+function expectBytes(read: Awaited<ReturnType<typeof readLedgerNote>>, bytes: Buffer): void {
   expect(read.kind).toBe('bytes');
   if (read.kind === 'bytes') expect(read.bytes.equals(bytes)).toBe(true);
 }
@@ -150,9 +150,9 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     if (refFormat === 'reftable' && !REFTABLE_OK) context.skip();
   });
 
-  it('readLedgerNote returns missing with no ref', () => {
+  it('readLedgerNote returns missing with no ref', async () => {
     setupRepo(refFormat);
-    expect(readLedgerNote(TREE_A)).toEqual({ kind: 'missing' });
+    expect(await readLedgerNote(TREE_A)).toEqual({ kind: 'missing' });
   });
 
   it('readLedgerObjects with no ref reports no tip and the repository hash length', async () => {
@@ -166,8 +166,8 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     const bytes = Buffer.from('{"v":1,"runId":"r1"}\n');
     const commit = await setupNote(TREE_A, bytes);
 
-    expectBytes(readLedgerNote(TREE_A), bytes);
-    expect(readLedgerNote(TREE_B)).toEqual({ kind: 'missing' });
+    expectBytes(await readLedgerNote(TREE_A), bytes);
+    expect(await readLedgerNote(TREE_B)).toEqual({ kind: 'missing' });
 
     const read = await readLedgerObjects(TREE_A);
     expect(read.tip).toBe(commit);
@@ -187,7 +187,7 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     ]);
     await setupNote(TREE_A, bytes);
 
-    expectBytes(readLedgerNote(TREE_A), bytes);
+    expectBytes(await readLedgerNote(TREE_A), bytes);
     const read = await readLedgerObjects(TREE_A);
     expect(read.noteBytes?.equals(bytes)).toBe(true);
   });
@@ -196,11 +196,9 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     setupRepo(refFormat);
     const bytes = Buffer.alloc(4096, 0x61);
     await setupNote(TREE_A, bytes);
-    // Far over the cap: the read overruns maxBuffer and the header decides.
-    expect(readLedgerNote(TREE_A, 1024)).toEqual({ kind: 'oversize', size: 4096 });
-    // One byte over: the whole note fits in maxBuffer and is still oversize.
-    expect(readLedgerNote(TREE_A, 4095)).toEqual({ kind: 'oversize', size: 4096 });
-    expectBytes(readLedgerNote(TREE_A, 4096), bytes);
+    expect(await readLedgerNote(TREE_A, 1024)).toEqual({ kind: 'oversize', size: 4096 });
+    expect(await readLedgerNote(TREE_A, 4095)).toEqual({ kind: 'oversize', size: 4096 });
+    expectBytes(await readLedgerNote(TREE_A, 4096), bytes);
   });
 
   it('a note over 10 MiB is oversize to readers and read whole by the writer', async () => {
@@ -210,7 +208,7 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     bytes[size - 1] = 0xff;
     await setupNote(TREE_A, bytes);
     expect(LEDGER_NOTE_MAX_BYTES).toBe(8 * 1024 * 1024);
-    expect(readLedgerNote(TREE_A)).toEqual({ kind: 'oversize', size });
+    expect(await readLedgerNote(TREE_A)).toEqual({ kind: 'oversize', size });
 
     const read = await readLedgerObjects(TREE_A);
     expect(read.noteBytes?.equals(bytes)).toBe(true);
@@ -304,7 +302,7 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     expect(deleteRefCas(LEDGER_REF, second)).toBe(false);
     expect((await readLedgerObjects(TREE_A)).tip).toBe(first);
     expect(deleteRefCas(LEDGER_REF, first)).toBe(true);
-    expect(readLedgerNote(TREE_A)).toEqual({ kind: 'missing' });
+    expect(await readLedgerNote(TREE_A)).toEqual({ kind: 'missing' });
   });
 
   it('SHA-256 repository: hashLength 64', async () => {
@@ -317,7 +315,7 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     const read = await readLedgerObjects(tree);
     expect(read.hashLength).toBe(64);
     expect(read.noteBytes?.equals(bytes)).toBe(true);
-    expectBytes(readLedgerNote(tree), bytes);
+    expectBytes(await readLedgerNote(tree), bytes);
   });
 
   it.each([
@@ -329,7 +327,7 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     const dir = setupRepo(refFormat);
     await setupNote(TREE_A, Buffer.from('doomed\n'));
     deleteGitObject(dir, git(dir, 'rev-parse', revision).trim());
-    expect(() => readLedgerNote(tree)).toThrow(`${LEDGER_REF} cannot be read`);
+    await expect(readLedgerNote(tree)).rejects.toThrow(/objects it names are missing|is missing from the object store/);
   });
 
   it('a ledger whose commit is lost is an error to a session, not an absent ledger', async () => {

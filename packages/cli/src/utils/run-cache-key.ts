@@ -1,12 +1,33 @@
 /**
  * Run Cache Key
  *
- * The key a nested `vv run` result is stored and looked up under.
+ * The key a nested `vv run` result is stored and looked up under, and which
+ * commands have none.
  */
 
 import { createHash } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 import { encodeRunCacheKey, type TreeHashResult } from '@vibe-validate/git';
+
+/** What vv is started by: its names, its package, or the script behind them */
+const VV_PROGRAM = /(?:^|\/)(?:vv|vibe-validate|@vibe-validate\/cli|dist\/bin)(?:@|$)/;
+
+function isVibeValidate(word: string): boolean {
+  const program = word.toLowerCase().replaceAll('\\', '/').replace(/\.(?:js|cmd|ps1|exe)$/, '');
+  return VV_PROGRAM.test(program) && !(isAbsolute(word) && existsSync(word) && statSync(word).isDirectory());
+}
+
+/**
+ * Whether a command line starts vv, whose answer depends on more than the tree:
+ * remote branches, the ledger, the machine. It errs on the side of yes, which
+ * only costs a cached pass, so any word that can be vv counts. An absolute path
+ * of a directory cannot, such as a repository named like vv.
+ */
+export function startsVibeValidate(command: string): boolean {
+  return command.split(/[\s'"`;&|()<>=]+/).some((word) => isVibeValidate(word));
+}
 
 /**
  * The `vv run` cache key for a command in a worktree

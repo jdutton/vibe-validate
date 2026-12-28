@@ -300,7 +300,7 @@ describe('state command', () => {
     await recordOutcomes(config, { lint: 'failed' });
     loseObject(process.cwd(), revision((await git.getGitTreeHash()).hash));
     expect(await state(env, '--verbose')).toBe(0);
-    expect(shown()).toMatchObject({ exists: false, error: expect.stringContaining('Could not read the validation ledger: refs/vibe-validate/ledger') });
+    expect(shown()).toMatchObject({ exists: false, error: expect.stringMatching(/^Could not read the validation ledger: .*missing/) });
     expect(await checkValidationStatus(config, { configDir: process.cwd(), suite: 'default' })).toBe(2);
     expect(printed('log')).not.toMatch(/never ran|No validation or run cache found/);
   });
@@ -406,7 +406,7 @@ describe('state command', () => {
   });
 
   it('exits 0 and says so when git reports no repository', async () => {
-    vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(new Error('not a git repository'));
+    vi.mocked(git.getGitTreeHash).mockRejectedValueOnce(new Error('not a git repository (or any of the parent directories): .git'));
     expect(await state(env, '--verbose')).toBe(0);
     expect(shown()).toEqual({ exists: false, error: 'Not in git repository' });
     expect(printed('log')).toContain('Not in a git repository');

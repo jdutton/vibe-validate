@@ -14,6 +14,7 @@ import yaml from 'yaml';
 import { getCliPath } from '../helpers/cli-execution-helpers.js';
 import {
   addSubmodule,
+  breakSubmodule,
   createFixture,
   createPreCommitFixture,
   expectVerdict,
@@ -215,6 +216,18 @@ describe('vv validate on the ledger', { timeout: SCENARIO_TIMEOUT_MS }, () => {
     expect(parseDocument(check.stdout)).toMatchObject({ passed: false, verdict: 'not-verified', checkExitCode: 2 });
   });
 
+  it('names a broken submodule as what is wrong, not a missing repository', async () => {
+    const fx = createFixture(markerSteps([{ name: 'p' }]));
+    addSubmodule(fx, 'lib');
+    breakSubmodule(fx, 'lib');
+    const run = await fx.vv(['validate']);
+    expect(run.exitCode, run.output).toBe(0);
+    expect(run.output).toMatch(/\(not recorded: the tree could not be hashed: .*not a git repository: .*nowhere/);
+    const state = await fx.vv(['state']);
+    expect(state.exitCode, state.output).toBe(1);
+    expect(state.output).toContain('nowhere');
+  });
+
   it('a step that changes the tree costs its siblings their passes, not their failures', async () => {
     const steps = [{ name: 'ok' }, { name: 'bad', mode: 'toggle' }, { name: 'rewrite', mode: 'touch' }];
     const fx = createFixture((cmd) => ({
@@ -245,12 +258,12 @@ process.exit(status ?? 1);
     expectVerdict(await inner.vv(['validate']), 'PASSED', 'default', { executed: 0, cached: 1 });
   });
 
-  it('vv run stores no pass for what a nested vv reports as text: the ledger keeps the answer', async () => {
+  it('vv run stores no pass for a nested vv: its answer depends on more than the tree', async () => {
     const vv = `node ${JSON.stringify(getCliPath('vibe-validate'))}`;
     const fx = createPreCommitFixture(markerSteps([{ name: 'p' }], { preCommit: true }), {
       'package.json': JSON.stringify({ name: 'nested', scripts: { validate: `${vv} validate` } }),
     });
-    for (const command of [`${vv} validate`, `${vv} validate --check`, `${vv} pre-commit`, 'npm run validate']) {
+    for (const command of [`${vv} validate`, `${vv} validate --check`, `${vv} pre-commit`, `${vv} state`, `${vv} sync-check`, 'npm run validate']) {
       const run = await fx.vv(['run', command]);
       expect(run.exitCode, run.output).toBe(0);
       expect(fx.git('for-each-ref', 'refs/notes/vibe-validate/run'), command).toBe('');

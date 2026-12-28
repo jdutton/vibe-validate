@@ -263,6 +263,8 @@ describe('compareWithCommit', () => {
     expect(compareWithCommit('unknown')).toMatchObject({ isWhatWasChecked: undefined });
 
     git(main, 'config', 'submodule.lib.ignore', 'all');
+    // Removed first: git hides this file on Windows, which refuses to overwrite a hidden one
+    rmSync(join('lib', '.git'));
     writeFileSync(join('lib', '.git'), 'gitdir: nowhere\n');
     expect(compareWithCommit(hash)).toEqual(UNKNOWN);
 

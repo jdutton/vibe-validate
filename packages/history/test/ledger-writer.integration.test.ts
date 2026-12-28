@@ -51,14 +51,14 @@ function createRecord(tree: string, runId: string, outcome = 'failed'): LedgerRe
 }
 
 /** The note bytes for `tree` in the cwd repository, or null with no note. */
-function readNoteBytes(tree: string): Buffer | null {
-  const read = readLedgerNote(tree, Number.MAX_SAFE_INTEGER);
+async function readNoteBytes(tree: string): Promise<Buffer | null> {
+  const read = await readLedgerNote(tree, Number.MAX_SAFE_INTEGER);
   return read.kind === 'bytes' ? read.bytes : null;
 }
 
 /** The runIds of the records in the note for `tree`, in line order. */
-function readRunIds(tree: string): string[] {
-  const bytes = readNoteBytes(tree);
+async function readRunIds(tree: string): Promise<string[]> {
+  const bytes = await readNoteBytes(tree);
   if (!bytes) return [];
   return readNoteForDisplay(bytes, tree).records.map((line) => line.record?.runId ?? `blocking: ${line.blocking ?? ''}`);
 }
@@ -134,7 +134,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     const tip = ledgerTip(repo);
     expect(runGit(repo, ['cat-file', '-p', tip])).not.toMatch(/^parent /m);
     expect(runGit(repo, ['ls-tree', '-r', '--name-only', tip])).toBe(`5e/${'7'.repeat(38)}`);
-    expect(readRunIds(SHA1_TREE)).toEqual(['run-1']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['run-1']);
   });
 
   it('later commits stay parentless and keep every earlier record and note', async () => {
@@ -144,8 +144,8 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     await writeRecord(otherTree, 'other');
     await writeRecord(SHA1_TREE, 'run-2');
     expect(runGit(repo, ['cat-file', '-p', ledgerTip(repo)])).not.toMatch(/^parent /m);
-    expect(readRunIds(SHA1_TREE)).toEqual(['run-1', 'run-2']);
-    expect(readRunIds(otherTree)).toEqual(['other']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['run-1', 'run-2']);
+    expect(await readRunIds(otherTree)).toEqual(['other']);
   });
 
   it('writes with no git identity (HOME and USERPROFILE cleared)', async () => {
@@ -167,7 +167,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
       steps: [createStepEntry({ outcome: 'failed', durationSecs: -1 })],
     }) as unknown as LedgerRecord;
     await writeLedgerRecord(SHA1_TREE, () => broken);
-    const [line] = readNoteForDisplay(readNoteBytes(SHA1_TREE) ?? Buffer.alloc(0), SHA1_TREE).records;
+    const [line] = readNoteForDisplay(await readNoteBytes(SHA1_TREE) ?? Buffer.alloc(0), SHA1_TREE).records;
     expect(line?.record).toMatchObject({ finishedAt: broken.finishedAt, writeError: expect.any(String) });
   });
 
@@ -178,11 +178,11 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
 
     await writeRecord(SHA1_TREE, 'appended');
     const first = `${JSON.stringify(createRecord(SHA1_TREE, 'appended'))}\n`;
-    expect(readNoteBytes(SHA1_TREE)?.equals(Buffer.concat([foreign, Buffer.from(`\n${first}`)]))).toBe(true);
+    expect((await readNoteBytes(SHA1_TREE))?.equals(Buffer.concat([foreign, Buffer.from(`\n${first}`)]))).toBe(true);
 
     await writeRecord(SHA1_TREE, 'second');
     const second = `${JSON.stringify(createRecord(SHA1_TREE, 'second'))}\n`;
-    expect(readNoteBytes(SHA1_TREE)?.equals(Buffer.concat([foreign, Buffer.from(`\n${first}${second}`)]))).toBe(true);
+    expect((await readNoteBytes(SHA1_TREE))?.equals(Buffer.concat([foreign, Buffer.from(`\n${first}${second}`)]))).toBe(true);
   });
 
   it('a note unreadable as a whole at O is appended to, not replaced', async () => {
@@ -193,7 +193,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     expect(readNoteForDisplay(unreadable, SHA1_TREE).unreadable).toBe('not-utf8');
 
     await writeRecord(SHA1_TREE, 'after');
-    const after = readNoteBytes(SHA1_TREE) ?? Buffer.alloc(0);
+    const after = await readNoteBytes(SHA1_TREE) ?? Buffer.alloc(0);
     expect(after.subarray(0, unreadable.length).equals(unreadable)).toBe(true);
     expect(after.subarray(unreadable.length).toString('utf8')).toBe(`${JSON.stringify(createRecord(SHA1_TREE, 'after'))}\n`);
   });
@@ -203,7 +203,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     await writeRecord(SHA256_TREE, 'sha256-run');
     expect(ledgerTip(repo)).toMatch(/^[0-9a-f]{64}$/);
     expect(runGit(repo, ['ls-tree', '-r', '--name-only', LEDGER])).toBe(`5e/${'7'.repeat(62)}`);
-    expect(readRunIds(SHA256_TREE)).toEqual(['sha256-run']);
+    expect(await readRunIds(SHA256_TREE)).toEqual(['sha256-run']);
   });
 
   it('a kill at any step leaves the ledger as it was', async () => {
@@ -219,7 +219,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
       expect(outcome.kind, `step ${killAt}`).toBe('write-failed');
       expect(ledgerTip(repo), `step ${killAt}`).toBe(tip);
     }
-    expect(readRunIds(SHA1_TREE)).toEqual(['before']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['before']);
   });
 
   it('a missing object named by O fails step 1 and writes nothing', async () => {
@@ -246,7 +246,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
       },
     });
     expect(outcome).toEqual({ kind: 'committed', attempts: 2 });
-    expect(readRunIds(SHA1_TREE)).toEqual(['first', 'racer', 'mine']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['first', 'racer', 'mine']);
   });
 
   it('a ref created between read and update-ref retries and commits', async () => {
@@ -261,7 +261,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
       },
     });
     expect(outcome).toEqual({ kind: 'committed', attempts: 2 });
-    expect(readRunIds(SHA1_TREE)).toEqual(['creator', 'mine']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['creator', 'mine']);
   });
 
   it('a ref deleted between read and update-ref retries and commits', async () => {
@@ -277,7 +277,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
       },
     });
     expect(outcome).toEqual({ kind: 'committed', attempts: 2 });
-    expect(readRunIds(SHA1_TREE)).toEqual(['mine']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['mine']);
   });
 
   it('a ref lock file released within the budget retries and commits', async () => {
@@ -287,7 +287,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     writeFileSync(lock, '');
     const outcome = await writeRecord(SHA1_TREE, 'mine', createInjectedClock((count) => (count === 1 ? unlinkSync(lock) : undefined)));
     expect(outcome).toEqual({ kind: 'committed', attempts: 2 });
-    expect(readRunIds(SHA1_TREE)).toEqual(['first', 'mine']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['first', 'mine']);
   });
 
   it('an unrelated ref update in flight retries (reftable) or does not block (files), and commits', async () => {
@@ -304,7 +304,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     );
     expect(await held.release()).toBe(true);
     expect(outcome).toEqual({ kind: 'committed', attempts: backend === 'reftable' ? 2 : 1 });
-    expect(readRunIds(SHA1_TREE)).toEqual(['first', 'mine']);
+    expect(await readRunIds(SHA1_TREE)).toEqual(['first', 'mine']);
     expect(runGit(repo, ['rev-parse', 'refs/heads/unrelated'])).toBe(unrelatedTarget);
   });
 
@@ -325,7 +325,7 @@ describe.each<Backend>(BACKENDS)('ledger writer (%s refs)', (backend) => {
     );
     expect(outcomes.every((outcome) => outcome.kind === 'committed')).toBe(true);
     expect(outcomes.some((outcome) => outcome.kind === 'committed' && outcome.attempts > 1)).toBe(true);
-    expect([...readRunIds(SHA1_TREE)].sort((a, b) => a.localeCompare(b))).toEqual(runIds);
+    expect([...await readRunIds(SHA1_TREE)].sort((a, b) => a.localeCompare(b))).toEqual(runIds);
   });
 
   it('an all-pass record whose passes are withheld writes nothing', async () => {

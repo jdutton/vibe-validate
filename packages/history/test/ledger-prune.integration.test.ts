@@ -59,15 +59,15 @@ function createMixedNotes(): Record<string, Buffer> {
 }
 
 /** The note bytes for `tree` in the cwd repository, or null with no note. */
-function readNoteBytes(tree: string): Buffer | null {
-  const read = readLedgerNote(tree, Number.MAX_SAFE_INTEGER);
+async function readNoteBytes(tree: string): Promise<Buffer | null> {
+  const read = await readLedgerNote(tree, Number.MAX_SAFE_INTEGER);
   return read.kind === 'bytes' ? read.bytes : null;
 }
 
 /** Require each tree's note to hold exactly its seeded bytes. */
-function expectNotesIntact(notes: Record<string, Buffer>, trees: string[]): void {
+async function expectNotesIntact(notes: Record<string, Buffer>, trees: string[]): Promise<void> {
   for (const tree of trees) {
-    expect(readNoteBytes(tree)?.equals(notes[tree] ?? Buffer.alloc(0)), tree).toBe(true);
+    expect((await readNoteBytes(tree))?.equals(notes[tree] ?? Buffer.alloc(0)), tree).toBe(true);
   }
 }
 
@@ -87,9 +87,9 @@ describe.each<Backend>(BACKENDS)('ledger prune (%s refs)', (backend) => {
     const result = await pruneLedgerByAge(90);
 
     expect(result).toEqual({ removed: [OLD_TREE, UNREADABLE_TREE], outcome: { kind: 'committed', attempts: 1 } });
-    expect(readNoteBytes(OLD_TREE)).toBeNull();
-    expect(readNoteBytes(UNREADABLE_TREE)).toBeNull();
-    expectNotesIntact(notes, [FRESH_TREE, UNDATED_TREE]);
+    expect(await readNoteBytes(OLD_TREE)).toBeNull();
+    expect(await readNoteBytes(UNREADABLE_TREE)).toBeNull();
+    await expectNotesIntact(notes, [FRESH_TREE, UNDATED_TREE]);
     expect(runGit(repo, ['ls-tree', '--name-only', ledgerTip(repo)]).split('\n')).toEqual(['11', '33']);
     expect(runGit(repo, ['cat-file', '-p', ledgerTip(repo)])).not.toMatch(/^parent /m);
   });
@@ -107,8 +107,8 @@ describe.each<Backend>(BACKENDS)('ledger prune (%s refs)', (backend) => {
     const notes = createMixedNotes();
     seedNotes(repo, notes);
     expect(await pruneLedgerTree(FRESH_TREE)).toEqual({ kind: 'committed', attempts: 1 });
-    expect(readNoteBytes(FRESH_TREE)).toBeNull();
-    expectNotesIntact(notes, [OLD_TREE, UNREADABLE_TREE, UNDATED_TREE]);
+    expect(await readNoteBytes(FRESH_TREE)).toBeNull();
+    await expectNotesIntact(notes, [OLD_TREE, UNREADABLE_TREE, UNDATED_TREE]);
   });
 
   it('pruned objects are gone after git gc --prune=now', async () => {
@@ -167,7 +167,7 @@ describe.each<Backend>(BACKENDS)('ledger prune (%s refs)', (backend) => {
     expect(notes[0]?.note.records.map(({ record }) => record?.runId)).toEqual(['1111-0', '1111-1']);
     expect(notes[2]?.note).toEqual({ unreadable: 'not-utf8', records: [] });
     expect(notes[3]?.note.records.map(({ blocking }) => blocking)).toEqual(['not-json', 'missing-v']);
-    for (const { tree, note } of notes) expect(readLedgerNoteForDisplay(tree)).toEqual(note);
+    for (const { tree, note } of notes) expect(await readLedgerNoteForDisplay(tree)).toEqual(note);
   });
 
   it('a note over the size cap is listed as too large, and one tree without a note is null', async () => {
@@ -175,8 +175,8 @@ describe.each<Backend>(BACKENDS)('ledger prune (%s refs)', (backend) => {
     seedNotes(repo, createMixedNotes());
     const notes = await listLedgerNotes(10);
     expect(notes[0]?.note).toEqual({ unreadable: 'too-large', records: [] });
-    expect(readLedgerNoteForDisplay(OLD_TREE, 10)).toEqual({ unreadable: 'too-large', records: [] });
-    expect(readLedgerNoteForDisplay('9'.repeat(40))).toBeNull();
+    expect(await readLedgerNoteForDisplay(OLD_TREE, 10)).toEqual({ unreadable: 'too-large', records: [] });
+    expect(await readLedgerNoteForDisplay('9'.repeat(40))).toBeNull();
   });
 
   it('a ledger that exists but cannot be read is an error, not an empty history', async () => {

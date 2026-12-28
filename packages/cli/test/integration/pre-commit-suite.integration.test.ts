@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import {
   addSubmodule,
+  breakSubmodule,
   createPreCommitFixture,
   expectVerdict,
   phase,
@@ -115,7 +116,7 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
 
     // The checks passed, so git failing to compare must not fail the commit
     fx.git('config', 'submodule.lib.ignore', 'all');
-    writeFiles(fx.dir, { 'lib/.git': 'gitdir: nowhere\n' });
+    breakSubmodule(fx, 'lib');
     const broken = await fx.vv(['pre-commit']);
     expect(broken, broken.output).toMatchObject({ exitCode: 0 });
     expect(broken.stdout).toContain('The commit could not be compared with what was checked');

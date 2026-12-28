@@ -61,8 +61,7 @@ export {
   getRemoteUrl,
   verifyRef,
   verifyRefOrThrow,
-  isMergeInProgress,
-  isRebaseInProgress,
+  operationsInProgress,
   getDiffStats,
   getCommitCount
 } from './git-commands.js';

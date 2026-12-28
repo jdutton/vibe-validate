@@ -617,7 +617,7 @@ function copyIndex(index: string, copy: string, change?: () => void): void {
   // Prevents potential command injection if gitDir contains malicious characters
   //
   // `copyFileSync` FOLLOWS a symlink at the destination, writing index bytes
-  // through it into whatever it points at, and the `finally` below would
+  // through it into whatever it points at, and the caller's cleanup would
   // then unlink the link and leave the damage. The temp name carries our own
   // PID, so a symlink sitting there was placed deliberately. Refuse rather
   // than clear it: this path has no legitimate reason to encounter one, and

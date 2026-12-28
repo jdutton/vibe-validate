@@ -29,7 +29,7 @@ export async function checkValidationStatus(
 ): Promise<0 | 1 | 2> {
   const { configDir, suite, yaml = false } = options;
   const hash = await hashWorkingTree();
-  const answer = askLedger(config, configDir, suite, hash);
+  const answer = await askLedger(config, configDir, suite, hash);
   const { request, decision, exists } = answer;
   const outcome = checkOutcome(hash, answer);
   const document = buildResultDocument({ command: 'check', request, decision, outcome, exists });

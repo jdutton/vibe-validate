@@ -17,7 +17,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import * as core from '@vibe-validate/core';
 import * as git from '@vibe-validate/git';
 import { normalizedTmpdir } from '@vibe-validate/utils';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -34,14 +33,6 @@ vi.mock('@vibe-validate/git', async () => {
     readNote: vi.fn(),
     addNote: vi.fn(),
     removeNotesRefs: vi.fn(),
-  };
-});
-
-vi.mock('@vibe-validate/core', async () => {
-  const actual = await vi.importActual<typeof core>('@vibe-validate/core');
-  return {
-    ...actual,
-    getGitRoot: vi.fn(),
   };
 });
 
@@ -71,10 +62,12 @@ function setTree(submoduleHashes?: Submodules, after: Submodules = submoduleHash
  * Installed per run: setupCommanderTest's cleanup restores every mock.
  */
 function installFakeGit(): void {
+  // Invoked from the repo root: the cache key's workdir is ''
+  const topLevel = process.cwd();
   const hashOf = (found: Submodules): git.TreeHashResult => {
-    if (found === undefined) return { hash: TREE };
-    if (found === 'unknown') return { hash: TREE, submodules: found, submoduleUnknownCause: "unmapped gitlink at 'libs/shared'" };
-    return { hash: TREE, submodules: found, submoduleHashes: found };
+    if (found === undefined) return { hash: TREE, topLevel };
+    if (found === 'unknown') return { hash: TREE, topLevel, submodules: found, submoduleUnknownCause: "unmapped gitlink at 'libs/shared'" };
+    return { hash: TREE, topLevel, submodules: found, submoduleHashes: found };
   };
   vi.mocked(git.getGitTreeHash).mockImplementation(async () => hashOf(submodulesAfter)).mockImplementationOnce(async () => hashOf(submodules));
   vi.mocked(git.addNote).mockImplementation((ref, _object, content) => {
@@ -84,8 +77,6 @@ function installFakeGit(): void {
   vi.mocked(git.readNote).mockImplementation((ref) => notes.get(ref) ?? null);
   // Deletes the ref itself: `git notes remove` would leave an empty one behind
   vi.mocked(git.removeNotesRefs).mockImplementation((ref) => (notes.delete(ref) ? 1 : 0));
-  // Invoked from the repo root: the cache key's workdir is ''
-  vi.mocked(core.getGitRoot).mockReturnValue(process.cwd());
 }
 
 /** Run `vv run <args>` in a fresh program; returns what it wrote to stdout and stderr */

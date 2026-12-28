@@ -15,6 +15,9 @@ import type { NotRecorded, Outcome } from './verdict.js';
 
 const POLL_MS = 1000;
 
+/** How long a run waits for another: long enough for a full validation, which usually answers this run too. */
+export const LOCK_WAIT_SECS = 300;
+
 export interface RunLockOptions {
   /** Take no lock */
   noLock?: boolean;
@@ -40,9 +43,9 @@ function withoutLock(waited: boolean, reason?: LockReason): RunLock {
   return { kind: 'ready', waited, whyNoPasses: () => reason, release: async () => {} };
 }
 
-function ranUnlocked(waited: boolean, why: string): RunLock {
-  console.error(chalk.yellow(`⚠️  Running without the validation lock: ${why}`));
-  return withoutLock(waited, { reason: 'unlocked', why });
+function ranUnlocked(waited: boolean, reason: Omit<Extract<LockReason, { reason: 'unlocked' }>, 'reason'>): RunLock {
+  console.error(chalk.yellow(`⚠️  Running without the validation lock: ${reason.why}`));
+  return withoutLock(waited, { reason: 'unlocked', ...reason });
 }
 
 /** What the lock covers. Exits when the config asks for a project lock and nothing names the project. */
@@ -101,7 +104,7 @@ export async function acquireForRun(
     try {
       attempt = await acquireLock(configDir, treeHash, scope);
     } catch (error) {
-      return ranUnlocked(waited, messageOf(error));
+      return ranUnlocked(waited, { why: messageOf(error) });
     }
     if (attempt.acquired) {
       const { isMine, release } = attempt;
@@ -109,7 +112,7 @@ export async function acquireForRun(
     }
     const holder = attempt.existingLock;
     if (noWait) return { kind: 'lock-held', holder };
-    if (Date.now() >= deadline) return ranUnlocked(waited, stillHeldBy(holder, waitSecs));
+    if (Date.now() >= deadline) return ranUnlocked(waited, { why: stillHeldBy(holder, waitSecs), heldByAnother: true });
     if (!waited) announceWait(holder, waitSecs);
     await delay(POLL_MS);
   }

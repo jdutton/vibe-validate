@@ -36,7 +36,7 @@ import { type RunResult } from '../schemas/run-result-schema.js';
 import { getCommandName } from '../utils/command-name.js';
 import { logDebug, logWarning } from '../utils/logger.js';
 import { inRepository } from '../utils/project-dir.js';
-import { runCacheKeyFor } from '../utils/run-cache-key.js';
+import { runCacheKeyFor, startsVibeValidate } from '../utils/run-cache-key.js';
 import { parseRunCacheNote } from '../utils/run-cache-note.js';
 import { getRunOutputDir, ensureDir } from '../utils/temp-files.js';
 import { hasVerdictLine } from '../utils/verdict.js';
@@ -267,11 +267,11 @@ export function runCommand(program: Command): void {
  * is invoked from (process.cwd()), not where it runs. This ensures cache keys are
  * accurate - running "npm test" from packages/cli is different than from git root.
  *
+ * @param gitRoot - The top level of the hashed tree
  * @param explicitCwd - Optional explicit cwd from --cwd flag (relative to git root)
  * @returns Working directory path relative to git root (empty string for root)
  */
-function getWorkingDirectory(explicitCwd?: string): string {
-  const gitRoot = getGitRoot();
+function getWorkingDirectory(gitRoot: string | undefined, explicitCwd?: string): string {
   if (!gitRoot) return '';
   return relative(normalizePath(gitRoot), explicitCwd ? resolveCwdWithinGitRoot(explicitCwd) : normalizePath(process.cwd()));
 }
@@ -300,10 +300,14 @@ function refPathFor(commandString: string, workdir: string, tree: TreeHashResult
 
 /**
  * Find the cache slot for a command on a tree
- * Returns null outside a git repository, and when the tree or its submodules cannot be hashed
+ * Returns null outside a git repository, when the tree or its submodules cannot be hashed, and for a command that starts vv
  */
 function findCacheSlot(treeHashResult: TreeHashResult | null, commandString: string, explicitCwd?: string): CacheSlot | null {
   if (!treeHashResult) return null;
+  if (startsVibeValidate(commandString)) {
+    logDebug('cache', 'Caching skipped: the command starts vibe-validate');
+    return null;
+  }
   try {
     const treeHash = treeHashResult.hash;
 
@@ -319,7 +323,7 @@ function findCacheSlot(treeHashResult: TreeHashResult | null, commandString: str
     }
 
     // Get working directory
-    const workdir = getWorkingDirectory(explicitCwd);
+    const workdir = getWorkingDirectory(treeHashResult.topLevel, explicitCwd);
 
     return { treeHashResult, workdir, refPath: refPathFor(commandString, workdir, treeHashResult) };
   } catch (error) {

@@ -18,7 +18,7 @@
 import { statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { openCatFileSession, parseBatchHeader, type CatFileSession } from './cat-file-session.js';
+import { openCatFileSession, type CatFileSession } from './cat-file-session.js';
 import { executeGitCommand, validateGitRef, type GitBinaryExecutionResult } from './git-executor.js';
 
 /** The one ref holding every ledger note. */
@@ -30,12 +30,6 @@ export const LEDGER_REF = 'refs/vibe-validate/ledger';
  * take it as an optional parameter so tests can lower it.
  */
 export const LEDGER_NOTE_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * Room for the `cat-file --batch` header and trailing newline above the cap:
- * `<64 hex> blob <size>\n` plus `\n` is under 100 bytes.
- */
-const BATCH_HEADER_MARGIN = 256;
 
 /** Applied to every ledger spawn, over the inherited environment. */
 const LEDGER_ENV = { LC_ALL: 'C' } as const;
@@ -205,79 +199,9 @@ export function notePath(tree: string): { dir: string; file: string } {
   return { dir: tree.slice(0, 2), file: tree.slice(2) };
 }
 
-/** The `cat-file` name of a tree's note at the current ledger tip. */
-function noteObjectName(tree: string): string {
-  const { dir, file } = notePath(tree);
-  return `${LEDGER_REF}:${dir}/${file}`;
-}
-
 /** Whether there is a ledger, readable or not: the ref can name a commit that is lost. */
 function ledgerExists(): boolean {
   return runStatus(['rev-parse', '--verify', LEDGER_REF]);
-}
-
-/** The ledger ref exists, and objects that it needs do not. */
-function damagedLedger(): Error {
-  return new Error(`${LEDGER_REF} cannot be read: objects it names are missing`);
-}
-
-/** @throws Error when the ledger exists and cannot be searched */
-function isNoteListed(tree: string): boolean {
-  const { dir, file } = notePath(tree);
-  const list = (): ReturnType<typeof executeGitCommand> =>
-    executeGitCommand(['ls-tree', '--full-tree', LEDGER_REF, `${dir}/${file}`], { env: LEDGER_ENV, ignoreErrors: true, suppressStderr: true });
-  let listed = list();
-  if (!listed.success) {
-    if (!ledgerExists()) return false;
-    // The first run to record anything may have made the ledger just now
-    listed = list();
-    if (!listed.success) throw damagedLedger();
-  }
-  return listed.stdout !== '';
-}
-
-/**
- * Read one note. No ledger, no fanout directory and no note all answer
- * `missing`.
- *
- * @param tree - The tree hash whose note to read
- * @throws Error when git fails, an object is missing or the path names something other than a blob
- */
-export function readLedgerNote(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): NoteRead {
-  const read = requestLedgerNote(tree, maxBytes);
-  // `cat-file` says "missing" of a lost object too
-  if (read.kind !== 'missing' || !isNoteListed(tree)) return read;
-  // Another run may have written the note just now
-  const again = requestLedgerNote(tree, maxBytes);
-  if (again.kind === 'missing') throw damagedLedger();
-  return again;
-}
-
-/** One `cat-file --batch` request `refs/vibe-validate/ledger:<dir>/<file>` (2.4). */
-function requestLedgerNote(tree: string, maxBytes: number): NoteRead {
-  // maxBuffer covers a note at the cap. A larger one overruns it, and the
-  // truncated stdout still begins with the header, whose size decides
-  // `oversize` without parsing any error text.
-  const result = executeGitCommand(['cat-file', '--batch'], {
-    binary: true,
-    stdin: Buffer.from(`${noteObjectName(tree)}\n`),
-    env: LEDGER_ENV,
-    ignoreErrors: true,
-    suppressStderr: true,
-    maxBuffer: maxBytes + BATCH_HEADER_MARGIN,
-  });
-  const newline = result.stdout.indexOf(0x0a);
-  if (newline === -1) throw new Error(`git cat-file failed with exit code ${result.exitCode} and no response`);
-  const header = parseBatchHeader(result.stdout.subarray(0, newline).toString('utf8'));
-  if (header.kind === 'object' && header.type !== 'blob') {
-    throw new Error(`ledger note for ${tree} is not a blob (${header.type})`);
-  }
-  if (header.kind === 'object' && header.size > maxBytes) return { kind: 'oversize', size: header.size };
-  if (!result.success) throw new Error(`git cat-file failed with exit code ${result.exitCode}`);
-  if (header.kind === 'missing') return { kind: 'missing' };
-  const end = newline + 1 + header.size;
-  if (result.stdout.length < end + 1) throw new Error('git cat-file --batch returned an incomplete response');
-  return { kind: 'bytes', bytes: result.stdout.subarray(newline + 1, end) };
 }
 
 /**
@@ -345,7 +269,7 @@ async function readTip(session: CatFileSession): Promise<{ tip: string | null; h
     if (!ledgerExists()) return { tip: null, hashLength: await probeHashLength(session), top: [] };
     // The first run to record anything may have made the ledger just now
     head = await session.request(LEDGER_REF);
-    if (head.kind === 'missing') throw damagedLedger();
+    if (head.kind === 'missing') throw new Error(`${LEDGER_REF} cannot be read: objects it names are missing`);
   }
   // Requested without a cap, so a commit is never `oversize`.
   if (head.kind !== 'object' || head.type !== 'commit') throw new Error(`${LEDGER_REF} is not a commit (${head.type})`);
@@ -398,6 +322,31 @@ export async function openLedgerSession(): Promise<LedgerSession> {
   };
 }
 
+/** The entry of the note `dir`/`file` among the entries of its directory. */
+function findNote(sub: TreeEntry[], { dir, file }: ReturnType<typeof notePath>): TreeEntry | undefined {
+  const note = sub.find((entry) => entry.name === file);
+  if (note && note.type !== 'blob') throw new Error(`ledger note ${dir}/${file} is not a blob`);
+  return note;
+}
+
+/**
+ * Read one note. No ledger, no fanout directory and no note all answer
+ * `missing`.
+ *
+ * @param tree - The tree hash whose note to read
+ * @throws Error when git fails, an object is missing or the path names something other than a blob
+ */
+export async function readLedgerNote(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): Promise<NoteRead> {
+  const path = notePath(tree);
+  const session = await openLedgerSession();
+  try {
+    const note = findNote(await session.readSubtree(path.dir), path);
+    return note ? await session.readBlob(note.oid, maxBytes) : { kind: 'missing' };
+  } finally {
+    await session.close();
+  }
+}
+
 /**
  * The writer's step 1 (2.6): one session reads the ledger ref, then by object
  * id the tip's tree, the subtree `T[0:2]` and the note blob. The note is read
@@ -408,15 +357,14 @@ export async function openLedgerSession(): Promise<LedgerSession> {
  * @throws LedgerObjectMissingError when an object the tip names is missing
  */
 export async function readLedgerObjects(tree: string): Promise<LedgerTipRead> {
-  const { dir, file } = notePath(tree);
+  const path = notePath(tree);
   const session = await openLedgerSession();
   try {
-    const sub = await session.readSubtree(dir);
-    const note = sub.find((entry) => entry.name === file);
-    if (note && note.type !== 'blob') throw new Error(`ledger note ${dir}/${file} is not a blob`);
+    const sub = await session.readSubtree(path.dir);
+    const note = findNote(sub, path);
     const read = note ? await session.readBlob(note.oid, Number.POSITIVE_INFINITY) : null;
     // Unreachable with an infinite cap; thrown rather than read as "no note".
-    if (read?.kind === 'oversize') throw new Error(`ledger note ${dir}/${file} reported oversize without a cap`);
+    if (read?.kind === 'oversize') throw new Error(`ledger note ${path.dir}/${path.file} reported oversize without a cap`);
     const noteBytes = read ? read.bytes : null;
     return { tip: session.tip, hashLength: session.hashLength, top: session.top, sub, noteBytes };
   } finally {
@@ -551,13 +499,15 @@ export function diffNameOnly(fromTree: string, toTree: string): string[] {
 }
 
 /**
- * The record's display fields from one `rev-parse HEAD HEAD^{tree} --abbrev-ref
- * HEAD` (`--abbrev-ref` applies to the arguments after it, so it comes last).
+ * The record's display fields from one `rev-parse HEAD HEAD^{tree}
+ * --symbolic-full-name HEAD` (the option applies to the arguments after it, so
+ * it comes last). Not `--abbrev-ref`: with a tag of the same name it answers
+ * `heads/<name>`.
  * Empty on an unborn branch, where `HEAD` does not resolve; `branch` is left
  * out on a detached HEAD.
  */
 export function revParseDisplay(): { headCommit?: string; headTree?: string; branch?: string } {
-  const result = executeGitCommand(['rev-parse', 'HEAD', 'HEAD^{tree}', '--abbrev-ref', 'HEAD'], {
+  const result = executeGitCommand(['rev-parse', 'HEAD', 'HEAD^{tree}', '--symbolic-full-name', 'HEAD'], {
     env: LEDGER_ENV,
     ignoreErrors: true,
     suppressStderr: true,
@@ -567,7 +517,7 @@ export function revParseDisplay(): { headCommit?: string; headTree?: string; bra
   return {
     ...(headCommit ? { headCommit } : {}),
     ...(headTree ? { headTree } : {}),
-    ...(branch && branch !== 'HEAD' ? { branch } : {}),
+    ...(branch && branch !== 'HEAD' ? { branch: branch.replace(/^refs\/heads\//, '') } : {}),
   };
 }
 

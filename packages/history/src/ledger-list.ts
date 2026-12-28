@@ -64,7 +64,7 @@ export async function listLedgerNotes(maxBytes: number = LEDGER_NOTE_MAX_BYTES):
  *
  * @throws Error when git cannot read it
  */
-export function readLedgerNoteForDisplay(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): DisplayNote | null {
-  const read = readLedgerNote(tree, maxBytes);
+export async function readLedgerNoteForDisplay(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): Promise<DisplayNote | null> {
+  const read = await readLedgerNote(tree, maxBytes);
   return read.kind === 'missing' ? null : displayNote(read, tree, maxBytes);
 }

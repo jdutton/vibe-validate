@@ -413,7 +413,7 @@ describe('history command', () => {
     it('should not call a note without its content missing, and can remove it', async () => {
       loseObject(repo.dir, `${LEDGER_REF}:${TREE_A.slice(0, 2)}/${TREE_A.slice(2)}`);
       expect(await history('show', TREE_A)).toBe(1);
-      expect(printed('error')).toMatch(/^Error showing history: .*refs\/vibe-validate\/ledger/);
+      expect(printed('error')).toMatch(/^Error showing history: ledger blob \w+ is missing/);
       expect(await history('prune', '--tree', TREE_A)).toBe(0);
       expect(printed('log')).toContain('Pruned 1 tree hashes');
     });

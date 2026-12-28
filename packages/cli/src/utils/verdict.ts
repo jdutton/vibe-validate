@@ -48,7 +48,7 @@ type RequiredSteps = ReadonlyArray<{ fingerprint: string; name: string }>;
 export type NotRecorded =
   | { reason: Extract<WithholdReason, 'tree-changed'>; changedPaths: string[] }
   | { reason: Extract<WithholdReason, 'submodule-state-unknown'>; cause: string }
-  | { reason: Extract<WithholdReason, 'unlocked'>; why: string }
+  | { reason: Extract<WithholdReason, 'unlocked'>; why: string; heldByAnother?: true }
   | { reason: Extract<WithholdReason, 'no-lock' | 'lock-lost'> }
   | { reason: 'write-failed'; cause: string }
   | { reason: 'not-a-git-repository' }
@@ -100,6 +100,13 @@ export function outcomeOf(required: RequiredSteps, decision: Decision): Outcome 
 /** The runner decides whether its run passed; a run that executed no step and answered none from the ledger verified nothing, so it is never a pass. */
 export function executedVerdict(run: Pick<ValidationResult, 'passed' | 'phases'>): 0 | 1 {
   return run.passed && run.phases?.some(({ steps }) => steps.some(({ provenance }) => provenance === 'executed' || provenance === 'cached')) ? 0 : 1;
+}
+
+/** What a failure may owe to another run beside it: both use the same files, such as a coverage directory. */
+export function describeInterference(outcome: Outcome, notRecorded: readonly NotRecorded[] = []): string | undefined {
+  const anotherRan = notRecorded.some((entry) => entry.reason === 'unlocked' && entry.heldByAnother);
+  if (!anotherRan || outcome.kind !== 'executed' || verdictOf(outcome) !== 'failed') return undefined;
+  return 'Another run was active while these steps ran and may have caused the failure.';
 }
 
 export function verdictOf(outcome: Outcome): Verdict {
@@ -217,9 +224,12 @@ function onOneLine(text: string): string {
   return text.split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
 }
 
-/** Whether `output`, colour codes removed, has a line of {@link formatVerdictLine}: the command that printed it ran vv. */
+/**
+ * Whether `output`, colour codes removed, has a line of {@link formatVerdictLine}: the command that printed it ran vv.
+ * `pnpm -r`, turbo and others put a prefix before each line: `packages/x validate: `, `[0] `.
+ */
 export function hasVerdictLine(output: string): boolean {
-  return /^(?:PASSED|FAILED|NOT VERIFIED) suite=\S+ tree=/m.test(output);
+  return /(?:^|[:\]] )(?:PASSED|FAILED|NOT VERIFIED) suite=\S+ tree=/m.test(output);
 }
 
 export function formatVerdictLine(input: {
