@@ -28,7 +28,7 @@ import * as semver from 'semver';
 import { getCommandName } from '../utils/command-name.js';
 import { formatDoctorConfigError } from '../utils/config-error-reporter.js';
 import { findConfigPath, loadConfigWithErrors } from '../utils/config-loader.js';
-import { CHECK_CI_SUITE, checkCiSuite, checkLedger, checkOldHistory, checkSubmodules } from '../utils/doctor-repository-checks.js';
+import { CHECK_CI_SUITE, checkCiSuite, checkLedger, checkOldHistory, checkSubmodules, skipped } from '../utils/doctor-repository-checks.js';
 import { findGitRoot } from '../utils/git-detection.js';
 import { messageOf } from '../utils/ledger-answer.js';
 import {
@@ -45,7 +45,7 @@ import { checkSync, ciConfigToWorkflowOptions } from './generate-workflow.js';
 
 type LoadedConfig = Awaited<ReturnType<typeof loadConfigWithErrors>>;
 
-/** @deprecated State file deprecated in v0.12.0 - validation now uses git notes */
+/** @deprecated State file deprecated in v0.12.0 - validations are recorded in git */
 const DEPRECATED_STATE_FILE = '.vibe-validate-state.yaml';
 
 // Check name constants (extracted to avoid duplication warnings)
@@ -66,9 +66,8 @@ const CHECK_DEPENDENCY_LOCK_CHECK = 'Dependency lock check configuration';
 const CHECK_NESTED_INVOCATION = 'Nested invocation';
 
 // Common message constants
-const MSG_SKIPPED_NOT_IN_GIT = 'Skipped (not in git repository)';
-const MSG_SKIPPED_NO_CONFIG = 'Skipped (no config)';
-const MSG_SKIPPED_INVALID_CONFIG = 'Skipped (the config is invalid)';
+const NOT_IN_GIT = 'not in git repository';
+const STATE_FILE_UNUSED = 'validations are recorded in git; a state file is no longer used';
 const SUGGESTION_INSTALL_NODE_JS = 'Install Node.js: https://nodejs.org/';
 
 /**
@@ -77,8 +76,10 @@ const SUGGESTION_INSTALL_NODE_JS = 'Install Node.js: https://nodejs.org/';
 export interface DoctorCheckResult {
   /** Name of the check */
   name: string;
-  /** Whether the check passed */
+  /** Whether the check passed; false when it was skipped */
   passed: boolean;
+  /** The check did not run, which is no failure */
+  skipped?: true;
   /** Message describing the result */
   message: string;
   /** Optional suggestion for fixing the issue */
@@ -101,7 +102,7 @@ export interface ProjectContext {
  * Overall doctor diagnostic result
  */
 export interface DoctorResult {
-  /** Whether all checks passed */
+  /** Whether no check failed */
   allPassed: boolean;
   /** Individual check results */
   checks: DoctorCheckResult[];
@@ -113,6 +114,8 @@ export interface DoctorResult {
   totalChecks: number;
   /** Number of checks that passed */
   passedChecks: number;
+  /** Number of checks that did not run */
+  skippedChecks: number;
   /** Project context information */
   projectContext: ProjectContext;
 }
@@ -148,11 +151,7 @@ function checkCliBuildSync(): DoctorCheckResult {
     // Check if we're in the vibe-validate source tree
     const gitRoot = findGitRoot();
     if (!gitRoot) {
-      return {
-        name: CHECK_CLI_BUILD_STATUS,
-        passed: true,
-        message: MSG_SKIPPED_NOT_IN_GIT,
-      };
+      return skipped(CHECK_CLI_BUILD_STATUS, NOT_IN_GIT);
     }
 
     const sourcePackageJsonPath = join(gitRoot, 'packages/cli/package.json');
@@ -160,20 +159,12 @@ function checkCliBuildSync(): DoctorCheckResult {
     // Not in vibe-validate source tree - verify both existence and package name
     // Other monorepos (e.g., vibe-agent-toolkit) may also have packages/cli/
     if (!existsSync(sourcePackageJsonPath)) {
-      return {
-        name: CHECK_CLI_BUILD_STATUS,
-        passed: true,
-        message: 'Skipped (not in vibe-validate source tree)',
-      };
+      return skipped(CHECK_CLI_BUILD_STATUS, 'not in vibe-validate source tree');
     }
 
     const sourcePackageJson = JSON.parse(readFileSync(sourcePackageJsonPath, 'utf8'));
     if (sourcePackageJson.name !== '@vibe-validate/cli') {
-      return {
-        name: CHECK_CLI_BUILD_STATUS,
-        passed: true,
-        message: 'Skipped (not in vibe-validate source tree)',
-      };
+      return skipped(CHECK_CLI_BUILD_STATUS, 'not in vibe-validate source tree');
     }
 
     // Get running version
@@ -202,11 +193,7 @@ function checkCliBuildSync(): DoctorCheckResult {
   // eslint-disable-next-line sonarjs/no-ignored-exceptions -- Non-critical dev-only check, errors safely ignored
   } catch (_error) {
     // Any errors are non-critical - this is a development-only check
-    return {
-      name: CHECK_CLI_BUILD_STATUS,
-      passed: true,
-      message: 'Skipped (could not determine build status)',
-    };
+    return skipped(CHECK_CLI_BUILD_STATUS, 'could not determine build status');
   }
 }
 
@@ -421,11 +408,7 @@ function checkWorkflowSync(config: VibeValidateConfig): DoctorCheckResult {
   // Find git root to locate .github directory
   const gitRoot = findGitRoot();
   if (!gitRoot) {
-    return {
-      name: CHECK_GITHUB_ACTIONS_WORKFLOW,
-      passed: true,
-      message: MSG_SKIPPED_NOT_IN_GIT,
-    };
+    return skipped(CHECK_GITHUB_ACTIONS_WORKFLOW, NOT_IN_GIT);
   }
 
   const workflowPath = join(gitRoot, '.github/workflows/validate.yml');
@@ -505,11 +488,7 @@ function checkPreCommitHook(config: VibeValidateConfig | null): DoctorCheckResul
   // Find git root to locate .husky directory
   const gitRoot = findGitRoot();
   if (!gitRoot) {
-    return {
-      name: CHECK_PRE_COMMIT_HOOK,
-      passed: true,
-      message: MSG_SKIPPED_NOT_IN_GIT,
-    };
+    return skipped(CHECK_PRE_COMMIT_HOOK, NOT_IN_GIT);
   }
 
   const huskyPath = join(gitRoot, '.husky/pre-commit');
@@ -668,11 +647,7 @@ function checkGitignoreStateFile(): DoctorCheckResult {
   // Find git root to locate .gitignore
   const gitRoot = findGitRoot();
   if (!gitRoot) {
-    return {
-      name: CHECK_GITIGNORE_STATE_FILE,
-      passed: true,
-      message: MSG_SKIPPED_NOT_IN_GIT,
-    };
+    return skipped(CHECK_GITIGNORE_STATE_FILE, NOT_IN_GIT);
   }
 
   const gitignorePath = join(gitRoot, '.gitignore');
@@ -682,7 +657,7 @@ function checkGitignoreStateFile(): DoctorCheckResult {
     return {
       name: CHECK_GITIGNORE_STATE_FILE,
       passed: true,
-      message: '.gitignore file not found (state file deprecated - using git notes)',
+      message: `.gitignore file not found (${STATE_FILE_UNUSED})`,
     };
   }
 
@@ -697,7 +672,7 @@ function checkGitignoreStateFile(): DoctorCheckResult {
         // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
         message: `${DEPRECATED_STATE_FILE} in .gitignore (deprecated - can be removed)`,
         // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
-        suggestion: `Remove from .gitignore: sed -i.bak '/${DEPRECATED_STATE_FILE}/d' .gitignore && rm .gitignore.bak\n   ℹ️  Validation now uses git notes instead of state file`,
+        suggestion: `Remove from .gitignore: sed -i.bak '/${DEPRECATED_STATE_FILE}/d' .gitignore && rm .gitignore.bak\n   ℹ️  ${STATE_FILE_UNUSED}`,
       };
     } else {
       return {
@@ -732,13 +707,13 @@ function checkValidationState(): DoctorCheckResult {
       // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
       message: `${DEPRECATED_STATE_FILE} found (deprecated file - safe to remove)`,
       // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
-      suggestion: `Remove deprecated state file: rm ${DEPRECATED_STATE_FILE}\n   ℹ️  Validation now uses git notes for improved caching`,
+      suggestion: `Remove deprecated state file: rm ${DEPRECATED_STATE_FILE}\n   ℹ️  ${STATE_FILE_UNUSED}`,
     };
   } else {
     return {
       name: 'Validation state',
       passed: true,
-      message: 'No deprecated state file found (using git notes)',
+      message: 'No deprecated state file found',
     };
   }
 }
@@ -831,11 +806,7 @@ function checkRemoteMainBranch(config: VibeValidateConfig): DoctorCheckResult {
       : [];
 
     if (!remotes.includes(remoteOrigin)) {
-      return {
-        name: CHECK_GIT_REMOTE_MAIN_BRANCH,
-        passed: true,
-        message: `Skipped (remote '${remoteOrigin}' not configured)`,
-      };
+      return skipped(CHECK_GIT_REMOTE_MAIN_BRANCH, `remote '${remoteOrigin}' not configured`);
     }
 
     // Check if remote branch exists
@@ -1033,11 +1004,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   const { config } = loaded;
   /** Run a check that needs the config, or say why it did not run. */
   const withConfig = (name: string, check: (usable: VibeValidateConfig) => DoctorCheckResult): DoctorCheckResult => {
-    if (!config) return { name, passed: true, message: loaded.filePath ? MSG_SKIPPED_INVALID_CONFIG : MSG_SKIPPED_NO_CONFIG };
+    if (!config) return skipped(name, loaded.filePath ? 'the config is invalid' : 'no config');
     try {
       return check(config);
     } catch (error) {
-      return { name, passed: true, message: `Skipped: ${messageOf(error)}` };
+      return skipped(name, messageOf(error));
     }
   };
 
@@ -1079,13 +1050,14 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     .filter(c => !c.passed && c.suggestion)
     .map(c => c.suggestion as string);
 
-  const allPassed = allChecks.every(c => c.passed);
+  const allPassed = allChecks.every(c => c.passed || c.skipped);
   const totalChecks = allChecks.length;
+  const skippedChecks = allChecks.filter(c => c.skipped).length;
   const passedChecks = allChecks.filter(c => c.passed).length;
 
   // In non-verbose mode, show failing checks OR checks with recommendations
   // In verbose mode, always show all checks
-  const checks = verbose ? allChecks : allChecks.filter(c => !c.passed || c.suggestion);
+  const checks = verbose ? allChecks : allChecks.filter(c => (!c.passed && !c.skipped) || c.suggestion);
 
   return {
     allPassed,
@@ -1094,8 +1066,14 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     verboseMode: verbose,
     totalChecks,
     passedChecks,
+    skippedChecks,
     projectContext,
   };
+}
+
+function iconOf({ passed, skipped: wasSkipped }: DoctorCheckResult): string {
+  if (wasSkipped) return '⏭️ ';
+  return passed ? '✅' : '❌';
 }
 
 /**
@@ -1129,8 +1107,7 @@ function displayDoctorResults(result: DoctorResult): void {
 
   // Print each check
   for (const check of result.checks) {
-    const icon = check.passed ? '✅' : '❌';
-    console.log(`${icon} ${check.name}`);
+    console.log(`${iconOf(check)} ${check.name}`);
     console.log(`   ${check.message}`);
     if (check.suggestion) {
       console.log(`   💡 ${check.suggestion}`);
@@ -1139,10 +1116,12 @@ function displayDoctorResults(result: DoctorResult): void {
   }
 
   // Summary
-  console.log(`📊 Results: ${result.passedChecks}/${result.totalChecks} checks passed\n`);
+  const { passedChecks, skippedChecks, totalChecks } = result;
+  const skippedNote = skippedChecks > 0 ? `, ${skippedChecks} skipped` : '';
+  console.log(`📊 Results: ${passedChecks}/${totalChecks} checks passed${skippedNote}\n`);
 
   if (result.allPassed) {
-    console.log('✨ All checks passed! Your vibe-validate setup looks healthy.');
+    console.log(`✨ ${skippedChecks > 0 ? 'No check failed.' : 'All checks passed!'} Your vibe-validate setup looks healthy.`);
     if (!result.verboseMode) {
       console.log('   (Use --verbose to see all checks)');
     }
@@ -1200,7 +1179,7 @@ The \`doctor\` command performs comprehensive diagnostics of your vibe-validate 
 3. Checks package manager availability
 4. Validates configuration file
 5. Checks pre-commit hook setup
-6. Verifies GitHub Actions workflow sync, and that CI runs \`ci.suite\`
+6. Verifies GitHub Actions workflow sync, and looks for lines that run \`validate\` without \`--suite\`
 7. Checks that the recorded validation history can be read and used
 
 ## Options
@@ -1210,7 +1189,7 @@ The \`doctor\` command performs comprehensive diagnostics of your vibe-validate 
 
 ## Exit Codes
 
-- \`0\` - All critical checks passed
+- \`0\` - No critical check failed; a skipped check is no failure
 - \`1\` - One or more critical checks failed
 
 ## Examples
@@ -1277,9 +1256,9 @@ vibe-validate validate
 - **Package manager**: npm or pnpm available
 - **Pre-commit hook**: Husky pre-commit hook configured
 - **GitHub Actions workflow**: Workflow in sync with config
-- **CI suite**: Each workflow line that runs \`validate\` without \`--suite\` when \`ci.suite\` is not \`default\`, also with \`ci.disableWorkflowCheck\`
+- **CI suite**: Each line of a workflow or of an action in \`.github/actions\` that runs \`validate\` without \`--suite\` when \`ci.suite\` is not \`default\`, also with \`ci.disableWorkflowCheck\`
 - **Validation history from 0.20 or older**: A worktree or clone still writes history that this version does not read
-- **Submodule state**: Why it is unknown, with the path of each submodule entry that \`.gitmodules\` does not name; nothing is cached meanwhile
+- **Submodule state**: Why it is unknown, with the path of each submodule entry that \`.gitmodules\` does not name; nothing is cached meanwhile. A working tree that git cannot hash fails this check
 
 A validation history that git cannot read fails the check; an unusually large one is only mentioned.
 

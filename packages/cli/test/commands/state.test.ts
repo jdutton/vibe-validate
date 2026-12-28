@@ -15,7 +15,7 @@ import { stateCommand } from '../../src/commands/state.js';
 import { checkValidationStatus } from '../../src/utils/check-validation.js';
 import { buildRequest } from '../../src/utils/request.js';
 import { executeCommandAndGetExitCode, getCommandByName, hasOption, setupCommanderTest, setupTempDirTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
-import { createLedgerConfig, printed, recordOutcomes, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { createLedgerConfig, loseObject, printed, recordOutcomes, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
 import { CONFIG_FILE } from '../helpers/marker-fixture.js';
 import { recordFor, RUN_ID } from '../helpers/suite-fixtures.js';
 
@@ -292,6 +292,19 @@ describe('state command', () => {
     expect(printed('log')).not.toMatch(/never ran|No validation or run cache found/);
   });
 
+  it.each([
+    ['its commit', (): string => git.LEDGER_REF],
+    ['the note', (hash: string): string => `${git.LEDGER_REF}:${hash.slice(0, 2)}/${hash.slice(2)}`],
+  ])('says that a ledger without %s could not be read, and agrees with --check', async (_what, revision) => {
+    writeConfig();
+    await recordOutcomes(config, { lint: 'failed' });
+    loseObject(process.cwd(), revision((await git.getGitTreeHash()).hash));
+    expect(await state(env, '--verbose')).toBe(0);
+    expect(shown()).toMatchObject({ exists: false, error: expect.stringContaining('Could not read the validation ledger: refs/vibe-validate/ledger') });
+    expect(await checkValidationStatus(config, { configDir: process.cwd(), suite: 'default' })).toBe(2);
+    expect(printed('log')).not.toMatch(/never ran|No validation or run cache found/);
+  });
+
   it('suggests vv itself, whatever the validate script of the project is', async () => {
     writeFileSync('package.json', JSON.stringify({ scripts: { validate: 'something else' } }));
     writeConfig();
@@ -313,6 +326,21 @@ describe('state command', () => {
     await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
     await state(env, '--verbose');
     expect(printed('log')).toContain('Suite default passed. The checks tested changes that are not staged, so the commit will not contain them: check.cjs');
+    expect(printed('log')).not.toContain('Safe to commit');
+  });
+
+  it.each(['--skip-worktree', '--assume-unchanged'])('does not call a commit safe with an edit that %s hides', async (flag) => {
+    commitConfig();
+    git.executeGitCommand(['update-index', flag, 'check.cjs']);
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, '--verbose');
+    expect(printed('log')).toContain('Safe to commit.');
+
+    vi.mocked(console.log).mockClear();
+    appendFileSync('check.cjs', '// hidden\n');
+    await recordOutcomes(config, { lint: 'passed', unit: 'passed' });
+    await state(env, '--verbose');
+    expect(printed('log')).toContain('Suite default passed. The commit differs from what was checked');
     expect(printed('log')).not.toContain('Safe to commit');
   });
 

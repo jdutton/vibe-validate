@@ -7,11 +7,11 @@
  * value, and a mock would only restate this file's assumptions.
  */
 
-import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
-import { directoryTemplate } from '@vibe-validate/utils/test-helpers';
+import { deleteGitObject, directoryTemplate } from '@vibe-validate/utils/test-helpers';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { stripGitEnv } from '../src/git-env.js';
@@ -299,11 +299,29 @@ describe.each<RefFormat>(['files', 'reftable'])('ledger plumbing (%s refs)', (re
     expectBytes(readLedgerNote(tree), bytes);
   });
 
+  it.each([
+    ['commit', LEDGER_REF, TREE_B],
+    ['top tree', `${LEDGER_REF}^{tree}`, TREE_B],
+    ['directory of the note', `${LEDGER_REF}:ab`, TREE_A],
+    ['note blob', `${LEDGER_REF}:ab/${TREE_A.slice(2)}`, TREE_A],
+  ])('readLedgerNote does not answer missing when the %s is lost', async (_what, revision, tree) => {
+    const dir = setupRepo(refFormat);
+    await setupNote(TREE_A, Buffer.from('doomed\n'));
+    deleteGitObject(dir, git(dir, 'rev-parse', revision).trim());
+    expect(() => readLedgerNote(tree)).toThrow(`${LEDGER_REF} cannot be read`);
+  });
+
+  it('a ledger whose commit is lost is an error to a session, not an absent ledger', async () => {
+    const dir = setupRepo(refFormat);
+    deleteGitObject(dir, await setupNote(TREE_A, Buffer.from('doomed\n')));
+    await expect(openLedgerSession()).rejects.toThrow(`${LEDGER_REF} cannot be read`);
+  });
+
   it('readLedgerObjects throws LedgerObjectMissingError when the note blob is deleted from the object store', async () => {
     const dir = setupRepo(refFormat);
     await setupNote(TREE_A, Buffer.from('doomed\n'));
     const blob = (await readLedgerObjects(TREE_A)).sub[0]?.oid ?? '';
-    unlinkSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+    deleteGitObject(dir, blob);
     await expect(readLedgerObjects(TREE_A)).rejects.toBeInstanceOf(LedgerObjectMissingError);
   });
 

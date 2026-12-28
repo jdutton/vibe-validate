@@ -6,10 +6,8 @@
 
 import {
   LEDGER_NOTE_MAX_BYTES,
-  LEDGER_REF,
   openLedgerSession,
   readLedgerNote,
-  verifyRef,
   type LedgerSession,
   type TreeEntry,
 } from '@vibe-validate/git';
@@ -50,8 +48,6 @@ export async function readSessionNote(session: LedgerSession, entry: TreeEntry, 
  */
 export async function listLedgerNotes(maxBytes: number = LEDGER_NOTE_MAX_BYTES): Promise<LedgerNote[]> {
   return withSession(async (session) => {
-    // The session answers "no ledger" for a ref whose commit is gone, too
-    if (session.tip === null && verifyRef(LEDGER_REF)) throw new Error(`${LEDGER_REF} names a commit that is missing`);
     const notes: LedgerNote[] = [];
     for (const dir of session.top.filter(({ type }) => type === 'tree')) {
       for (const entry of await session.readSubtree(dir.name)) {

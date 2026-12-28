@@ -35,7 +35,7 @@ function createCleanupMockResult(overrides: Partial<CleanupMockResult> = {}): Cl
       needsReviewCount: 0,
       totalBranchesAnalyzed: 0,
     },
-    recoveryInfo: 'Deleted branches are recoverable for 30 days via git reflog',
+    recoveryInfo: 'git branch <name> <SHA>',
     ...overrides,
   };
 }
@@ -96,7 +96,7 @@ describe('cleanup command', () => {
     it('should output YAML on success', async () => {
       vi.mocked(git.cleanupBranches).mockResolvedValue(
         createCleanupMockResult({
-          autoDeleted: [{ name: 'feature/test', reason: 'merged_to_main', recoveryCommand: 'git reflog' }],
+          autoDeleted: [{ name: 'feature/test', reason: 'merged_to_main', recoveryCommand: 'git branch feature/test abc123' }],
           summary: { autoDeletedCount: 1, needsReviewCount: 0, totalBranchesAnalyzed: 1 },
         })
       );
@@ -117,7 +117,7 @@ describe('cleanup command', () => {
       vi.mocked(git.cleanupBranches).mockResolvedValue(
         createCleanupMockResult({
           dryRun: true,
-          wouldDelete: [{ name: 'feature/test', reason: 'merged_to_main', recoveryCommand: 'git reflog' }],
+          wouldDelete: [{ name: 'feature/test', reason: 'merged_to_main', recoveryCommand: 'git branch feature/test abc123' }],
           summary: {
             autoDeletedCount: 0,
             wouldDeleteCount: 1,

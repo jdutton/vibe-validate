@@ -23,6 +23,8 @@ describe('findValidateWithoutSuite', () => {
     'pnpm validate --suite=full',
     'pnpm run validate --suite full',
     'pnpm --silent validate --verbose --suite full',
+    'bun run validate --suite full',
+    'bun run validate -- --suite full',
     'yarn validate --suite full',
     'npm run validate -- --verbose --suite=full',
     'npx vibe-validate validate --suite full',
@@ -54,9 +56,23 @@ describe('findValidateWithoutSuite', () => {
     'vv state',
     'vv history list',
     'echo "Now run pnpm validate"',
+    'echo now run pnpm validate',
     'pnpm lint # not pnpm validate',
   ])('ignores %s', (command) => {
     expect(reported(command)).toEqual([]);
+  });
+
+  it.each([
+    ['npm run validate --suite full', 'npm run validate -- --suite full'],
+    ['pnpm validate -- --suite full', 'pnpm validate --suite full'],
+    ['bun run validate --yaml', 'bun run validate --suite full'],
+    ['npx vibe-validate validate --yaml', 'npx vibe-validate validate --suite full'],
+    ['(pnpm validate)', 'pnpm validate --suite full'],
+    ['npm exec -- vv validate', 'npm exec -- vv validate --suite full'],
+  ])('for %s suggests %s, which it accepts', (command, expected) => {
+    const [found] = findValidateWithoutSuite(workflowOf(command));
+    expect(found?.withSuite('full')).toBe(expected);
+    expect(reported(expected)).toEqual([]);
   });
 
   it('names the line of each command in a block, and joins continued lines', () => {
@@ -82,7 +98,7 @@ describe('findValidateWithoutSuite', () => {
       '',
     ].join('\n');
 
-    expect(findValidateWithoutSuite(workflow)).toEqual([
+    expect(findValidateWithoutSuite(workflow)).toMatchObject([
       { line: 12, command: 'pnpm validate' },
       { line: 15, command: 'npm run validate' },
     ]);

@@ -4,7 +4,7 @@
  * Common utilities for tests across all packages
  */
 
-import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -74,4 +74,12 @@ export function plantDirectoryLink(path: string, target: string): string {
   // `junction` is ignored off Windows, and needs no privilege on Windows
   symlinkSync(target, path, 'junction');
   return target;
+}
+
+/** Damage the repository in `dir`: delete one loose object. */
+export function deleteGitObject(dir: string, oid: string): void {
+  const file = join(dir, '.git', 'objects', oid.slice(0, 2), oid.slice(2));
+  // Git makes it read-only, and Windows deletes no such file
+  chmodSync(file, 0o600);
+  rmSync(file);
 }

@@ -308,6 +308,12 @@ describe('process-utils', () => {
       }).toThrow('must be within git repository');
     });
 
+    it('should reject a sibling folder whose name begins with the name of the git root', () => {
+      expect(() => {
+        resolveGitRelativePath(`${gitRoot}-sibling`);
+      }).toThrow('must be within git repository');
+    });
+
     it('should normalize paths with ./ prefix', () => {
       const resolved = resolveGitRelativePath('./packages/cli');
       expect(resolved).toBe(`${gitRoot}/packages/cli`);

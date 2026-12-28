@@ -101,10 +101,10 @@ vi.mock('../../src/utils/config-loader.js');
 vi.mock('../../src/commands/generate-workflow.js');
 vi.mock('../../src/utils/template-discovery.js', () => ({ formatTemplateList: () => ['minimal.yaml'] }));
 // They read a real repository: doctor-repository-checks.test.ts
-vi.mock('../../src/utils/doctor-repository-checks.js', () => {
+vi.mock('../../src/utils/doctor-repository-checks.js', async (importActual) => {
   const passed = (name: string) => ({ name, passed: true, message: 'ok' });
   return {
-    CHECK_CI_SUITE: 'CI suite',
+    ...(await importActual<Record<string, unknown>>()),
     checkCiSuite: () => passed('CI suite'),
     checkLedger: () => passed('Validation history'),
     checkOldHistory: () => passed('Validation history from 0.20 or older'),
@@ -112,7 +112,7 @@ vi.mock('../../src/utils/doctor-repository-checks.js', () => {
   };
 });
 
-/** @deprecated State file deprecated in v0.12.0 - validation now uses git notes */
+/** @deprecated State file deprecated in v0.12.0 - validations are recorded in git */
 const DEPRECATED_STATE_FILE = '.vibe-validate-state.yaml';
 
 const mockConfig: VibeValidateConfig = {
@@ -180,7 +180,7 @@ describe('doctor command', () => {
   });
 
   describe('runDoctor', () => {
-    it('should return all checks passing when environment is healthy', async () => {
+    it('should return no failing check when environment is healthy', async () => {
       await mockDoctorFileSystem();
       await mockDoctorGit();
       await mockDoctorEnvironment();
@@ -201,7 +201,8 @@ describe('doctor command', () => {
 
       expect(result.allPassed).toBe(true);
       expect(result.checks).toHaveLength(22);
-      expect(result.checks.every(c => c.passed)).toBe(true);
+      // The mocked files hold no version of the CLI build
+      expect(result.checks.filter(c => !c.passed).map(c => c.name)).toEqual(['CLI build status']);
     });
 
     it('should detect Node.js version too old', async () => {
@@ -322,10 +323,11 @@ describe('doctor command', () => {
       assertCheck(result, 'Git installed', { passed: true });
       assertCheck(result, 'Git repository', { passed: true });
 
-      // Only the config check fails
+      // Only the config check fails; the checks that need the config are skipped
       expect(result.allPassed).toBe(false);
+      expect(result.checks.filter(({ passed, skipped }) => !passed && !skipped)).toHaveLength(1);
       expect(result.totalChecks).toBe(22);
-      expect(result.passedChecks).toBe(21);
+      expect(result.passedChecks).toBe(21 - result.checks.filter(({ skipped }) => skipped).length);
     });
 
     it('should detect not in git repository', async () => {
@@ -821,7 +823,7 @@ describe('doctor command', () => {
 
       assertCheck(result, 'Gitignore state file', {
         passed: true,
-        messageContains: 'state file deprecated - using git notes'
+        messageContains: 'a state file is no longer used'
       });
     });
 
@@ -1144,7 +1146,8 @@ describe('doctor command', () => {
       const result = await runDoctor({ verbose: true });
 
       assertCheck(result, 'CLI build status', {
-        passed: true,
+        passed: false,
+        skipped: true,
         messageContains: 'Skipped'
       });
     });
@@ -1167,7 +1170,8 @@ describe('doctor command', () => {
       const result = await runDoctor({ verbose: true });
 
       assertCheck(result, 'CLI build status', {
-        passed: true,
+        passed: false,
+        skipped: true,
         messageContains: 'Skipped'
       });
     });
@@ -1632,7 +1636,8 @@ describe('doctor command', () => {
       const result = await runDoctor({ verbose: true });
 
       assertCheck(result, 'Dependency lock check configuration', {
-        passed: true,
+        passed: false,
+        skipped: true,
         messageContains: 'Skipped (no config)'
       });
     });
@@ -1689,7 +1694,7 @@ describe('doctor command', () => {
 
       const result = await runDoctor({ verbose: true });
 
-      const failedChecks = result.checks.filter(c => !c.passed);
+      const failedChecks = result.checks.filter(c => !c.passed && !c.skipped);
       expect(failedChecks.length).toBeGreaterThanOrEqual(3);
 
       // All failed checks should have suggestions
@@ -1716,12 +1721,13 @@ describe('doctor command', () => {
 
       assertCheck(result, 'Configuration valid', { passed: false });
       assertCheck(result, 'GitHub Actions workflow', {
-        passed: true,
+        passed: false,
+        skipped: true,
         messageContains: 'Skipped (the config is invalid)'
       });
       // Not "no config", and no advice about a hook the config may have disabled
       expect(result.checks.filter(({ message }) => message.includes('no config'))).toEqual([]);
-      assertCheck(result, 'Pre-commit hook', { passed: true, messageContains: 'Skipped (the config is invalid)' });
+      assertCheck(result, 'Pre-commit hook', { passed: false, skipped: true, messageContains: 'Skipped (the config is invalid)' });
     });
 
     it('should check workflow when config is valid', async () => {

@@ -9,7 +9,7 @@ import { basename } from 'node:path';
 
 import { resolveSuite, type VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationResult } from '@vibe-validate/core';
-import { getGitTreeHash, readCommit, type TreeHashResult } from '@vibe-validate/git';
+import { compareWithCommit, getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
 import {
   getAllRunCacheForTree,
   type RunCacheNote,
@@ -194,13 +194,11 @@ function handleStateError(error: unknown, verbose: boolean | undefined, write: W
 }
 
 /** What a pass of the suite shown means for a commit, which needs the suite `pre-commit` runs. */
-function displayPass({ suites, commitSuite, commitSuiteCovered }: LedgerState, suite: string, write: Write): void {
-  const { partiallyStagedFiles, unstagedFiles, untrackedFiles } = readCommit();
+function displayPass({ treeHash = 'unknown' }: ValidationResult, { suites, commitSuite, commitSuiteCovered }: LedgerState, suite: string, write: Write): void {
   const { safe, text } = describeCommit({
     commitSuite,
     commitSuitePassed: commitSuiteCovered,
-    unstagedFiles: [...partiallyStagedFiles, ...unstagedFiles],
-    untrackedFiles,
+    ...compareWithCommit(treeHash),
   });
   const passed = suites ? `Suite ${suite} passed.` : 'Validation passed!';
   write([chalk.green(`\n✅ ${passed}`), (safe ? chalk.green : chalk.yellow)(text)].join(' '));
@@ -234,7 +232,7 @@ function displayVerboseSummary(document: ValidationResult, state: LedgerState, s
   write(chalk.gray('─'.repeat(50)));
 
   if (document.passed) {
-    displayPass(state, suite, write);
+    displayPass(document, state, suite, write);
   } else if (document.verdict === 'not-verified') {
     write(chalk.yellow(`\nTo verify: ${validateCommandFor(suite)}`));
   } else {
@@ -342,7 +340,7 @@ A suite is \`covered\`, \`failed\` or \`uncovered\` where \`validate --check --s
 
 With nothing recorded for the tree it prints only \`exists: false\`, \`treeHash\` and \`suites\`. When the config or the ledger could not be used, \`error\` says why: nothing is known then, which is not the same as nothing recorded.
 
-With \`--verbose\`, a pass is called safe to commit only when that suite is covered, no tracked file has unstaged changes and no file is untracked.
+With \`--verbose\`, a pass is called safe to commit only when that suite is covered, git would commit exactly this tree, and no submodule has changes.
 
 ## When to Use
 

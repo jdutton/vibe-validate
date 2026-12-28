@@ -1,16 +1,15 @@
-import { rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { addNote, getGitTreeHash, LEDGER_REF, verifyRef, type NotesRef, type TreeHash } from '@vibe-validate/git';
-import { writeLedgerRecord, type LedgerRecord } from '@vibe-validate/history';
-import { mkdirSyncReal } from '@vibe-validate/utils';
+import { listRunCacheTreeHashes, writeLedgerRecord, type LedgerRecord } from '@vibe-validate/history';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
 import { historyCommand } from '../../src/commands/history.js';
 import { executeCommandAndGetExitCode, setupCommanderTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
-import { flushStdout, printed, seedNote, setupLedgerRepo, written, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { flushStdout, loseObject, printed, seedNote, seedNotes, setupLedgerRepo, written, type LedgerRepo } from '../helpers/ledger-repo.js';
 import { gitIn } from '../helpers/marker-fixture.js';
 import { createRequest, recordFor } from '../helpers/suite-fixtures.js';
 
@@ -91,7 +90,7 @@ describe('history command', () => {
   });
 
   describe('list', () => {
-    it('should print one line per tree, the newest first, with its newest run', async () => {
+    it('should print one line per run, the newest first, with its suite', async () => {
       await record(TREE_A, { lint: 'failed' }, {}, CURRENT_YEAR - 2);
       await record(TREE_A, { lint: 'passed' }, { display: { branch: 'feat/x' }, request: { command: 'pre-commit', suite: 'commit', flags: [] } }, CURRENT_YEAR - 1);
       await record(TREE_B, { lint: 'failed' });
@@ -99,16 +98,17 @@ describe('history command', () => {
       expect(await history('list')).toBe(0);
 
       const lines = printed('log').split('\n').filter((line) => line.includes('suite='));
-      expect(lines).toHaveLength(2);
+      expect(lines).toHaveLength(3);
       expect(lines[0]).toMatch(/ {2}bb22222 {2}main {18}✗ FAILED {2}\(5\.0s\) {2}suite=default$/);
       expect(lines[1]).toMatch(/ {2}aa11111 {2}feat\/x {16}✓ PASSED {2}\(5\.0s\) {2}suite=commit$/);
+      expect(lines[2]).toMatch(/ {2}aa11111 {2}main {18}✗ FAILED {2}\(5\.0s\) {2}suite=default$/);
       expect(printed('log')).toContain('Total validation runs: 3');
       expect(printed('log')).toContain('Tree hashes tracked: 2');
     });
 
     it.each([
       ['whose passes were withheld', [createRecord(TREE_A, {}, { passesWithheld: 'tree-changed' })], 'passes not recorded: tree-changed'],
-      ['that a newer unreadable line follows', [createRecord(TREE_A, { lint: 'passed' }), '{"v":2,"runId":"newer"}'], 'not readable by this version: higher-version: 2'],
+      ['whose line it cannot read', ['{"v":2,"runId":"newer"}'], 'not readable by this version: higher-version: 2'],
       ['with an outcome only a newer version knows', [createRecord(TREE_A, { lint: 'passed', unit: 'deferred' })], 'outcome "deferred" is not known to this version'],
     ])('should not show a run as passed %s', async (_what, lines, reason) => {
       seedNote(TREE_A, ...lines);
@@ -117,14 +117,21 @@ describe('history command', () => {
       expect(printed('log')).not.toContain('PASSED');
     });
 
-    it('should show a note it cannot read at all as not verified', async () => {
-      seedNote(TREE_A, 'no record');
+    it.each([
+      ['a line', [createRecord(TREE_A, { lint: 'passed' }), 'no record'] as const, ['✓ PASSED', '? NOT VERIFIED (not readable by this version: not-json)']],
+      ['a whole note', [Buffer.from([0x7b, 0xc3, 0x28])] as [Buffer], ['? NOT VERIFIED (not readable by this version: not-utf8)']],
+    ])('should show %s it cannot read as one line, after the runs it can date', async (_what, lines, expected) => {
+      seedNote(TREE_A, ...lines);
       expect(await history('list')).toBe(0);
-      expect(lineOf(TREE_A)).toMatch(/^unknown time .*\? NOT VERIFIED \(not readable by this version: not-json\)/);
+      const shown = printed('log').split('\n').filter((line) => line.includes('suite='));
+      expect(shown).toHaveLength(expected.length);
+      for (const [index, status] of expected.entries()) expect(shown[index]).toContain(status);
+      expect(shown.at(-1)).toMatch(/^unknown time /);
     });
 
-    it('should filter by branch and stop at the limit', async () => {
+    it('should filter runs by branch, and count runs for the limit', async () => {
       await record(TREE_A, { lint: 'passed' }, {}, CURRENT_YEAR - 1);
+      await record(TREE_A, { lint: 'passed' }, { display: { branch: 'other' } });
       await record(TREE_B, { lint: 'passed' }, { display: { branch: 'other' } });
 
       expect(await history('list', '--branch', 'main')).toBe(0);
@@ -132,9 +139,9 @@ describe('history command', () => {
       expect(lineOf(TREE_A)).not.toBe('');
       vi.mocked(console.log).mockClear();
 
-      expect(await history('list', '--limit', '1')).toBe(0);
-      expect(lineOf(TREE_A)).toBe('');
-      expect(printed('log')).toContain('Showing 1 of 2 tree hashes');
+      expect(await history('list', '--limit', '2')).toBe(0);
+      expect(printed('log').match(/suite=/g)).toHaveLength(2);
+      expect(printed('log')).toContain('Showing 2 of 3 runs');
       vi.mocked(console.log).mockClear();
 
       expect(await history('list', '--branch', 'nonexistent')).toBe(0);
@@ -147,7 +154,13 @@ describe('history command', () => {
 
       const [first, second] = await historyYaml('list');
 
-      expect(first).toMatchObject({ treeHash: TREE_B, passed: false, verdict: 'not-verified', reason: 'passes not recorded: no-lock' });
+      expect(first).toMatchObject({
+        treeHash: TREE_B,
+        passed: false,
+        verdict: 'not-verified',
+        reason: 'passes not recorded: no-lock',
+        result: { passed: false, summary: 'Not verified: passes not recorded: no-lock' },
+      });
       expect(second).toMatchObject({
         treeHash: TREE_A,
         timestamp: `${CURRENT_YEAR - 1}-01-02T10:00:05Z`,
@@ -157,7 +170,7 @@ describe('history command', () => {
         suite: 'default',
         branch: 'main',
         uncommittedChanges: false,
-        result: { passed: true, phases: [{ name: 'Checks', passed: true, durationSecs: 1, steps: [{ name: 'lint', outcome: 'passed' }] }] },
+        result: { passed: true, summary: 'Validation passed', phases: [{ name: 'Checks', passed: true, durationSecs: 1, steps: [{ name: 'lint', outcome: 'passed' }] }] },
       });
     });
 
@@ -213,9 +226,16 @@ describe('history command', () => {
       seedNote(TREE_A, Buffer.from([0x7b, 0xc3, 0x28]));
       expect(await history('show', TREE_A)).toBe(0);
       expect(printed('log')).toMatch(/cannot be read \(not-utf8\)\. To discard it: \S+ history prune --tree aa1{38}/);
-      expect(await history('list')).toBe(0);
-      expect(lineOf(TREE_A)).toContain(TREE_A);
-      expect(printed('log')).toContain('? NOT VERIFIED (not readable by this version: not-utf8)');
+    });
+
+    it('should name the trees that an abbreviated hash can mean', async () => {
+      const other = `${TREE_A.slice(0, 10)}${'3'.repeat(30)}`;
+      await record(TREE_A, { lint: 'passed' });
+      cacheRun(other, 'npm test');
+      expect(await history('show', TREE_A.slice(0, 7))).toBe(1);
+      expect(printed('error')).toMatch(/tree hash aa11111 is ambiguous/);
+      expect(printed('error')).toContain(TREE_A);
+      expect(printed('error')).toContain(other);
     });
 
     it('should show a line it cannot read', async () => {
@@ -232,7 +252,7 @@ describe('history command', () => {
       expect(treeHash).toBe(TREE_A);
       expect(runCache).toBeUndefined();
       expect(validation.runs).toMatchObject([
-        { passed: false, verdict: 'failed', result: { phases: [{ steps: [{ name: 'lint', passed: false, outcome: 'failed' }] }] } },
+        { passed: false, verdict: 'failed', result: { summary: 'lint failed', failedStep: 'lint', phases: [{ steps: [{ name: 'lint', passed: false, outcome: 'failed' }] }] } },
         { line: 2, passed: false, verdict: 'not-verified' },
       ]);
     });
@@ -249,7 +269,11 @@ describe('history command', () => {
       expect(await historyYaml('show', TREE_A)).toMatchObject({ treeHash: TREE_A, runCache: [{ command: 'npm test' }] });
 
       writeFileSync(join(repo.dir, CONFIG), 'validation:\n  phases: []\n');
-      expect(await history('show', TREE_A)).toBe(1);
+      expect(await history('show', TREE_A.slice(0, 7))).toBe(1);
+      expect(printed('error')).toContain(`history show ${TREE_A} --all`);
+      expect(await history('show', TREE_A.slice(0, 7), '--all')).toBe(0);
+      expect(printed('log')).toContain('Total Cached Commands: 1');
+      expect(printed('log')).not.toContain('Validation History for Tree Hash');
 
       await record(TREE_A, { lint: 'passed' });
       expect(await history('show', TREE_A, '--all')).toBe(0);
@@ -298,12 +322,17 @@ describe('history command', () => {
       ['--tree=aa11111'],
       [`--tree=${TREE_A}`, '--all'],
       [`--tree=${TREE_A}`, '--run'],
-      ['--older-than=x', '--all'],
+      ['--older-than=30', '--all'],
+      ['--older-than=90', '--run'],
+      ['30'],
+      ['30', '--run'],
     ])('should exit 1 on %s %s, and remove nothing', async (...args) => {
+      cacheRun(TREE_A, 'npm test');
       expect(await history('prune', ...args.filter((arg) => typeof arg === 'string'))).toBe(1);
-      expect(printed('error')).toMatch(/--(older-than|tree)/);
+      expect(printed('error') + written(process.stderr)).toMatch(/--(older-than|tree)|too many arguments/);
       expect(printed('log')).toBe('');
       expect(treesLeft()).toEqual([TREE_A, TREE_B]);
+      expect(await listRunCacheTreeHashes()).toEqual([TREE_A]);
     });
 
     it('should delete only the ledger with --all, and say what it kept', async () => {
@@ -325,10 +354,19 @@ describe('history command', () => {
       expect(printed('log')).toContain('No history to prune');
     });
 
-    it('should remove the run cache with --run, and leave the ledger', async () => {
+    it('should remove only the run cache with --run, after a dry run that removes nothing', async () => {
       cacheRun(TREE_A, 'npm test');
+      gitIn(repo.dir, 'update-ref', OLD_REF, 'HEAD');
+      const refs = (): string[] => gitIn(repo.dir, 'for-each-ref', '--format=%(refname)').split('\n');
+      const before = refs();
+
+      expect(await history('prune', '--run', '--dry-run')).toBe(0);
+      expect(printed('log')).toContain('Would prune 1 cached command(s)');
+      expect(refs()).toEqual(before);
+
       expect(await history('prune', '--run')).toBe(0);
       expect(printed('log')).toContain('Pruned 1 cached command(s)');
+      expect(refs()).toEqual(before.filter((ref) => !ref.includes('/run/')));
       expect(treesLeft()).toEqual([TREE_A, TREE_B]);
     });
 
@@ -345,6 +383,42 @@ describe('history command', () => {
     }, 30_000);
   });
 
+  describe('with a damaged ledger', () => {
+    beforeEach(() => record(TREE_A, { lint: 'passed' }));
+
+    it.each([
+      ['list'],
+      ['show', TREE_A],
+      ['show', TREE_B],
+      ['prune'],
+      ['prune', '--tree', TREE_A],
+      ['health'],
+    ])('should say so, and exit 1: %s %s', async (...args) => {
+      loseObject(repo.dir, LEDGER_REF);
+      expect(await history(...args.filter((arg) => typeof arg === 'string'))).toBe(1);
+      expect(printed('error')).toMatch(/^Error [^:]+: .*refs\/vibe-validate\/ledger/);
+      expect(printed('log')).not.toMatch(/No (validation )?history|healthy/);
+      expect(verifyRef(LEDGER_REF)).toBe(true);
+    });
+
+    it.each([
+      ['its commit', LEDGER_REF],
+      ['a note', `${LEDGER_REF}:${TREE_A.slice(0, 2)}/${TREE_A.slice(2)}`],
+    ])('should still delete it all, without %s', async (_what, revision) => {
+      loseObject(repo.dir, revision);
+      expect(await history('prune', '--all')).toBe(0);
+      expect(verifyRef(LEDGER_REF)).toBe(false);
+    });
+
+    it('should not call a note without its content missing, and can remove it', async () => {
+      loseObject(repo.dir, `${LEDGER_REF}:${TREE_A.slice(0, 2)}/${TREE_A.slice(2)}`);
+      expect(await history('show', TREE_A)).toBe(1);
+      expect(printed('error')).toMatch(/^Error showing history: .*refs\/vibe-validate\/ledger/);
+      expect(await history('prune', '--tree', TREE_A)).toBe(0);
+      expect(printed('log')).toContain('Pruned 1 tree hashes');
+    });
+  });
+
   describe('health', () => {
     it('should count the notes', async () => {
       await record(TREE_A, { lint: 'passed' });
@@ -353,17 +427,12 @@ describe('history command', () => {
       expect(printed('log')).toContain('✓ History is healthy');
     });
 
-    it('should not call a ledger healthy, or empty, that git cannot read', async () => {
-      await record(TREE_A, { lint: 'passed' });
-      rmSync(join(repo.dir, '.git', 'objects'), { recursive: true });
-      mkdirSyncReal(join(repo.dir, '.git', 'objects'));
-
-      expect(await history('health')).toBe(1);
-      expect(await history('list')).toBe(1);
-
-      expect(printed('error')).toContain(`Error checking history health: ${LEDGER_REF} cannot be read`);
-      expect(printed('error')).toContain(`Error listing history: ${LEDGER_REF}`);
-      expect(printed('log')).toBe('');
+    it('should recommend pruning above 1000 notes', async () => {
+      seedNotes(1001);
+      expect(await history('health')).toBe(0);
+      expect(printed('log')).toContain('Total tree hashes: 1001');
+      expect(printed('log')).toContain('Consider pruning: vibe-validate history prune --older-than 90');
+      expect(printed('log')).not.toContain('healthy');
     });
   });
 });

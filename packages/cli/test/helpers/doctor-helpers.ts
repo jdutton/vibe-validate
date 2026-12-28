@@ -17,7 +17,7 @@ import { vi, expect } from 'vitest';
 import type { DoctorCheckResult } from '../../src/commands/doctor.js';
 import { loadConfigWithErrors } from '../../src/utils/config-loader.js';
 
-/** @deprecated State file deprecated in v0.12.0 - validation now uses git notes */
+/** @deprecated State file deprecated in v0.12.0 - validations are recorded in git */
 const DEPRECATED_STATE_FILE = '.vibe-validate-state.yaml';
 
 // ============================================================================
@@ -429,6 +429,7 @@ export function assertCheck(
   checkName: string,
   assertions: {
     passed: boolean;
+    skipped?: boolean;
     messageContains?: string | string[];
     suggestionContains?: string | string[];
   }
@@ -436,6 +437,7 @@ export function assertCheck(
   const check = findCheck(result, checkName);
 
   expect(check.passed).toBe(assertions.passed);
+  expect(check.skipped).toBe(assertions.skipped);
 
   if (assertions.messageContains) {
     const messages = Array.isArray(assertions.messageContains)

@@ -14,7 +14,7 @@ import {
   setupCommanderTest,
   type CommanderTestEnv,
 } from '../helpers/commander-test-setup.js';
-import { createLedgerConfig, printed, seedNote, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { createLedgerConfig, loseObject, printed, seedNote, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
 import { recordFor } from '../helpers/suite-fixtures.js';
 
 /** A record of `suite` for the current tree. */
@@ -100,6 +100,12 @@ describe('snapshot command', () => {
     expect(output).toMatch(/Validation Status: .*❔ Not verified \(the ledger could not be read: /);
     expect(output).toContain('git read-tree');
     expect(output).not.toContain('Passed');
+  });
+
+  it('should not call a tree unvalidated when the commit of the ledger is missing', async () => {
+    seedNote(hash.hash, createRecord(hash, 'default', { lint: 'passed' }));
+    loseObject(repo.dir, LEDGER_REF);
+    expect(await snapshot(env.program)).toMatch(/Validation Status: .*❔ Not verified \(the ledger could not be read: refs\/vibe-validate\/ledger/);
   });
 
   it('should exit 1 when git cannot hash the tree', async () => {

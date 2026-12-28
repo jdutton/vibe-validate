@@ -5,7 +5,7 @@
 
 import { COVERING_OUTCOMES, type DisplayNote, type DisplayRecord, type LedgerRecord } from '@vibe-validate/history';
 
-import { describeRecordedRun, recordedVerdict, type Verdict } from './verdict.js';
+import { describeRecordedRun, failedStepOf, recordedVerdict, summarize, type Verdict } from './verdict.js';
 
 interface RecordedStep {
   name: string;
@@ -23,7 +23,7 @@ interface RecordedPhase {
   steps: RecordedStep[];
 }
 
-/** One line of a note; a line this version cannot read has no `id`. */
+/** One line of a note, or a whole note that cannot be read; what cannot be read has no `id`. */
 export interface RecordedRun {
   line?: number;
   id?: string;
@@ -39,7 +39,7 @@ export interface RecordedRun {
   branch?: string;
   headCommit?: string;
   uncommittedChanges?: boolean;
-  result?: { passed: boolean; timestamp: string; phases: RecordedPhase[] };
+  result?: { passed: boolean; timestamp: string; summary: string; failedStep?: string; phases: RecordedPhase[] };
 }
 
 const COVERING: ReadonlySet<string> = new Set(COVERING_OUTCOMES);
@@ -70,6 +70,7 @@ function runOf({ lineNo, record, blocking }: DisplayRecord): RecordedRun {
   const passed = verdict === 'passed';
   if (record === undefined) return { line: lineNo, passed, verdict, reason };
   const { runId, finishedAt } = record;
+  const failedStep = verdict === 'failed' ? failedStepOf(record) : undefined;
   // A minimal record has none of these
   const { startedAt, request, display } = record as Partial<Extract<LedgerRecord, { startedAt: string }>>;
   return {
@@ -84,12 +85,13 @@ function runOf({ lineNo, record, blocking }: DisplayRecord): RecordedRun {
     branch: display?.branch,
     headCommit: display?.headCommit,
     uncommittedChanges: display?.uncommittedChanges,
-    result: { passed, timestamp: finishedAt, phases: phasesOf(record) },
+    result: { passed, timestamp: finishedAt, summary: summarize(verdict, failedStep, reason), failedStep, phases: phasesOf(record) },
   };
 }
 
-/** Every line of a note, in its order: oldest first. */
+/** Every line of a note, in its order: oldest first. A note that cannot be read is one run without a verdict. */
 export function runsOf(note: DisplayNote): RecordedRun[] {
+  if (note.records.length === 0) return [{ passed: false, ...recordedVerdict(undefined, note.unreadable ?? 'empty') }];
   return note.records.map((line) => runOf(line));
 }
 
@@ -98,13 +100,11 @@ export function runsOf(note: DisplayNote): RecordedRun[] {
  * whole note cannot, a pass is not the last word, so it is not shown as one.
  */
 export function newestRun(note: DisplayNote): RecordedRun {
-  const runs = runsOf(note);
-  const newest = runs.findLast(({ id }) => id !== undefined);
-  const last = runs.at(-1);
-  if (newest !== undefined && (last === newest || newest.verdict === 'failed')) return newest;
-  const { verdict, reason } = last ?? recordedVerdict(undefined, note.unreadable ?? 'empty');
-  const { result, ...facts } = newest ?? {};
-  return { ...facts, ...(result ? { result: { ...result, passed: false } } : {}), passed: false, verdict, reason };
+  const newestFirst = runsOf(note).toReversed();
+  const [last] = newestFirst;
+  const readable = newestFirst.find(({ id }) => id !== undefined);
+  if (readable?.verdict === 'failed') return readable;
+  return { ...last, timestamp: readable?.timestamp, suite: readable?.suite };
 }
 
 export function describeRun({ verdict, reason }: RecordedRun): string {

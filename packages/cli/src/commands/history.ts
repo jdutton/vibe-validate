@@ -10,6 +10,7 @@ import {
   getAllRunCacheForTree,
   listLedgerNotes,
   listOldRefs,
+  listRunCacheTreeHashes,
   OLD_REF_IDLE_DAYS,
   parseOlderThan,
   parsePruneTree,
@@ -27,7 +28,7 @@ import { getCommandName } from '../utils/command-name.js';
 import { findConfigPath } from '../utils/config-loader.js';
 import { messageOf } from '../utils/ledger-answer.js';
 import { inRepository } from '../utils/project-dir.js';
-import { describeRun, newestRun, runsOf, type RecordedRun } from '../utils/recorded-runs.js';
+import { describeRun, runsOf, type RecordedRun } from '../utils/recorded-runs.js';
 import { cleanRunCacheEntries } from '../utils/tree-hash-output.js';
 import { describeWriteFailed } from '../utils/verdict.js';
 import { outputYamlDocument } from '../utils/yaml-output.js';
@@ -56,7 +57,7 @@ export function historyCommand(program: Command): void {
 
   history
     .command('list')
-    .description('List validation history, one line per tree hash')
+    .description('List validation history, one line per run')
     .option('-l, --limit <number>', 'Limit number of results', '20')
     .option('-b, --branch <name>', 'Filter by branch name')
     .option('-r, --run [command]', 'List run cache entries, optionally filtered by command pattern')
@@ -73,11 +74,12 @@ export function historyCommand(program: Command): void {
   history
     .command('prune')
     .description('Prune old validation history')
-    .option('--older-than <days>', 'Remove notes older than N days (e.g., "90")', '90')
+    .option('--older-than <days>', 'Remove notes older than N days (default: 90)')
     .option('--tree <hash>', 'Remove the note of one tree hash (all 40 or 64 digits)')
     .option('--all', 'Remove all history')
     .option('--run', 'Prune run cache entries instead of validation history')
     .option('--dry-run', 'Show what would be deleted without actually deleting')
+    .allowExcessArguments(false)
     .action((options: PruneOptions) => run('pruning history', () => pruneHistory(options)));
 
   history
@@ -156,12 +158,12 @@ function formatTime({ timestamp }: RecordedRun): string {
   return timestamp === undefined ? 'unknown time' : new Date(timestamp).toLocaleString();
 }
 
-/** The newest run of every note, newest first; a note with no readable run comes last. */
+/** Every run of every note, newest first; what cannot be read has no time, and comes last. */
 async function listNotes(limit: number, branch: string | undefined, yaml: boolean): Promise<void> {
   const notes = await listLedgerNotes();
   const finished = ({ timestamp }: RecordedRun): number => (timestamp === undefined ? 0 : Date.parse(timestamp));
   const all = notes
-    .map(({ tree, note }) => ({ treeHash: tree, ...newestRun(note) }))
+    .flatMap(({ tree, note }) => runsOf(note).toReversed().map((entry) => ({ treeHash: tree, ...entry })))
     .sort((a, b) => finished(b) - finished(a));
   const matching = branch === undefined ? all : all.filter((entry) => entry.branch === branch);
   const entries = matching.slice(0, limit);
@@ -184,9 +186,9 @@ async function listNotes(limit: number, branch: string | undefined, yaml: boolea
     const what = `${describeRun(entry)}  (${formatDuration(entry)})  suite=${entry.suite ?? 'unknown'}`;
     console.log(`${formatTime(entry)}  ${entry.treeHash.slice(0, 7)}  ${(entry.branch ?? '-').padEnd(20)}  ${what}`);
   }
-  console.log(`\nTotal validation runs: ${notes.reduce((total, { note }) => total + note.records.length, 0)}`);
+  console.log(`\nTotal validation runs: ${all.length}`);
   console.log(`Tree hashes tracked: ${notes.length}`);
-  displayLimitHint(entries.length, matching.length, 'tree hashes', 'history list');
+  displayLimitHint(entries.length, matching.length, 'runs', 'history list');
 }
 
 async function listHistory({ limit: rawLimit, branch, run: runs, yaml = false }: ListOptions): Promise<void> {
@@ -204,8 +206,10 @@ interface ShowOptions {
 /** The full hash of the tree asked for: `history list` prints abbreviated ones. */
 async function resolveTree(requested: string | undefined): Promise<string> {
   if (requested === undefined) return (await getGitTreeHash()).hash;
-  if (FULL_TREE_HASH.test(requested) || !SHORT_TREE_HASH.test(requested) || !verifyRef(LEDGER_REF)) return requested;
-  const matches = lsTreeNames(LEDGER_REF).map((path) => path.replace('/', '')).filter((tree) => tree.startsWith(requested));
+  if (FULL_TREE_HASH.test(requested) || !SHORT_TREE_HASH.test(requested)) return requested;
+  const recorded = verifyRef(LEDGER_REF) ? lsTreeNames(LEDGER_REF).map((path) => path.replace('/', '')) : [];
+  const known = new Set([...recorded, ...(await listRunCacheTreeHashes())]);
+  const matches = [...known].filter((tree) => tree.startsWith(requested));
   if (matches.length > 1) throw new Error(`tree hash ${requested} is ambiguous: ${matches.join(', ')}`);
   return matches[0] ?? requested;
 }
@@ -220,7 +224,7 @@ function displayPhases({ result }: RecordedRun): void {
 }
 
 function displayRun(run: RecordedRun, index: number): void {
-  const { id = `ledger line ${String(run.line)}` } = run;
+  const { id = run.line === undefined ? 'empty note' : `ledger line ${run.line}` } = run;
   console.log(`Run #${index + 1} (${id}):`);
   console.log(`  Status: ${describeRun(run)}`);
   if (run.id !== undefined) {
@@ -261,18 +265,25 @@ function displayRunCache(treeHash: string, entries: RunCacheNote[]): void {
   }
 }
 
+function exitWithoutHistory(treeHash: string, hasRunCache: boolean): never {
+  if (hasRunCache) {
+    console.error(`No validation history found for tree hash: ${treeHash}`);
+    console.error(`\nTo see its run cache: ${getCommandName()} history show ${treeHash} --all`);
+  } else {
+    console.error(`No validation history or run cache found for tree hash: ${treeHash}`);
+    console.error(`\nRun '${getCommandName()} history list' to see available tree hashes`);
+  }
+  process.exit(1);
+}
+
 /** Show the records of one tree in the order of its note, and with `--all`, or in a project without a config, its run cache. */
 async function showHistory(requested: string | undefined, { all = false, yaml = false }: ShowOptions): Promise<void> {
   const treeHash = await resolveTree(requested);
   const note = FULL_TREE_HASH.test(treeHash) ? readLedgerNoteForDisplay(treeHash) : null;
   const wantsRunCache = all || (note === null && findConfigPath() === null);
-  const runCache = wantsRunCache ? await getAllRunCacheForTree(treeHash) : [];
+  const runCache = wantsRunCache || note === null ? await getAllRunCacheForTree(treeHash) : [];
 
-  if (note === null && runCache.length === 0) {
-    console.error(`No validation history or run cache found for tree hash: ${treeHash}`);
-    console.error(`\nRun '${getCommandName()} history list' to see available tree hashes`);
-    process.exit(1);
-  }
+  if (note === null && (runCache.length === 0 || !wantsRunCache)) exitWithoutHistory(treeHash, runCache.length > 0);
 
   const runs = note === null ? [] : runsOf(note);
   if (yaml) {
@@ -289,7 +300,7 @@ async function showHistory(requested: string | undefined, { all = false, yaml = 
 }
 
 interface PruneOptions {
-  olderThan: string;
+  olderThan?: string;
   tree?: string;
   all?: boolean;
   run?: boolean;
@@ -339,9 +350,10 @@ function pruneEverything(dryRun: boolean): void {
 }
 
 async function pruneHistory({ olderThan, tree: rawTree, all = false, run: runs = false, dryRun = false }: PruneOptions): Promise<void> {
-  const days = parseOlderThan(olderThan);
+  const days = parseOlderThan(olderThan ?? '90');
   const tree = rawTree === undefined ? undefined : parsePruneTree(rawTree);
   if (tree !== undefined && (all || runs)) throw new Error('--tree removes one note; it cannot be used with --all or --run');
+  if (olderThan !== undefined && (all || runs)) throw new Error('--older-than selects validation history by age; it cannot be used with --all or --run');
 
   const suffix = dryRun ? ' (DRY RUN)...\n' : '...\n';
   if (runs) {
@@ -384,18 +396,18 @@ The \`history\` command provides tools to inspect, manage, and maintain the vali
 
 ### \`list\` - List validation history
 
-List one line per tree hash, showing its newest run, newest first.
+List one line per run, newest first. A run or a note that cannot be read is one line, at the end.
 
 **Options:**
 - \`-l, --limit <number>\` - Limit results (default: 20)
-- \`-b, --branch <name>\` - Only tree hashes whose newest run was on this branch
+- \`-b, --branch <name>\` - Only runs on this branch
 - \`-r, --run [command]\` - List run cache entries, optionally filtered by command pattern
 - \`--yaml\` - Output as YAML
 
 **Examples:**
 \`\`\`bash
-vibe-validate history list                                   # Newest 20 tree hashes
-vibe-validate history list --limit 50                        # Newest 50 tree hashes
+vibe-validate history list                                   # Newest 20 runs
+vibe-validate history list --limit 50                        # Newest 50 runs
 vibe-validate history list --branch main                     # Only main branch
 vibe-validate history list --yaml                            # Machine-readable output
 vibe-validate history list --run                             # All run cache entries
@@ -405,7 +417,7 @@ vibe-validate history list --run comprehensive --limit 100   # Last 100 matching
 \`\`\`
 
 **Output fields (validation history):**
-- Timestamp - When the newest run finished
+- Timestamp - When the run finished
 - Tree hash - First 7 chars of git tree hash
 - Branch - Branch name
 - Status - PASSED, FAILED, or NOT VERIFIED with the reason (a pass that was not recorded, or a record that cannot be read)
@@ -428,7 +440,7 @@ vibe-validate history list --run comprehensive --limit 100   # Last 100 matching
 Display all validation runs for a specific git tree hash.
 
 **Arguments:**
-- \`<tree-hash>\` - Git tree hash (full or abbreviated)
+- \`<tree-hash>\` - Git tree hash (full or abbreviated), as either list prints it
 
 **Options:**
 - \`--all\` - Show validation runs AND run cache entries
@@ -464,7 +476,7 @@ vibe-validate history show abc123d --yaml     # Machine-readable
 Delete validation history. A tree hash whose history is gone is validated again the next time.
 
 **Options:**
-- \`--older-than <days>\` - Remove notes older than N days (a whole number, default: 90)
+- \`--older-than <days>\` - Remove notes older than N days (a whole number, default: 90); not with \`--all\` or \`--run\`
 - \`--tree <hash>\` - Remove the note of one tree hash (the full hash)
 - \`--all\` - Remove ALL validation history; the run cache and history written by 0.20 or older stay
 - \`--run\` - Prune run cache entries instead of validation history

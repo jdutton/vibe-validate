@@ -1,6 +1,6 @@
 /** Which branches a cleanup deletes, in real repositories: only GitHub is faked. */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { normalizedTmpdir, normalizePath } from '@vibe-validate/utils';
@@ -134,6 +134,57 @@ describe('an old branch that is not merged', () => {
     const assessment = await assessOldBranch();
     expect(assessment).toContain('The default branch lacks 2 commits of it');
     expect(assessment).not.toMatch(/safe to delete|No unpushed commits|GitHub/);
+  });
+});
+
+describe('a branch with the name of something else', () => {
+  it('is told apart from a file in the current folder, and so is the default branch', async () => {
+    createOldBranch();
+    git(repo, 'checkout', '-q', '-b', 'done');
+    for (const name of ['old', 'done', 'main']) writeFileSync(join(repo, name), 'a file\n');
+
+    const { context, autoDeleted, needsReview } = await cleanupBranches();
+
+    expect(context).toMatchObject({ switchedBranch: true, currentBranch: 'main' });
+    expect(autoDeleted.map(({ name }) => name)).toEqual(['done']);
+    expect(needsReview.map(({ name }) => name)).toEqual(['old']);
+  });
+
+  it('is told apart from a tag, which git would take first', async () => {
+    createOldBranch();
+    git(repo, 'tag', 'old', 'main');
+    await assessOldBranch();
+  });
+});
+
+describe('a deleted branch', () => {
+  it('comes back with the command shown for it, though no reflog names it', async () => {
+    createOldBranch();
+    const tip = git(repo, 'rev-parse', 'refs/heads/old');
+    git(repo, 'reflog', 'expire', '--expire=all', '--all');
+
+    const { needsReview: [old], recoveryInfo } = await cleanupBranches();
+
+    expect(old).toMatchObject({ deleteCommand: 'git branch -D old', recoveryCommand: `git branch old ${tip}` });
+    expect(recoveryInfo).toContain('git branch <name> <SHA>');
+    expect(recoveryInfo).not.toMatch(/reflog|30 days/);
+    git(repo, 'branch', '-D', 'old');
+    git(repo, 'branch', 'old', tip);
+    expect(localBranches()).toContain('old');
+  });
+});
+
+describe('a merged branch that another worktree has checked out', () => {
+  it('is not deleted, and an old one needs review', async () => {
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'old', '--date=2020-01-01T00:00:00Z');
+    git(repo, 'branch', 'elsewhere');
+    git(repo, 'worktree', 'add', '-q', join(repo, '.git', 'elsewhere'), 'elsewhere');
+
+    const { autoDeleted, needsReview } = await cleanupBranches();
+
+    expect(autoDeleted).toEqual([]);
+    expect(needsReview.map(({ name }) => name)).toEqual(['elsewhere']);
+    expect(needsReview[0]?.assessment).toContain('The default branch has every commit of it');
   });
 });
 

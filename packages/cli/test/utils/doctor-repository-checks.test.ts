@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { LEDGER_REF } from '@vibe-validate/git';
@@ -6,7 +6,7 @@ import { mkdirSyncReal } from '@vibe-validate/utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { checkCiSuite, checkLedger, checkOldHistory, checkSubmodules } from '../../src/utils/doctor-repository-checks.js';
-import { createLedgerConfig, recordOutcomes, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { createLedgerConfig, recordOutcomes, seedNotes, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
 import { addEmbeddedRepo, gitIn, runGit, writeFiles } from '../helpers/marker-fixture.js';
 
 const OLD_REF = 'refs/notes/vibe-validate/validate';
@@ -35,6 +35,14 @@ describe('doctor checks of the repository', () => {
       expect(checkLedger()).toMatchObject({ passed: true, message: '0 tree hashes tracked, history is healthy' });
       await recordOutcomes(createLedgerConfig(), { lint: 'passed' });
       expect(checkLedger()).toMatchObject({ passed: true, message: '1 tree hashes tracked, history is healthy' });
+    });
+
+    it('should mention a large ledger, which is no failure', () => {
+      seedNotes(1001);
+      const { passed, message, suggestion } = checkLedger();
+      expect(passed).toBe(true);
+      expect(message).toBe('1001 tree hashes tracked');
+      expect(suggestion).toContain('history prune --older-than 90');
     });
 
     it('should fail when git cannot read the ledger, with the command that discards it', async () => {
@@ -80,6 +88,15 @@ describe('doctor checks of the repository', () => {
     });
   });
 
+  it('checkSubmodules should fail with the cause when the tree cannot be hashed', async () => {
+    writeFileSync(join(repo.dir, '.git', 'index'), 'not an index');
+
+    const { passed, skipped, message } = await checkSubmodules();
+
+    expect({ passed, skipped }).toEqual({ passed: false, skipped: undefined });
+    expect(message).toMatch(/^The working tree cannot be hashed, so nothing is recorded: .*index/s);
+  });
+
   describe('checkCiSuite', () => {
     const workflows = {
       '.github/workflows/validate.yml': 'jobs:\n  a:\n    steps:\n      - run: npm run validate -- --suite commit\n',
@@ -95,12 +112,29 @@ describe('doctor checks of the repository', () => {
       expect(suggestion).toBe('Name the suite: npm run validate -- --suite commit');
     });
 
+    it('should read the actions of the repository, and suggest what works for each line', () => {
+      writeFiles(repo.dir, {
+        '.github/workflows/own.yaml': workflows['.github/workflows/own.yaml'],
+        '.github/actions/check/action.yml': 'runs:\n  steps:\n    - run: npx vibe-validate validate --yaml\n',
+      });
+      const { message, suggestion } = check(CI_RUNS_COMMIT);
+      expect(message).toContain('.github/actions/check/action.yml:3: npx vibe-validate validate --yaml');
+      expect(suggestion).toBe('Name the suite: npm run validate -- --suite commit\n     npx vibe-validate validate --suite commit');
+    });
+
+    it('should accept a script that names a suite, but not vv run directly', () => {
+      writeFiles(repo.dir, { ...workflows, 'package.json': JSON.stringify({ scripts: { validate: 'vv validate --suite commit' } }) });
+      expect(check(CI_RUNS_COMMIT).suggestion).toBeUndefined();
+      writeFiles(repo.dir, { '.github/workflows/own.yaml': 'jobs:\n  a:\n    steps:\n      - run: npx vv validate\n' });
+      expect(check(CI_RUNS_COMMIT).suggestion).toBe('Name the suite: npx vv validate --suite commit');
+    });
+
     it('should have nothing to say when every line names it, or CI runs the default suite', () => {
-      expect(check(CI_RUNS_COMMIT).suggestion).toBeUndefined();
+      expect(check(CI_RUNS_COMMIT)).toEqual({ name: 'CI suite', passed: false, skipped: true, message: 'Skipped (no workflow files)' });
       writeFiles(repo.dir, { '.github/workflows/validate.yml': workflows['.github/workflows/validate.yml'] });
-      expect(check(CI_RUNS_COMMIT).suggestion).toBeUndefined();
+      expect(check(CI_RUNS_COMMIT)).toEqual({ name: 'CI suite', passed: true, message: 'No workflow line runs validate without --suite' });
       writeFiles(repo.dir, workflows);
-      expect(check().suggestion).toBeUndefined();
+      expect(check()).toEqual({ name: 'CI suite', passed: false, skipped: true, message: 'Skipped (ci.suite is default)' });
     });
   });
 });

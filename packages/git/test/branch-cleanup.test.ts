@@ -72,6 +72,7 @@ function createBranchFacts(overrides: Partial<BranchGitFacts> = {}): BranchGitFa
     mergedToMain: false,
     remoteStatus: 'exists',
     unpushedCommitCount: 0,
+    lastCommit: 'abc123',
     lastCommitDate: DEFAULT_COMMIT_DATE,
     lastCommitAuthor: DEFAULT_AUTHOR,
     daysSinceActivity: 30,
@@ -366,7 +367,8 @@ describe('Branch Cleanup - Unpushed Commit Counting', () => {
     expect(gitExecutor.execGitCommand).toHaveBeenCalledWith([
       'rev-list',
       '--count',
-      'origin/feature/test..feature/test',
+      'refs/remotes/origin/feature/test..refs/heads/feature/test',
+      '--',
     ]);
   });
 
@@ -812,7 +814,7 @@ describe('Branch Cleanup - Assessment Generation', () => {
     const gitFacts = createBranchFacts({ remoteStatus: 'deleted', commitsNotInDefault: 1 });
     const assessment = generateAssessment(gitFacts, createGitHubFacts({ mergedAt: '2023-02-03T10:00:00Z' }));
     expect(assessment).toBe([
-      'The remote branch is gone, so git cannot tell which commits were never pushed',
+      'This clone has no copy of its remote branch, so git cannot tell which commits were never pushed',
       'PR #42 merged on 2023-02-03 by test-user',
       'A squash or rebase merge would explain why git does not count the branch as merged',
       'The default branch lacks 1 commit of it: check that they were merged before you delete it',
@@ -888,7 +890,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/merged',
-          recoveryCommand: 'git reflog | grep feature/merged',
+          recoveryCommand: 'git branch feature/merged abc123',
         },
       },
     ];
@@ -916,7 +918,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/current',
-          recoveryCommand: 'git reflog | grep feature/current',
+          recoveryCommand: 'git branch feature/current abc123',
         },
       },
     ];
@@ -947,7 +949,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Needs review',
           deleteCommand: 'git branch -D feature/squashed',
-          recoveryCommand: 'git reflog | grep feature/squashed',
+          recoveryCommand: 'git branch feature/squashed abc123',
         },
       },
     ];
@@ -978,7 +980,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/safe',
-          recoveryCommand: 'git reflog | grep feature/safe',
+          recoveryCommand: 'git branch feature/safe abc123',
         },
       },
       {
@@ -992,7 +994,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Needs review',
           deleteCommand: 'git branch -D feature/review',
-          recoveryCommand: 'git reflog | grep feature/review',
+          recoveryCommand: 'git branch feature/review abc123',
         },
       },
     ];
@@ -1018,7 +1020,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/safe',
-          recoveryCommand: 'git reflog | grep feature/safe',
+          recoveryCommand: 'git branch feature/safe abc123',
         },
       },
     ];
@@ -1051,7 +1053,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Needs review',
           deleteCommand: 'git branch -D feature/squashed',
-          recoveryCommand: 'git reflog | grep feature/squashed',
+          recoveryCommand: 'git branch feature/squashed abc123',
         },
       },
     ];

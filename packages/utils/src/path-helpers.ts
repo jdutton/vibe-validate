@@ -9,7 +9,7 @@
 
 import { mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 
 
@@ -149,6 +149,17 @@ export function normalizePath(...paths: string[]): string {
       return resolved;
     }
   }
+}
+
+/**
+ * Whether an absolute path is a folder or something in it
+ *
+ * Compares names only: resolve links first where they matter.
+ */
+export function isWithin(folder: string, path: string): boolean {
+  const fromFolder = relative(folder, path);
+  // Between two Windows drives the relative path is absolute
+  return !isAbsolute(fromFolder) && fromFolder.split(sep)[0] !== '..';
 }
 
 /**

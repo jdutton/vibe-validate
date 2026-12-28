@@ -20,6 +20,7 @@ import {
 import type { ValidationResult } from '@vibe-validate/core';
 import {
   checkBranchSync,
+  compareWithCommit,
   fetchRemoteRefs,
   getTrackingDivergence,
   getUpstreamRef,
@@ -284,15 +285,11 @@ function stepsOf(config: VibeValidateConfig, suite: string): Set<string> {
 /** Reasons in `recording` that leave open whether files changed while the steps ran. */
 const CHANGES_UNKNOWN = new Set(['tree-not-hashed', 'submodule-state-unknown', 'not-a-git-repository']);
 
-/**
- * The files that changed since `snapshot` was taken, whoever changed them; empty when none did.
- * The secret scan and the wait for the lock come before the tree that was validated is hashed.
- */
-function changedSince(snapshot: string | null, { treeHash, recording }: ValidationResult): Pick<CommitFacts, 'changed'> {
+/** The files that changed while the steps ran, whoever changed them; empty when none did. */
+function changedDuring({ recording }: ValidationResult): Pick<CommitFacts, 'changed'> {
   const reasons = recording?.reason?.split(',') ?? [];
   if (reasons.includes('tree-changed')) return { changed: recording?.changedPaths ?? [] };
-  if (snapshot === null || reasons.some((reason) => CHANGES_UNKNOWN.has(reason))) return { changed: 'unknown' };
-  return treeHash === snapshot ? {} : { changed: [] };
+  return reasons.some((reason) => CHANGES_UNKNOWN.has(reason)) ? { changed: 'unknown' } : {};
 }
 
 /** What is being committed; without an answer from git, refuse the commit rather than assume it is nothing. */
@@ -530,9 +527,8 @@ export function preCommitCommand(program: Command): void {
           const { safe, text } = describeCommit({
             commitSuite,
             commitSuitePassed: [...stepsOf(config, commitSuite)].every((name) => passed.has(name)),
-            ...changedSince(treeHash, result),
-            unstagedFiles: commit.unstagedFiles,
-            untrackedFiles: commit.untrackedFiles,
+            ...changedDuring(result),
+            ...compareWithCommit(result.treeHash ?? 'unknown', commit),
           });
           console.log((safe ? chalk.gray : chalk.yellow)(text.replaceAll(/^/gm, '   ')));
           process.exit(0);
@@ -609,7 +605,7 @@ For hard enforcement, use \`vibe-validate sync-check\` in CI — it still exits 
 
 ## Exit Codes
 
-- \`0\` - The suite passed (and no sync guard set to \`block\` was violated). The last lines say whether the commit is safe: not when another suite than \`hooks.preCommit.suite\` ran, files changed during the run, changes are not staged, or files are untracked
+- \`0\` - The suite passed (and no sync guard set to \`block\` was violated). The last lines say whether the commit is safe: not when another suite than \`hooks.preCommit.suite\` ran, files changed during the run, git would commit another tree than the one that was checked, or a submodule has changes
 - \`1\` - The suite failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, \`--suite\` was given after \`--\`, or nobody reads the output any more while steps run: then they were stopped, and nothing was recorded
 - \`129\`, \`130\`, \`131\`, \`143\` - Terminal closed, Ctrl-C, Ctrl-\\\\ or SIGTERM: the running steps were stopped, and nothing was recorded
 

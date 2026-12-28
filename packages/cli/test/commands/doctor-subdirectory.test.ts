@@ -73,10 +73,10 @@ vi.mock('../../src/utils/config-loader.js');
 vi.mock('../../src/commands/generate-workflow.js');
 vi.mock('../../src/utils/template-discovery.js', () => ({ formatTemplateList: () => ['minimal.yaml'] }));
 // They read a real repository: doctor-repository-checks.test.ts
-vi.mock('../../src/utils/doctor-repository-checks.js', () => {
+vi.mock('../../src/utils/doctor-repository-checks.js', async (importActual) => {
   const passed = (name: string) => ({ name, passed: true, message: 'ok' });
   return {
-    CHECK_CI_SUITE: 'CI suite',
+    ...(await importActual<Record<string, unknown>>()),
     checkCiSuite: () => passed('CI suite'),
     checkLedger: () => passed('Validation history'),
     checkOldHistory: () => passed('Validation history from 0.20 or older'),

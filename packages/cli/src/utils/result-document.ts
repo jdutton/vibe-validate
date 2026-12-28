@@ -15,6 +15,7 @@ import {
   exitCodeFor,
   failedOnItsOwn,
   recordingStatus,
+  summarize,
   verdictOf,
   verdictReasons,
   type NotRecorded,
@@ -113,12 +114,6 @@ function notVerified(outcome: Outcome): ValidationResult['notVerified'] {
   return { reason: outcome.kind === 'lock-held' ? 'lock-held' : 'uncovered', detail: verdictReasons({ outcome }).join('; ') };
 }
 
-function summarize(verdict: ReturnType<typeof verdictOf>, failedStep: string | undefined, why: ValidationResult['notVerified']): string {
-  if (verdict === 'passed') return 'Validation passed';
-  if (verdict === 'not-verified') return `Not verified: ${why?.detail ?? 'no recorded result'}`;
-  return failedStep === undefined ? 'Validation failed' : `${failedStep} failed`;
-}
-
 /**
  * Build the document, `passed` first (CI log parsers look for it).
  *
@@ -136,7 +131,7 @@ export function buildResultDocument(input: ResultDocumentInput): ValidationResul
   const why = notVerified(outcome);
   const advisory = advisoryFailures(input, run, phases);
   // The runner's words, unless they claim a pass this verdict does not
-  const summary = run?.passed === passed ? run.summary : summarize(verdict, failedStep, why);
+  const summary = run?.passed === passed ? run.summary : summarize(verdict, failedStep, why?.detail);
 
   return {
     passed,

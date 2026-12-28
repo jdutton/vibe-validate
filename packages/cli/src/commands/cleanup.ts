@@ -193,7 +193,7 @@ The \`cleanup\` command provides LLM-optimized branch cleanup with comprehensive
    - Merged by whom and when
 5. Categorizes branches:
    - **autoDeleted**: Merged + no unpushed work
-   - **needsReview**: Not merged as far as git can tell, and the remote branch is gone (no commit for 30 days) or never existed (90 days), or a deletion that failed
+   - **needsReview**: Not merged as far as git can tell, and this clone has no copy of its remote branch (no commit for 30 days) or it has no upstream (90 days), or a deletion that failed
 6. Deletes the merged ones, without asking (not with \`--dry-run\`)
 7. Returns structured YAML with complete verification context
 
@@ -217,7 +217,7 @@ context:
 autoDeleted:
   - name: feature/old-work
     reason: merged_to_main
-    recoveryCommand: "git reflog | grep 'feature/old-work'"
+    recoveryCommand: "git branch feature/old-work <SHA>"
 
 needsReview:
   - name: feature/squash-merged
@@ -230,12 +230,12 @@ needsReview:
       prState: merged
       mergeMethod: squash
     assessment: |
-      The remote branch is gone, so git cannot tell which commits were never pushed
+      This clone has no copy of its remote branch, so git cannot tell which commits were never pushed
       PR #92 merged on 2026-11-13 by jdutton
       A squash or rebase merge would explain why git does not count the branch as merged
       The default branch lacks 3 commits of it: check that they were merged before you delete it
     deleteCommand: "git branch -D feature/squash-merged"
-    recoveryCommand: "git reflog | grep 'feature/squash-merged'"
+    recoveryCommand: "git branch feature/squash-merged <SHA>"
 
 summary:
   autoDeletedCount: 1
@@ -243,9 +243,8 @@ summary:
   totalBranchesAnalyzed: 15
 
 recoveryInfo: |
-  A deleted branch that was once checked out in this clone can be restored for 30 days via git reflog:
-    git reflog
-    git checkout -b <branch-name> <SHA>
+  Note the SHA that git branch -D prints. Until git prunes the commit, this restores the branch:
+    git branch <name> <SHA>
 \`\`\`
 
 ## Exit Codes
@@ -299,16 +298,15 @@ vibe-validate cleanup | yq '.needsReview'
 git log main..feature/old-branch
 git branch -D feature/old-branch
 
-# Recover if needed (within 30 days)
-git reflog | grep 'feature/old-branch'
-git checkout -b feature/old-branch <SHA>
+# Note the SHA it prints: it restores the branch until git prunes the commit
+git branch feature/old-branch <SHA>
 \`\`\`
 
 ## Safety Principles
 
 1. **NEVER deletes branches with unpushed work** (non-negotiable)
 2. **Deletes only merged branches** (merged + no unpushed commits)
-3. **Recoverable** via git reflog for 30 days, if the branch was once checked out in this clone
+3. **Recoverable** until git prunes the commit: each \`recoveryCommand\` holds the SHA of its branch
 4. **Complete context upfront** (no follow-up questions needed)
 5. **Never deletes** main, master, develop or the default branch
 
@@ -342,11 +340,8 @@ gh auth login
 
 **If accidentally deleted:**
 \`\`\`bash
-# Find in reflog
-git reflog | grep 'branch-name'
-
-# Recover
-git checkout -b branch-name <SHA>
+# The recoveryCommand in the output, or the SHA that git branch -D printed
+git branch branch-name <SHA>
 \`\`\`
 `);
 }

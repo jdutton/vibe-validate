@@ -8,6 +8,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
+  addSubmodule,
   createPreCommitFixture,
   expectVerdict,
   phase,
@@ -95,6 +96,24 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     expect(unstaged.stdout).not.toContain(SAFE);
   });
 
+  it('does not call a commit safe that leaves out hidden edits, or changes in a submodule', async () => {
+    const fx = createPreCommitFixture(tiers(), { 'a.txt': 'a\n' });
+    addSubmodule(fx, 'lib');
+    writeFiles(fx.dir, { 'lib/new.txt': 'new\n' });
+    const submodule = await fx.vv(['pre-commit']);
+    expect(submodule, submodule.output).toMatchObject({ exitCode: 0, steps: ['c'] });
+    expect(submodule.stdout).toMatch(/The checks saw changes in submodules that the commit will not contain: lib$/m);
+    expect(submodule.stdout).not.toContain(SAFE);
+
+    fx.git('update-index', '--assume-unchanged', 'a.txt');
+    writeFiles(fx.dir, { 'a.txt': 'hidden\n' });
+    fx.git('-C', 'lib', 'clean', '-fdq');
+    const hidden = await fx.vv(['pre-commit']);
+    expect(hidden, hidden.output).toMatchObject({ exitCode: 0, steps: ['c'] });
+    expect(hidden.stdout).toContain('The commit differs from what was checked');
+    expect(hidden.stdout).not.toContain(SAFE);
+  });
+
   it('runs a failed commit step again every time, and advises commands for the commit suite', async () => {
     const fx = createPreCommitFixture(tiers({ c: 'toggle' }));
     fx.flag('c.fail', true);
@@ -163,7 +182,7 @@ describe.concurrent('vv pre-commit and suites', { timeout: SCENARIO_TIMEOUT_MS }
     const run = await fx.vv(['pre-commit']);
     expect(run.exitCode, run.output).toBe(0);
     expect(run.steps).toEqual(['scan', 'c']);
-    expect(run.stdout).toContain('Files changed during the run');
+    expect(run.stdout).toMatch(/The checks tested changes that are not staged, so the commit will not contain them: README\.md$/m);
     expect(run.stdout).not.toContain(SAFE);
     expect(new Set(readLedgerRecords(fx.dir).map(({ tree }) => tree as string)).size).toBe(2);
   });

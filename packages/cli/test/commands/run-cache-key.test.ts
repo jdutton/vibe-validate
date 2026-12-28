@@ -52,13 +52,18 @@ const COMMAND = 'echo hello';
 const CACHE_HIT = 'isCachedResult: true';
 const CACHE_MISS = 'No cached result found';
 
+type Submodules = Record<string, git.TreeHash> | 'unknown' | undefined;
+
 /** Notes by ref path, as git would hold them */
 let notes: Map<string, string>;
 /** The worktree's current submodule hashes (undefined: no submodules), or 'unknown' */
-let submodules: Record<string, git.TreeHash> | 'unknown' | undefined;
+let submodules: Submodules;
+/** What each later hash of one run finds there, when it changes during the run */
+let submodulesAfter: Submodules;
 
-function setTree(submoduleHashes?: Record<string, git.TreeHash> | 'unknown'): void {
+function setTree(submoduleHashes?: Submodules, after: Submodules = submoduleHashes): void {
   submodules = submoduleHashes;
+  submodulesAfter = after;
 }
 
 /**
@@ -66,11 +71,12 @@ function setTree(submoduleHashes?: Record<string, git.TreeHash> | 'unknown'): vo
  * Installed per run: setupCommanderTest's cleanup restores every mock.
  */
 function installFakeGit(): void {
-  vi.mocked(git.getGitTreeHash).mockImplementation(async () => {
-    if (submodules === undefined) return { hash: TREE };
-    if (submodules === 'unknown') return { hash: TREE, submodules, submoduleUnknownCause: "unmapped gitlink at 'libs/shared'" };
-    return { hash: TREE, submodules, submoduleHashes: submodules };
-  });
+  const hashOf = (found: Submodules): git.TreeHashResult => {
+    if (found === undefined) return { hash: TREE };
+    if (found === 'unknown') return { hash: TREE, submodules: found, submoduleUnknownCause: "unmapped gitlink at 'libs/shared'" };
+    return { hash: TREE, submodules: found, submoduleHashes: found };
+  };
+  vi.mocked(git.getGitTreeHash).mockImplementation(async () => hashOf(submodulesAfter)).mockImplementationOnce(async () => hashOf(submodules));
   vi.mocked(git.addNote).mockImplementation((ref, _object, content) => {
     notes.set(ref, content);
     return true;
@@ -83,8 +89,9 @@ function installFakeGit(): void {
 }
 
 /** Run `vv run <args>` in a fresh program; returns what it wrote to stdout and stderr */
-async function vvRun(args: string[]): Promise<{ stdout: string; stderr: string }> {
+async function vvRun(args: string[]): Promise<{ stdout: string; stderr: string; hashes: number }> {
   const env = setupCommanderTest();
+  vi.mocked(git.getGitTreeHash).mockReset();
   installFakeGit();
   try {
     runCommand(env.program);
@@ -93,7 +100,7 @@ async function vvRun(args: string[]): Promise<{ stdout: string; stderr: string }
     // The mocked process.exit throws; what the command printed is the evidence
   }
   const written = (stream: NodeJS.WriteStream) => vi.mocked(stream.write).mock.calls.map(call => String(call[0])).join('');
-  const output = { stdout: written(process.stdout), stderr: written(process.stderr) };
+  const output = { stdout: written(process.stdout), stderr: written(process.stderr), hashes: vi.mocked(git.getGitTreeHash).mock.calls.length };
   env.cleanup();
   return output;
 }
@@ -137,7 +144,7 @@ async function expectForcedRedThenRerun(command: string): Promise<void> {
 describe('vv run cache key and lookup', () => {
   beforeEach(() => {
     notes = new Map();
-    submodules = undefined;
+    setTree();
     delete process.env.VV_PARENT_CONTEXT;
     delete process.env.VV_FORCE_EXECUTION;
   });
@@ -213,19 +220,24 @@ describe('vv run cache key and lookup', () => {
     expect(notes).toEqual(stored);
   });
 
-  it('hashes the tree once, before the command, and names that tree in the result', async () => {
-    setTree();
-    const env = setupCommanderTest();
-    installFakeGit();
-    vi.mocked(git.getGitTreeHash).mockClear();
-    runCommand(env.program);
-    await env.program.parseAsync(['run', COMMAND], { from: 'user' }).catch(() => {});
-    const stdout = vi.mocked(process.stdout.write).mock.calls.map(([chunk]) => String(chunk)).join('');
-    const hashes = vi.mocked(git.getGitTreeHash).mock.calls.length;
-    env.cleanup();
+  it.each([
+    ['changed', SUB_V1, SUB_V2],
+    ['can no longer be hashed', undefined, 'unknown'],
+  ] as const)('stores no pass when a submodule %s during the run, though the parent tree hash is the same', async (_how, before, after) => {
+    setTree(before, after);
+    expect(await runOnce()).toBe(true);
+    expect(notes.size).toBe(0);
+  });
 
-    expect(stdout).toContain(`treeHash: ${TREE}`);
-    expect(hashes).toBe(1);
+  it.each([
+    ['again after a pass that can be stored', COMMAND, undefined, 2],
+    ['once for a pass that cannot be stored', COMMAND, 'unknown', 1],
+    ['once for a failure', 'node -e "process.exit(1)"', undefined, 1],
+  ] as const)('hashes the tree %s, and names the tree the command started on', async (_when, command, state, hashes) => {
+    setTree(state);
+    const run = await vvRun([command]);
+    expect(run.stdout).toContain(`treeHash: ${TREE}`);
+    expect(run.hashes).toBe(hashes);
   });
 
   it('a forced red removes the green it re-checked, so the next run executes', async () => {

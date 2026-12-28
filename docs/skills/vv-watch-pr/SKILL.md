@@ -131,16 +131,16 @@ What it does:
 - **Deletes every local branch that git lists as merged** (`git branch --merged <default branch>`), unless the branch has commits its upstream lacks. PR state does not matter: a merged branch goes even if its PR is open, and so does a new branch without commits of its own.
 - **Can delete the branch you are on.** If that branch is merged, or needs review, `vv cleanup` first switches to the default branch, and stays there.
 - **Never deletes `main`, `master`, `develop` or the default branch**, which it reads from `origin/HEAD`. Without `origin/HEAD` it guesses the default branch: check `defaultBranch` in the preview. If `origin/HEAD` names a branch the remote no longer has, it stops: run `git remote set-head origin --auto`, then try again.
-- **Skips a merged branch that another worktree has checked out.**
+- **Never deletes a merged branch that another worktree has checked out.** An old one is listed under `needsReview`, as below; a recent one is not listed at all.
 - **Lists under `needsReview` what it cannot judge, and does not delete it:**
-  - Unmerged branches whose remote branch is gone, without a commit for 30 days. Many were squash- or rebase-merged, which git does not count as merged; the PR data from `gh` helps you decide.
+  - Unmerged branches with an upstream that this clone has no copy of, without a commit for 30 days. Many were squash- or rebase-merged, which git does not count as merged; the PR data from `gh` helps you decide.
   - Unmerged branches that were never pushed, without a commit for 90 days. This clone may hold the only copy.
   - Merged branches that it failed to delete, with the reason.
 - **Works from what this clone knows.** It does not fetch, pull or prune, and never touches the remote. Update the default branch and run `git fetch --prune` first, or branches merged since are missed.
 
 **Before you run any `deleteCommand`:** it is `git branch -D`, which deletes unmerged work without asking. Run `git log <default>..<branch>` to see the commits the default branch lacks, show them to the user, and ask.
 
-It needs the `gh` CLI. The reflog can restore a deleted branch only if it was once checked out in this clone.
+It needs the `gh` CLI. Each entry has a `recoveryCommand`, `git branch <name> <SHA>`, which restores the branch until git prunes the commit; `git branch -D` prints the same SHA.
 
 ### When `vv cleanup` is the wrong tool
 

@@ -10,12 +10,13 @@ import { join } from 'node:path';
 import { validateConfig, type VibeValidateConfig } from '@vibe-validate/config';
 import { commitTree, getGitTreeHash, hashObject, LEDGER_REF, mkTree, updateRefCas } from '@vibe-validate/git';
 import { serializeRecord, writeLedgerRecord, type LedgerRecord } from '@vibe-validate/history';
+import { deleteGitObject } from '@vibe-validate/utils/test-helpers';
 import { afterAll, vi } from 'vitest';
 
 import { buildRequest } from '../../src/utils/request.js';
 
 import { setupTempDirTest } from './commander-test-setup.js';
-import { removeFixtures, repoTemplate } from './marker-fixture.js';
+import { gitIn, removeFixtures, repoTemplate } from './marker-fixture.js';
 import { recordFor } from './suite-fixtures.js';
 
 const CHECK_SCRIPT = `if (require('node:fs').existsSync('broken')) { console.error('Error: broken'); process.exit(1); }\n`;
@@ -83,6 +84,19 @@ export function seedNote(tree: string, ...lines: Array<LedgerRecord | string> | 
   const file = mkTree([{ mode: '100644', type: 'blob', oid: hashObject(Buffer.concat(bytes)), name: tree.slice(2) }]);
   const top = mkTree([{ mode: '040000', type: 'tree', oid: file, name: tree.slice(0, 2) }]);
   updateRefCas(LEDGER_REF, commitTree(top, 'seed'), null, 'seed');
+}
+
+/** Make a ledger of `count` notes. */
+export function seedNotes(count: number): void {
+  const oid = hashObject(Buffer.from('no record\n'));
+  const files = Array.from({ length: count }, (_, index) => ({ mode: '100644', type: 'blob' as const, oid, name: String(index).padStart(38, '0') }));
+  const top = mkTree([{ mode: '040000', type: 'tree', oid: mkTree(files), name: 'aa' }]);
+  updateRefCas(LEDGER_REF, commitTree(top, 'seed'), null, 'seed');
+}
+
+/** Damage the repository in `dir`: delete the object that `revision` names. */
+export function loseObject(dir: string, revision: string): void {
+  deleteGitObject(dir, gitIn(dir, 'rev-parse', revision));
 }
 
 /** Everything written to a console method, one line per call. */

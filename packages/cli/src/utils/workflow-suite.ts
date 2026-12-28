@@ -12,6 +12,10 @@ export interface ValidateLine {
   /** 1-based line in the workflow file */
   line: number;
   command: string;
+  /** The command runs a package manager's `validate` script, not vv itself */
+  isScript: boolean;
+  /** How the command starts, with a suite that reaches vv */
+  withSuite: (suite: string) => string;
 }
 
 const VV_NAMES = new Set(['vv', 'vibe-validate']);
@@ -31,17 +35,19 @@ function launcherOf(before: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** Whether one simple command runs `validate` and its suite, if it names one, does not reach vv. */
-function lacksSuite(words: readonly string[]): boolean {
+/** What starts `validate` in a simple command whose suite, if it names one, does not reach vv; undefined for every other command. */
+function launcherWithoutSuite(words: readonly string[]): string | undefined {
+  if (words[0] === 'echo') return undefined;
   const at = words.indexOf('validate');
   const launcher = at === -1 ? undefined : launcherOf(words.slice(0, at));
-  if (launcher === undefined) return false;
+  if (launcher === undefined) return undefined;
   let args = words.slice(at + 1);
-  // npm keeps what comes before `--`; the others hand `--` on, and vv reads no option after it
+  // npm keeps what comes before `--`, and bun removes it; the others hand `--` on, and vv reads no option after it
   if (launcher === 'npm') args = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
+  if (launcher === 'bun') args = args.filter((arg) => arg !== '--');
   const end = args.indexOf('--');
   const read = end === -1 ? args : args.slice(0, end);
-  return !read.some((arg) => arg === '--suite' || arg.startsWith('--suite='));
+  return read.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? undefined : launcher;
 }
 
 /** Blank out quoted text and comments, keeping every other character in its place. */
@@ -52,12 +58,15 @@ function maskShell(line: string): string {
     .replaceAll(/[(){}`]/g, ' ');
 }
 
-function commandsWithoutSuite(shellLine: string): string[] {
-  const found: string[] = [];
+function commandsWithoutSuite(shellLine: string): Array<Omit<ValidateLine, 'line'>> {
+  const found: Array<Omit<ValidateLine, 'line'>> = [];
   let start = 0;
   for (const part of maskShell(shellLine).split(/(&&|\|\||[;|])/)) {
-    if (lacksSuite(part.split(/\s+/).filter(Boolean))) {
-      found.push(shellLine.slice(start, start + part.length).trim().replaceAll(/\s+/g, ' '));
+    const launcher = launcherWithoutSuite(part.split(/\s+/).filter(Boolean));
+    if (launcher !== undefined) {
+      const command = shellLine.slice(start, start + part.length).trim().replaceAll(/\s+/g, ' ');
+      const launch = command.slice(0, command.search(/ validate(?![\w:-])/)).replace(/^[$(){`\s]+/, '') + (launcher === 'npm' ? ' validate --' : ' validate');
+      found.push({ command, isScript: launcher !== 'vv', withSuite: (suite) => `${launch} --suite ${suite}` });
     }
     start += part.length;
   }
@@ -91,7 +100,7 @@ export function findValidateWithoutSuite(workflow: string): ValidateLine[] {
       const isBlock = value.type === Scalar.BLOCK_LITERAL;
       for (const { offset, text } of shellLines(value.value)) {
         const line = isBlock ? startsOn + 1 + offset : startsOn;
-        found.push(...commandsWithoutSuite(text).map((command) => ({ line, command })));
+        found.push(...commandsWithoutSuite(text).map((command) => ({ line, ...command })));
       }
     },
   });

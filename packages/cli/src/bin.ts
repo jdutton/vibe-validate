@@ -297,7 +297,7 @@ function showComprehensiveHelp(program: Command): void {
         '1. Finds the default branch (from origin/HEAD)',
         '2. Switches to it if the current branch is merged or needs review',
         '3. Deletes, without asking, every local branch merged into it that has no unpushed commits',
-        '4. Lists old unmerged branches whose remote branch is gone or never existed, for review; it does not delete those',
+        '4. Lists old unmerged branches that this clone has no remote copy of, for review; it does not delete those',
         '5. Reports what it did. With --dry-run it only reports: it switches and deletes nothing'
       ],
       exitCodes: {

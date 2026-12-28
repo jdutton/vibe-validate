@@ -22,6 +22,7 @@ export {
 
 // Cross-platform path helpers (Windows 8.3 short name handling)
 export {
+  isWithin,
   normalizedTmpdir,
   mkdirSyncReal,
   normalizePath,

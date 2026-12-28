@@ -1,6 +1,6 @@
 /**
  * What `doctor` says of the recorded history, the submodules and the suite CI
- * runs. Only a ledger git cannot read fails; the others are for information.
+ * runs. Only what git cannot read fails; the others are for information.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -14,7 +14,6 @@ import type { DoctorCheckResult } from '../commands/doctor.js';
 
 import { getCommandName } from './command-name.js';
 import { hashWorkingTree, isHashed, messageOf } from './ledger-answer.js';
-import { detectPackageManager, getValidateCommand } from './package-manager-commands.js';
 import { findValidateWithoutSuite } from './workflow-suite.js';
 
 export const CHECK_CI_SUITE = 'CI suite';
@@ -22,6 +21,11 @@ const CHECK_VALIDATION_HISTORY = 'Validation history';
 const CHECK_OLD_HISTORY = 'Validation history from 0.20 or older';
 const CHECK_SUBMODULES = 'Submodule state';
 const LIST_ITEM = '\n     ';
+
+/** A check that did not run. */
+export function skipped(name: string, reason: string): DoctorCheckResult {
+  return { name, passed: false, skipped: true, message: `Skipped (${reason})` };
+}
 
 export function checkLedger(): DoctorCheckResult {
   const { totalNotes, shouldWarn, readError } = checkLedgerHealth();
@@ -52,14 +56,17 @@ export function checkOldHistory(): DoctorCheckResult {
       suggestion: 'Upgrade vibe-validate there: this version neither reads nor writes that history, and removes it once it is idle',
     };
   } catch (error) {
-    return { ...result, message: `Skipped: ${messageOf(error)}` };
+    return skipped(CHECK_OLD_HISTORY, messageOf(error));
   }
 }
 
 export async function checkSubmodules(): Promise<DoctorCheckResult> {
   const result = { name: CHECK_SUBMODULES, passed: true };
   const tree = await hashWorkingTree();
-  if (!isHashed(tree)) return { ...result, message: `Skipped (${tree.hashError ?? 'not in git repository'})` };
+  if (tree.hashError !== undefined) {
+    return { ...result, passed: false, message: `The working tree cannot be hashed, so nothing is recorded: ${tree.hashError}` };
+  }
+  if (!isHashed(tree)) return skipped(CHECK_SUBMODULES, 'not in git repository');
   if (tree.submodules !== 'unknown') return { ...result, message: 'Known' };
   return {
     ...result,
@@ -68,22 +75,41 @@ export async function checkSubmodules(): Promise<DoctorCheckResult> {
   };
 }
 
-/** Whether the workflows run `ci.suite`; vv may not have generated them, so this does not depend on the sync check. */
-export function checkCiSuite({ ci }: VibeValidateConfig, gitRoot: string | null): DoctorCheckResult {
-  const result = { name: CHECK_CI_SUITE, passed: true };
-  const suite = ci?.suite ?? DEFAULT_SUITE;
-  const directory = join(gitRoot ?? '', '.github', 'workflows');
-  if (suite === DEFAULT_SUITE || gitRoot === null || !existsSync(directory)) return { ...result, message: `CI runs suite ${suite}` };
+/** The workflow files, and the actions they can use, that exist in `gitRoot`. */
+function workflowFiles(gitRoot: string): string[] {
+  const list = (directory: string): string[] => {
+    const path = join(gitRoot, directory);
+    return existsSync(path) ? readdirSync(path).map((name) => `${directory}/${name}`) : [];
+  };
+  const actions = list('.github/actions').flatMap((action) => [`${action}/action.yml`, `${action}/action.yaml`]);
+  return [...list('.github/workflows').filter((file) => /\.ya?ml$/.test(file)), ...actions.filter((file) => existsSync(join(gitRoot, file)))];
+}
 
-  const lines = readdirSync(directory)
-    .filter((file) => /\.ya?ml$/.test(file))
-    .flatMap((file) =>
-      findValidateWithoutSuite(readFileSync(join(directory, file), 'utf8')).map(({ line, command }) => `.github/workflows/${file}:${line}: ${command}`),
-    );
-  if (lines.length === 0) return { ...result, message: `CI runs suite ${suite}` };
+/** Whether the project's own `validate` script passes a suite to vv. */
+function scriptNamesSuite(gitRoot: string): boolean {
+  const path = join(gitRoot, 'package.json');
+  if (!existsSync(path)) return false;
+  const { scripts } = JSON.parse(readFileSync(path, 'utf8')) as { scripts?: Record<string, string> };
+  return /\s--suite[\s=]/.test(scripts?.['validate'] ?? '');
+}
+
+/** Whether a workflow line leaves out `ci.suite`; vv may not have generated it, so this does not depend on the sync check. */
+export function checkCiSuite({ ci }: VibeValidateConfig, gitRoot: string | null): DoctorCheckResult {
+  const suite = ci?.suite ?? DEFAULT_SUITE;
+  if (gitRoot === null) return skipped(CHECK_CI_SUITE, 'not in git repository');
+  if (suite === DEFAULT_SUITE) return skipped(CHECK_CI_SUITE, `ci.suite is ${DEFAULT_SUITE}`);
+  const files = workflowFiles(gitRoot);
+  if (files.length === 0) return skipped(CHECK_CI_SUITE, 'no workflow files');
+
+  const isScriptFine = scriptNamesSuite(gitRoot);
+  const found = files
+    .flatMap((file) => findValidateWithoutSuite(readFileSync(join(gitRoot, file), 'utf8')).map((line) => ({ file, ...line })))
+    .filter(({ isScript }) => !(isScript && isScriptFine));
+  const result = { name: CHECK_CI_SUITE, passed: true };
+  if (found.length === 0) return { ...result, message: 'No workflow line runs validate without --suite' };
   return {
     ...result,
-    message: [`ci.suite is ${suite}, but these lines run the default suite:`, ...lines].join(LIST_ITEM),
-    suggestion: `Name the suite: ${getValidateCommand(detectPackageManager(gitRoot), suite)}`,
+    message: [`ci.suite is ${suite}, but these lines run the default suite:`, ...found.map(({ file, line, command }) => `${file}:${line}: ${command}`)].join(LIST_ITEM),
+    suggestion: `Name the suite: ${[...new Set(found.map(({ withSuite }) => withSuite(suite)))].join(LIST_ITEM)}`,
   };
 }

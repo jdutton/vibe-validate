@@ -42,10 +42,6 @@ export interface Commit {
   stagedFiles: string[];
   /** Files with both staged and unstaged changes, relative to their top level */
   partiallyStagedFiles: string[];
-  /** Tracked files whose changes are all unstaged, relative to their top level: on disk, but not in the commit */
-  unstagedFiles: string[];
-  /** Files git neither tracks nor ignores, relative to their top level: on disk, but not in the commit */
-  untrackedFiles: string[];
   /** The environment in which git answers for this commit from any directory */
   env: NodeJS.ProcessEnv;
 }
@@ -63,8 +59,7 @@ export function readCommit(): Commit {
     const topLevel = normalizePath(named);
     const staged = listChanges(env, '--cached');
     const stagedNames = new Set(staged.map(({ file }) => file));
-    // A conflicted file is listed twice
-    const unstaged = [...new Set(listChanges(env).map(({ file }) => file))];
+    const unstaged = namesOf(listChanges(env));
     return {
       staged: staged.length > 0,
       topLevel,
@@ -73,14 +68,45 @@ export function readCommit(): Commit {
         .filter(({ path, mode }) => mode !== DELETED && mode !== SUBMODULE && (mode !== SYMLINK || existsSync(path)))
         .map(({ path }) => path),
       partiallyStagedFiles: unstaged.filter((file) => stagedNames.has(file)),
-      unstagedFiles: unstaged.filter((file) => !stagedNames.has(file)),
-      untrackedFiles: listUntracked(env, topLevel),
       env,
     };
   } catch (error) {
-    if (isOutsideRepository()) return { staged: false, stagedFiles: [], partiallyStagedFiles: [], unstagedFiles: [], untrackedFiles: [], env: process.env };
+    if (isOutsideRepository()) return { staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env };
     throw error;
   }
+}
+
+/** How the content that was checked differs from a commit; paths are relative to the top level of the commit. */
+export interface CommitComparison {
+  /** Whether git would commit the tree that was checked; the files say why not, where git shows it */
+  isWhatWasChecked: boolean;
+  /** Tracked files with changes that are not staged */
+  unstagedFiles: string[];
+  /** Files git neither tracks nor ignores */
+  untrackedFiles: string[];
+  /** Submodules with changes that the commit leaves out; only another checked-out commit shows in the tree */
+  submodules: string[];
+}
+
+/**
+ * Compare what git would commit now with the tree that was checked.
+ *
+ * @param checkedTree - The hash of the working tree that was checked
+ * @param commit - From `readCommit`, when the command may have left the repository of the commit
+ * @throws Error if git cannot list the changes
+ */
+export function compareWithCommit(checkedTree: string, { topLevel, env }: Pick<Commit, 'topLevel' | 'env'> = commitRepository()): CommitComparison {
+  if (topLevel === undefined) return { isWhatWasChecked: false, unstagedFiles: [], untrackedFiles: [], submodules: [] };
+  // Fails on a conflict, which leaves nothing to commit
+  const { stdout } = executeGitCommand(['write-tree'], { timeout: GIT_TIMEOUT, env, ignoreErrors: true, suppressStderr: true });
+  const isWhatWasChecked = stdout.trim() === checkedTree;
+  const changes = listChanges(env, '--ignore-submodules=none');
+  return {
+    isWhatWasChecked,
+    unstagedFiles: namesOf(changes.filter(({ mode }) => mode !== SUBMODULE)),
+    untrackedFiles: isWhatWasChecked ? [] : listUntracked(env, topLevel),
+    submodules: namesOf(changes.filter(({ mode }) => mode === SUBMODULE)),
+  };
 }
 
 const DELETED = '000000';
@@ -112,6 +138,11 @@ function listChanges(env: NodeJS.ProcessEnv, ...options: string[]): Array<{ file
     env,
   });
   return [...stdout.matchAll(/:\d+ (\d+) [^\0]*\0([^\0]+)\0/g)].map(([, mode = '', file = '']) => ({ file, mode }));
+}
+
+/** Each path once: git lists a conflicted file twice. */
+function namesOf(changes: ReturnType<typeof listChanges>): string[] {
+  return [...new Set(changes.map(({ file }) => file))];
 }
 
 /** Whether git finds no repository at all, as opposed to one it cannot read. */

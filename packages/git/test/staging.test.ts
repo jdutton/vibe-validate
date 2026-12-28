@@ -9,9 +9,16 @@ import { join } from 'node:path';
 import { normalizePath } from '@vibe-validate/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readCommit } from '../src/staging.js';
+import { executeGitCommand } from '../src/git-executor.js';
+import { compareWithCommit, readCommit } from '../src/staging.js';
+import { getGitTreeHash } from '../src/tree-hash.js';
 
 import { createHookRepos, fixtureGit as git, type HookRepos } from './helpers/hook-repos.js';
+
+/** The hash of no tree here */
+const OTHER_TREE = '1'.repeat(40);
+const THE_SAME = { isWhatWasChecked: true, unstagedFiles: [], untrackedFiles: [], submodules: [] };
+const DIFFERENT = { ...THE_SAME, isWhatWasChecked: false };
 
 let repos: HookRepos;
 
@@ -49,48 +56,6 @@ describe('readCommit', () => {
     appendFileSync(shared, 'not staged\n');
     process.chdir(join(main, 'app'));
     expect(readCommit()).toMatchObject({ stagedFiles: [shared], partiallyStagedFiles: ['shared.txt'] });
-  });
-
-  it('lists tracked files whose changes are all unstaged, whether or not anything is staged', () => {
-    const { main } = repos;
-    process.chdir(main);
-    expect(readCommit().unstagedFiles).toEqual([]);
-    appendFileSync('shared.txt', 'not staged\n');
-    rmSync(join('app', 'source.txt'));
-    writeFileSync('untracked.txt', 'new\n');
-    expect(readCommit()).toMatchObject({ staged: false, unstagedFiles: ['app/source.txt', 'shared.txt'] });
-
-    git(main, 'add', 'shared.txt');
-    appendFileSync('shared.txt', 'not staged either\n');
-    expect(readCommit()).toMatchObject({ staged: true, partiallyStagedFiles: ['shared.txt'], unstagedFiles: ['app/source.txt'] });
-  });
-
-  it.each(['.', 'app'])('lists untracked files from %s, but not ignored ones, whether or not anything is staged', (folder) => {
-    const { main } = repos;
-    writeFileSync(join(main, '.git', 'info', 'exclude'), '*.log\n');
-    writeFileSync(join(main, 'ignored.log'), 'x\n');
-    process.chdir(join(main, folder));
-    expect(readCommit().untrackedFiles).toEqual([]);
-
-    writeFileSync(join(main, 'na\u00efve name.txt'), 'new\n');
-    writeFileSync(join(main, 'app', 'new.txt'), 'new\n');
-    const untrackedFiles = ['app/new.txt', 'na\u00efve name.txt'];
-    expect(readCommit()).toMatchObject({ staged: false, unstagedFiles: [], untrackedFiles });
-
-    appendFileSync(join(main, 'shared.txt'), 'staged\n');
-    git(main, 'add', 'shared.txt');
-    expect(readCommit()).toMatchObject({ staged: true, untrackedFiles });
-  });
-
-  it('calls a file untracked by the index of the commit, which can be another than the one of the repository', () => {
-    const { main } = repos;
-    process.chdir(main);
-    writeFileSync('new.txt', 'new\n');
-    copyFileSync(join('.git', 'index'), join('.git', 'commit-index'));
-    git(main, 'add', 'new.txt');
-    expect(readCommit().untrackedFiles).toEqual([]);
-    vi.stubEnv('GIT_INDEX_FILE', join(main, '.git', 'commit-index'));
-    expect(readCommit().untrackedFiles).toEqual(['new.txt']);
   });
 
   it('neither scans nor misses a file that leaves the repository but stays on disk', () => {
@@ -165,8 +130,9 @@ describe('readCommit', () => {
 
     process.chdir(startedIn());
     vi.stubEnv('GIT_DIR', git(committed, 'rev-parse', '--absolute-git-dir'));
-    const { stagedFiles, partiallyStagedFiles, untrackedFiles, env } = readCommit();
-    expect(untrackedFiles).toEqual(['new.txt']);
+    const commit = readCommit();
+    const { stagedFiles, partiallyStagedFiles, env } = commit;
+    expect(compareWithCommit(OTHER_TREE, commit).untrackedFiles).toEqual(['new.txt']);
     expect(stagedFiles).toEqual([join(committed, 'app', 'source.txt')]);
     expect(partiallyStagedFiles).toEqual(['app/source.txt']);
     expect(normalizePath(env['GIT_WORK_TREE'] ?? '')).toBe(committed);
@@ -188,5 +154,79 @@ describe('readCommit', () => {
     expect(() => readCommit()).toThrow(/index/);
     process.chdir(repos.scratch);
     expect(readCommit()).toMatchObject({ stagedFiles: [], partiallyStagedFiles: [] });
+  });
+});
+
+describe('compareWithCommit', () => {
+  /** Compare what git would commit with the working tree. */
+  const compare = async (): Promise<ReturnType<typeof compareWithCommit>> => compareWithCommit((await getGitTreeHash()).hash);
+
+  it.each(['.', 'app'])('names the files that the commit leaves out, from %s', async (folder) => {
+    const { main } = repos;
+    writeFileSync(join(main, '.git', 'info', 'exclude'), '*.log\n');
+    writeFileSync(join(main, 'ignored.log'), 'x\n');
+    process.chdir(join(main, folder));
+    expect(await compare()).toEqual(THE_SAME);
+
+    appendFileSync(join(main, 'shared.txt'), 'staged\n');
+    git(main, 'add', 'shared.txt');
+    expect(await compare()).toEqual(THE_SAME);
+
+    appendFileSync(join(main, 'shared.txt'), 'not staged\n');
+    rmSync(join(main, 'app', 'source.txt'));
+    writeFileSync(join(main, 'na\u00efve name.txt'), 'new\n');
+    writeFileSync(join(main, 'app', 'new.txt'), 'new\n');
+    expect(await compare()).toEqual({
+      ...DIFFERENT, unstagedFiles: ['app/source.txt', 'shared.txt'], untrackedFiles: ['app/new.txt', 'na\u00efve name.txt'],
+    });
+  });
+
+  it.each(['--skip-worktree', '--assume-unchanged'])('sees an edit that %s hides, but not a missing file', async (flag) => {
+    const { main } = repos;
+    process.chdir(main);
+    git(main, 'update-index', flag, 'shared.txt');
+    expect(await compare()).toEqual(THE_SAME);
+    appendFileSync('shared.txt', 'hidden\n');
+    expect(await compare()).toEqual(DIFFERENT);
+  });
+
+  it('is the same with a file that a sparse checkout leaves out', async () => {
+    const { main } = repos;
+    process.chdir(main);
+    git(main, 'update-index', '--skip-worktree', 'shared.txt');
+    rmSync('shared.txt');
+    expect(await compare()).toEqual(THE_SAME);
+  });
+
+  it.each([
+    ['an untracked file', () => writeFileSync(join('lib', 'new.txt'), 'new\n'), true],
+    ['an edited file', () => appendFileSync(join('lib', 'shared.txt'), 'edited\n'), true],
+    ['another commit', () => git('lib', 'commit', '-q', '--allow-empty', '-m', 'next'), false],
+  ])('names a submodule with %s, whatever the project ignores', async (_name, change, isWhatWasChecked) => {
+    const { main } = repos;
+    process.chdir(main);
+    git(main, 'config', 'submodule.lib.ignore', 'all');
+    change();
+    expect(await compare()).toEqual({ ...THE_SAME, isWhatWasChecked, submodules: ['lib'] });
+  });
+
+  it('reads the index of the commit, which can be another than the one of the repository', () => {
+    const { main } = repos;
+    process.chdir(main);
+    writeFileSync('new.txt', 'new\n');
+    copyFileSync(join('.git', 'index'), join('.git', 'commit-index'));
+    git(main, 'add', 'new.txt');
+    const tree = git(main, 'write-tree');
+    expect(compareWithCommit(tree)).toEqual(THE_SAME);
+    vi.stubEnv('GIT_INDEX_FILE', join(main, '.git', 'commit-index'));
+    expect(compareWithCommit(tree)).toEqual({ ...DIFFERENT, untrackedFiles: ['new.txt'] });
+  });
+
+  it('is different while a conflict leaves git no tree to commit', () => {
+    const { main } = repos;
+    process.chdir(main);
+    const blob = git(main, 'rev-parse', 'HEAD:shared.txt');
+    executeGitCommand(['update-index', '--index-info'], { stdin: [1, 2, 3].map((stage) => `100644 ${blob} ${stage}\tshared.txt\n`).join('') });
+    expect(compareWithCommit(OTHER_TREE)).toMatchObject({ isWhatWasChecked: false, unstagedFiles: ['shared.txt'] });
   });
 });

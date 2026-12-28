@@ -49,6 +49,7 @@ vi.mock('@vibe-validate/git', async () => {
     getTrackingDivergence: vi.fn(),
     getUpstreamRef: vi.fn(),
     readCommit: vi.fn(),
+    compareWithCommit: () => ({ isWhatWasChecked: true, unstagedFiles: [], untrackedFiles: [], submodules: [] }),
     readLedgerNote: vi.fn(),
     isMergeInProgress: vi.fn(),
     isRebaseInProgress: vi.fn(),
@@ -239,7 +240,7 @@ function setupBranchBehind(behindBy: number, hasTracking = true) {
   vi.mocked(git.getGitTreeHash).mockResolvedValue({
     hash: 'abc123def456' as git.TreeHash,
   });
-  vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], unstagedFiles: [], untrackedFiles: [], env: process.env });
+  vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env });
   vi.mocked(git.getTrackingDivergence).mockReturnValue(
     hasTracking ? { ahead: 0, behind: behindBy } : null
   );
@@ -498,7 +499,7 @@ describe('pre-commit command', () => {
     vi.mocked(git.getTrackingDivergence).mockReturnValue({ ahead: 0, behind: 0 }); // Up to date by default
     vi.mocked(git.getUpstreamRef).mockReturnValue(UPSTREAM_REF); // Branch tracks origin/feature/test
     vi.mocked(git.fetchRemoteRefs).mockReturnValue(allRefsFresh()); // Remote reachable by default
-    vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], unstagedFiles: [], untrackedFiles: [], env: process.env }); // No partially staged by default
+    vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env }); // No partially staged by default
     vi.mocked(git.isMergeInProgress).mockReturnValue(false); // No merge by default
     vi.mocked(git.isRebaseInProgress).mockReturnValue(false); // No rebase by default
     vi.mocked(utils.safeExecSync).mockReturnValue(''); // Default empty output

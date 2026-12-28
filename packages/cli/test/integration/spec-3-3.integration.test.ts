@@ -476,9 +476,9 @@ describe.concurrent('spec 3.3 acceptance scenarios', { timeout: SCENARIO_TIMEOUT
       expect(generated.exitCode).toBe(0);
     });
 
-    it('without ci.suite, doctor passes every check and says nothing about a validate line without --suite', () => {
+    it('without ci.suite, no check of doctor fails, and it says nothing about a validate line without --suite', () => {
       expect(defaultDoctor.exitCode, defaultDoctor.output).toBe(0);
-      expect(defaultDoctor.output).toContain('All checks passed');
+      expect(defaultDoctor.output).toContain('No check failed');
       expect(defaultDoctor.output).not.toContain('--suite');
     });
 

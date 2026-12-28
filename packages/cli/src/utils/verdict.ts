@@ -12,6 +12,7 @@
 
 import { DEFAULT_SUITE } from '@vibe-validate/config';
 import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
+import type { CommitComparison } from '@vibe-validate/git';
 import { COVERING_OUTCOMES, type Coverage, type Decision, type LedgerRecord, type UncoveredReason, type WithholdReason, type WriteOutcome } from '@vibe-validate/history';
 
 import type { LockInfo } from './pid-lock.js';
@@ -67,6 +68,18 @@ const STOPPED: StepOutcome = 'stopped';
 /** Whether the ledger's last word on a step is that it failed on its own, so it may be blamed; vv stopping it is not that. */
 export function failedOnItsOwn(reason: UncoveredReason | undefined): boolean {
   return reason?.code === 'failed' && OWN_FAILURES.has(reason.outcome);
+}
+
+/** One line on how a run ended; `why` says why there is no verdict. */
+export function summarize(verdict: Verdict, failedStep: string | undefined, why: string | undefined): string {
+  if (verdict === 'passed') return 'Validation passed';
+  if (verdict === NOT_VERIFIED) return `Not verified: ${why ?? 'no recorded result'}`;
+  return failedStep === undefined ? 'Validation failed' : `${failedStep} failed`;
+}
+
+/** The first step of a record that failed on its own. */
+export function failedStepOf({ steps }: LedgerRecord): string | undefined {
+  return steps.find(({ outcome }) => OWN_FAILURES.has(outcome))?.name;
 }
 
 /**
@@ -336,21 +349,18 @@ export function describeCoverage(required: RequiredSteps, decision: Decision, no
 }
 
 /** What `vv` knows about a commit after a suite passed. */
-export interface CommitFacts {
+export interface CommitFacts extends CommitComparison {
   /** The suite a commit needs */
   commitSuite: string;
   /** Whether every step of it passed */
   commitSuitePassed: boolean;
-  /** The files that changed since the run began, if any did; empty when git could not list them */
+  /** The files that changed during the run, if any did; empty when git could not list them */
   changed?: readonly string[] | 'unknown';
-  /** Files with changes that are not staged */
-  unstagedFiles: readonly string[];
-  /** Files git neither tracks nor ignores */
-  untrackedFiles: readonly string[];
 }
 
 /** What a passed suite means for a commit: safe, or each reason it is not, one per line. */
-export function describeCommit({ commitSuite, commitSuitePassed, changed, unstagedFiles, untrackedFiles }: CommitFacts): { safe: boolean; text: string } {
+export function describeCommit(facts: CommitFacts): { safe: boolean; text: string } {
+  const { commitSuite, commitSuitePassed, changed, isWhatWasChecked, unstagedFiles, untrackedFiles, submodules } = facts;
   const reasons: string[] = [];
   if (!commitSuitePassed) reasons.push(`A commit also needs suite ${commitSuite}: ${validateCommandFor(commitSuite)}`);
   if (changed === 'unknown') {
@@ -359,11 +369,14 @@ export function describeCommit({ commitSuite, commitSuitePassed, changed, unstag
     const which = changed.length > 0 ? `: ${describePaths(changed)}` : '';
     reasons.push(`Files changed during the run, so what is staged is not what passed. Stage them and run again${which}`);
   }
+  if (submodules.length > 0) reasons.push(`The checks saw changes in submodules that the commit will not contain: ${describePaths(submodules)}`);
   if (unstagedFiles.length > 0) {
     reasons.push(`The checks tested changes that are not staged, so the commit will not contain them: ${describePaths(unstagedFiles)}`);
   }
   if (untrackedFiles.length > 0) {
     reasons.push(`The checks could see untracked files, but the commit will not contain them. Add them if it needs them: ${describePaths(untrackedFiles)}`);
   }
+  const isExplained = changed !== undefined || [submodules, unstagedFiles, untrackedFiles].some((files) => files.length > 0);
+  if (!isWhatWasChecked && !isExplained) reasons.push('The commit differs from what was checked');
   return reasons.length === 0 ? { safe: true, text: 'Safe to commit.' } : { safe: false, text: reasons.join('\n') };
 }

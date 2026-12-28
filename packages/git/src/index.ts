@@ -131,8 +131,10 @@ export {
 
 // Git staging detection (prevent partially staged files in pre-commit)
 export {
+  compareWithCommit,
   readCommit,
-  type Commit
+  type Commit,
+  type CommitComparison
 } from './staging.js';
 
 // Git tracking branch detection (check if current branch diverges from remote)

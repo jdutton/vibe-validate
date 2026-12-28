@@ -108,6 +108,7 @@ describe('notePath', () => {
 describe('readLedgerNote', () => {
   it('asks cat-file --batch for the note path in Buffer mode with LC_ALL=C', () => {
     stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`));
+    stubGit('');
     expect(readLedgerNote(TREE)).toEqual({ kind: 'missing' });
     const { args, options } = gitCall();
     expect(args).toEqual(['cat-file', '--batch']);
@@ -125,6 +126,15 @@ describe('readLedgerNote', () => {
   it('throws when git fails', () => {
     stubGit(Buffer.alloc(0), 128);
     expect(() => readLedgerNote(TREE)).toThrow(/cat-file/);
+  });
+
+  it('reads a note that another run wrote after the first request', () => {
+    stubGit(Buffer.from('x missing\n'));
+    stubGit('', 128);
+    stubGit(OID_A);
+    stubGit('100644 blob');
+    stubGit(Buffer.from(`${OID_D} blob 2\nx\n\n`));
+    expect(readLedgerNote(TREE)).toEqual({ kind: 'bytes', bytes: Buffer.from('x\n') });
   });
 
   it('throws when the note path names a tree', () => {
@@ -347,11 +357,13 @@ describe('openLedgerSession', () => {
   });
 
   it('with no ledger, the hash length comes from the SHA-1 empty tree probe', async () => {
+    stubGit('', 128);
     stubNextSpawn({ [SHA1_EMPTY_TREE]: { type: 'tree', content: Buffer.alloc(0) } });
     expect(await readLedgerObjects(TREE)).toEqual({ tip: null, hashLength: 40, top: [], sub: [], noteBytes: null });
   });
 
   it('with no ledger in a SHA-256 repository, the hash length is 64', async () => {
+    stubGit('', 128);
     stubNextSpawn({ [SHA256_EMPTY_TREE]: { type: 'tree', content: Buffer.alloc(0) } });
     const session = await openLedgerSession();
     expect(session.hashLength).toBe(64);
@@ -360,6 +372,7 @@ describe('openLedgerSession', () => {
   });
 
   it('with no ledger and neither empty tree known, opening fails', async () => {
+    stubGit('', 128);
     stubNextSpawn({});
     await expect(openLedgerSession()).rejects.toThrow(/object format/);
   });
@@ -401,11 +414,12 @@ describe('note size cap', () => {
 
   it('readLedgerNote sizes maxBuffer to the cap plus the header margin', () => {
     stubGit(Buffer.from(`${LEDGER_REF}:ab/${'1'.repeat(38)} missing\n`));
+    stubGit('');
     readLedgerNote(TREE);
     expect(gitCall().options).toMatchObject({ maxBuffer: LEDGER_NOTE_MAX_BYTES + 256 });
     stubGit(Buffer.from(`${OID_D} blob 3\nabc\n`));
     readLedgerNote(TREE, 16);
-    expect(gitCall(1).options).toMatchObject({ maxBuffer: 16 + 256 });
+    expect(gitCall(2).options).toMatchObject({ maxBuffer: 16 + 256 });
   });
 
   it('readLedgerNote reports oversize from the header of a truncated, failed read (maxBuffer overrun)', () => {

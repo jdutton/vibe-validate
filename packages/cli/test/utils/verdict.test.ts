@@ -116,7 +116,7 @@ describe('describeCoverage', () => {
 });
 
 describe('describeCommit', () => {
-  const covered = { commitSuite: 'commit', commitSuitePassed: true, unstagedFiles: [], untrackedFiles: [] };
+  const covered = { commitSuite: 'commit', commitSuitePassed: true, isWhatWasChecked: true, unstagedFiles: [], untrackedFiles: [], submodules: [] };
 
   it('is safe when the commit suite passed on what is staged', () => {
     expect(describeCommit(covered)).toEqual({ safe: true, text: 'Safe to commit.' });
@@ -127,15 +127,17 @@ describe('describeCommit', () => {
     ['files changed', { changed: ['a.txt', 'b.txt'] }, 'Files changed during the run, so what is staged is not what passed. Stage them and run again: a.txt, b.txt'],
     ['files changed, and git could not list them', { changed: [] }, 'Files changed during the run, so what is staged is not what passed. Stage them and run again'],
     ['nobody knows whether files changed', { changed: 'unknown' as const }, 'It is not known whether files changed during the run'],
-    ['changes are not staged', { unstagedFiles: ['a.txt'] }, 'The checks tested changes that are not staged, so the commit will not contain them: a.txt'],
-    ['files are untracked', { untrackedFiles: ['new.txt'] }, 'The checks could see untracked files, but the commit will not contain them. Add them if it needs them: new.txt'],
+    ['the commit differs, and nothing explains it', { isWhatWasChecked: false }, 'The commit differs from what was checked'],
+    ['a submodule has changes', { submodules: ['lib'] }, 'The checks saw changes in submodules that the commit will not contain: lib'],
+    ['changes are not staged', { isWhatWasChecked: false, unstagedFiles: ['a.txt'] }, 'The checks tested changes that are not staged, so the commit will not contain them: a.txt'],
+    ['files are untracked', { isWhatWasChecked: false, untrackedFiles: ['new.txt'] }, 'The checks could see untracked files, but the commit will not contain them. Add them if it needs them: new.txt'],
   ])('is not safe when %s', (_name, facts, text) => {
     expect(describeCommit({ ...covered, ...facts })).toEqual({ safe: false, text });
   });
 
   it('says every reason, and shortens a long list of files', () => {
     const files = Array.from({ length: 12 }, (_, index) => `f${index}`);
-    const { text } = describeCommit({ ...covered, commitSuitePassed: false, unstagedFiles: files, untrackedFiles: ['new.txt'] });
+    const { text } = describeCommit({ ...covered, commitSuitePassed: false, isWhatWasChecked: false, unstagedFiles: files, untrackedFiles: ['new.txt'] });
     expect(text.split('\n')).toHaveLength(3);
     expect(text).toContain('f4 and 7 more');
   });

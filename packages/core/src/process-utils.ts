@@ -10,7 +10,7 @@ import { constants } from 'node:os';
 import { normalize, resolve } from 'node:path';
 
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
-import { safeExecSync, toForwardSlash } from '@vibe-validate/utils';
+import { isWithin, safeExecSync, toForwardSlash } from '@vibe-validate/utils';
 
 import { readParentContext } from './parent-context.js';
 
@@ -47,9 +47,7 @@ export function resolveGitRelativePath(cwd: string): string {
   const resolved = resolve(normalizedGitRoot, cwd);
 
   // Security: Prevent directory traversal outside git root
-  // Normalize both paths for comparison (handles Windows slash differences)
-  const normalizedResolved = normalize(resolved);
-  if (!normalizedResolved.startsWith(normalizedGitRoot)) {
+  if (!isWithin(normalizedGitRoot, resolved)) {
     throw new Error(`Invalid cwd: "${cwd}" - must be within git repository`);
   }
 

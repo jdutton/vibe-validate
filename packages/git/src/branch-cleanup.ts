@@ -8,7 +8,7 @@
  * Safety principles:
  * 1. NEVER delete branches with unpushed work
  * 2. Auto-delete only if 100% safe (merged + no unpushed commits)
- * 3. All deletions are recoverable via reflog
+ * 3. Every deletion comes with the command that restores the branch, until git prunes its commit
  * 4. Never touch protected branches (main/master/develop)
  *
  * @packageDocumentation
@@ -39,6 +39,8 @@ export interface BranchGitFacts {
   unpushedCommitCount: number;
   /** Commits the default branch lacks; only for an unmerged branch without a remote branch */
   commitsNotInDefault?: number;
+  /** SHA of the last commit, which restores a deleted branch */
+  lastCommit: string;
   /** Last commit date (ISO 8601) */
   lastCommitDate: string;
   /** Last commit author */
@@ -198,7 +200,7 @@ export function getUnpushedCommitCount(branch: string, remoteRef: string | null)
   }
 
   try {
-    const count = execGitCommand(['rev-list', '--count', `${remoteRef}..${branch}`]);
+    const count = execGitCommand(['rev-list', '--count', `refs/remotes/${remoteRef}..refs/heads/${branch}`, '--']);
     return Number.parseInt(count, 10) || 0;
   } catch {
     return 0;
@@ -250,17 +252,18 @@ export async function gatherBranchGitFacts(
   const unpushedCommitCount = getUnpushedCommitCount(branch, remoteRef);
   const commitsNotInDefault = mergedToMain || remoteStatus === 'exists'
     ? undefined
-    : Number.parseInt(execGitCommand(['rev-list', '--count', `${defaultBranch}..${branch}`]), 10);
+    : Number.parseInt(execGitCommand(['rev-list', '--count', `refs/heads/${defaultBranch}..refs/heads/${branch}`, '--']), 10);
 
   // Get commit info
   const commitInfo = execGitCommand([
     'log',
     '-1',
-    '--format=%aI%n%an',
-    branch,
+    '--format=%aI%n%an%n%H',
+    `refs/heads/${branch}`,
+    '--',
   ]);
 
-  const [lastCommitDate, lastCommitAuthor] = commitInfo.split('\n');
+  const [lastCommitDate, lastCommitAuthor, lastCommit] = commitInfo.split('\n');
 
   // Calculate days since activity
   const commitDate = new Date(lastCommitDate);
@@ -275,6 +278,7 @@ export async function gatherBranchGitFacts(
     remoteStatus,
     unpushedCommitCount,
     ...(commitsNotInDefault === undefined ? {} : { commitsNotInDefault }),
+    lastCommit,
     lastCommitDate,
     lastCommitAuthor,
     daysSinceActivity,
@@ -287,7 +291,6 @@ export async function gatherBranchGitFacts(
  * A branch is auto-delete safe if:
  * - Merged to main (detected by git)
  * - Zero unpushed commits
- * - Even if deleted, it's recoverable via reflog
  *
  * @param facts - Git facts about the branch
  * @returns true if safe to auto-delete
@@ -620,7 +623,7 @@ export async function setupCleanupContext({ dryRun = false }: { dryRun?: boolean
 
   // Check if current branch needs cleanup
   const mergedBranches = new Set(
-    execGitCommand(['branch', '--merged', defaultBranch])
+    execGitCommand(['branch', '--merged', `refs/heads/${defaultBranch}`])
       .split('\n')
       .map(b => b.trim().replace(/^\*\s+/, ''))
       .filter(Boolean)
@@ -642,7 +645,8 @@ export async function setupCleanupContext({ dryRun = false }: { dryRun?: boolean
 
   if (shouldSwitch) {
     // Switch to default branch
-    execGitCommand(['checkout', defaultBranch]);
+    // `--`: a file can have the name, too
+    execGitCommand(['checkout', defaultBranch, '--']);
 
     context.previousBranch = currentBranch;
     context.currentBranch = defaultBranch;
@@ -671,7 +675,7 @@ export function generateAssessment(gitFacts: BranchGitFacts, githubFacts?: Branc
     ].join('\n');
   }
   return [
-    'The remote branch is gone, so git cannot tell which commits were never pushed',
+    'This clone has no copy of its remote branch, so git cannot tell which commits were never pushed',
     ...describePullRequest(githubFacts),
     lacks('check that they were merged before you delete it'),
   ].join('\n');
@@ -791,15 +795,16 @@ export async function cleanupBranches(
   const context = await setupCleanupContext({ dryRun });
 
   // Step 2: Get all local branches (excluding protected)
-  const allBranches = execGitCommand(['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+  // The short form of a name that is also a tag is heads/<name>
+  const allBranches = execGitCommand(['for-each-ref', '--format=%(refname)', 'refs/heads'])
     .split('\n')
-    .map(b => b.trim())
+    .map(b => b.trim().replace(/^refs\/heads\//, ''))
     .filter(Boolean)
     .filter(b => !isProtectedBranch(b, context.defaultBranch));
 
   // Step 3: Get merged branches list (for efficient lookup)
   const mergedBranches = new Set(
-    execGitCommand(['branch', '--merged', context.defaultBranch])
+    execGitCommand(['branch', '--merged', `refs/heads/${context.defaultBranch}`])
       .split('\n')
       .map(b => b.trim().replace(/^\*\s+/, ''))
       .filter(Boolean)
@@ -815,7 +820,7 @@ export async function cleanupBranches(
       assessment: {
         summary: '',
         deleteCommand: `git branch -D ${branch}`,
-        recoveryCommand: `git reflog | grep '${branch}' | head -1`,
+        recoveryCommand: `git branch ${branch} ${gitFacts.lastCommit}`,
       },
     });
   }
@@ -837,9 +842,8 @@ export async function cleanupBranches(
       totalBranchesAnalyzed: analyses.length,
     },
     recoveryInfo:
-      'A deleted branch that was once checked out in this clone can be restored for 30 days via git reflog:\n' +
-      '  git reflog\n' +
-      '  git checkout -b <branch-name> <SHA>',
+      'Note the SHA that git branch -D prints. Until git prunes the commit, this restores the branch:\n' +
+      '  git branch <name> <SHA>',
   };
 
   if (dryRun) {

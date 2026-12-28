@@ -209,15 +209,50 @@ function noteObjectName(tree: string): string {
   return `${LEDGER_REF}:${dir}/${file}`;
 }
 
+/** Whether there is a ledger, readable or not: the ref can name a commit that is lost. */
+function ledgerExists(): boolean {
+  return runStatus(['rev-parse', '--verify', LEDGER_REF]);
+}
+
+/** The ledger ref exists, and objects that it needs do not. */
+function damagedLedger(): Error {
+  return new Error(`${LEDGER_REF} cannot be read: objects it names are missing`);
+}
+
+/** @throws Error when the ledger exists and cannot be searched */
+function isNoteListed(tree: string): boolean {
+  const { dir, file } = notePath(tree);
+  const list = (): ReturnType<typeof executeGitCommand> =>
+    executeGitCommand(['ls-tree', '--full-tree', LEDGER_REF, `${dir}/${file}`], { env: LEDGER_ENV, ignoreErrors: true, suppressStderr: true });
+  let listed = list();
+  if (!listed.success) {
+    if (!ledgerExists()) return false;
+    // The first run to record anything may have made the ledger just now
+    listed = list();
+    if (!listed.success) throw damagedLedger();
+  }
+  return listed.stdout !== '';
+}
+
 /**
- * Read one note with a single `cat-file --batch` request
- * `refs/vibe-validate/ledger:<dir>/<file>` (2.4). No ledger, no fanout
- * directory and no note all answer `missing`, with exit 0.
+ * Read one note. No ledger, no fanout directory and no note all answer
+ * `missing`.
  *
  * @param tree - The tree hash whose note to read
- * @throws Error when git fails or the path names something other than a blob
+ * @throws Error when git fails, an object is missing or the path names something other than a blob
  */
 export function readLedgerNote(tree: string, maxBytes: number = LEDGER_NOTE_MAX_BYTES): NoteRead {
+  const read = requestLedgerNote(tree, maxBytes);
+  // `cat-file` says "missing" of a lost object too
+  if (read.kind !== 'missing' || !isNoteListed(tree)) return read;
+  // Another run may have written the note just now
+  const again = requestLedgerNote(tree, maxBytes);
+  if (again.kind === 'missing') throw damagedLedger();
+  return again;
+}
+
+/** One `cat-file --batch` request `refs/vibe-validate/ledger:<dir>/<file>` (2.4). */
+function requestLedgerNote(tree: string, maxBytes: number): NoteRead {
   // maxBuffer covers a note at the cap. A larger one overruns it, and the
   // truncated stdout still begins with the header, whose size decides
   // `oversize` without parsing any error text.
@@ -303,8 +338,13 @@ async function probeHashLength(session: CatFileSession): Promise<40 | 64> {
 
 /** Resolve the ledger tip and its top tree in an open session. */
 async function readTip(session: CatFileSession): Promise<{ tip: string | null; hashLength: 40 | 64; top: TreeEntry[] }> {
-  const head = await session.request(LEDGER_REF);
-  if (head.kind === 'missing') return { tip: null, hashLength: await probeHashLength(session), top: [] };
+  let head = await session.request(LEDGER_REF);
+  if (head.kind === 'missing') {
+    if (!ledgerExists()) return { tip: null, hashLength: await probeHashLength(session), top: [] };
+    // The first run to record anything may have made the ledger just now
+    head = await session.request(LEDGER_REF);
+    if (head.kind === 'missing') throw damagedLedger();
+  }
   // Requested without a cap, so a commit is never `oversize`.
   if (head.kind !== 'object' || head.type !== 'commit') throw new Error(`${LEDGER_REF} is not a commit (${head.type})`);
   const tip = head.oid;
@@ -324,6 +364,7 @@ async function readTip(session: CatFileSession): Promise<{ tip: string | null; h
  * hash length comes from which empty tree id the repository knows.
  *
  * @returns The session; callers must `close()` it
+ * @throws Error when the ledger's commit is missing
  * @throws LedgerObjectMissingError when the tip's top tree is missing
  */
 export async function openLedgerSession(): Promise<LedgerSession> {

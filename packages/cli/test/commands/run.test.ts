@@ -1577,6 +1577,16 @@ extraction:
       expect(exitCode).toBe(7);
     });
 
+    it.each([
+      ['passed through', VALID_PARENT_CTX],
+      ['captured', null],
+    ])('exits with 128 plus the number of the signal that killed a %s command', async (_mode, context) => {
+      vi.mocked(childProcess.spawn).mockReturnValue(createMockChildProcess('', '', 0, 'SIGKILL'));
+
+      await runWithParentCtx(env, context, ['echo killed']).catch(() => {});
+      expect(vi.mocked(process.exit).mock.calls[0]).toEqual([137]);
+    });
+
     it('exits 2 with stderr message when VV_PARENT_CONTEXT is malformed JSON', async () => {
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
