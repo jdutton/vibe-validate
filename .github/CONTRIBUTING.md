@@ -17,7 +17,7 @@ Thank you for your interest in contributing to vibe-validate! This document prov
 
 ### Prerequisites
 
-- **Node.js**: 20.0.0 or higher
+- **Node.js**: the version in `.nvmrc` (`fnm use` or `nvm use`). CI also tests the other supported versions.
 - **pnpm**: 9.0.0 or higher
 - **Git**: For version control
 

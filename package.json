@@ -88,7 +88,7 @@
     "eslint-plugin-sonarjs": "^3.0.5",
     "eslint-plugin-unicorn": "^62.0.0",
     "husky": "^9.1.7",
-    "isolated-vm": "^6.0.2",
+    "isolated-vm": "^7.0.3",
     "jscpd": "^4.0.5",
     "secretlint": "^11.2.5",
     "semver": "^7.8.6",
