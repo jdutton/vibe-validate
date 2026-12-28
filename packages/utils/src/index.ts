@@ -59,7 +59,9 @@ export {
 export {
   detectPackageManager,
   buildInstallCommand,
+  nothingToCheck,
   runDependencyCheck,
   type PackageManager,
-  type DependencyCheckResult
+  type DependencyCheckResult,
+  type SkipReason
 } from './dependency-lock-check.js';

@@ -61,7 +61,7 @@ stdout holds only the YAML. What a package manager prints before the command (`>
 
 ## Exit codes
 
-The exit code is that of the command. When a signal ended the command, for example because the machine ran out of memory, it is 128 plus the number of the signal.
+The exit code is that of the command. When a signal ended the command, for example because the machine ran out of memory, it is 128 plus the number of the signal. A mistake in the arguments of `run` itself, such as an unknown option before the command or no command, gives an error on stderr and `1`; nothing runs.
 
 ## Caching
 

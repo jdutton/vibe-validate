@@ -13,6 +13,7 @@ import type { Command } from 'commander';
 
 import { getCommandName } from '../utils/command-name.js';
 import { cleanupOldTempFiles, getTempStorageInfo, formatBytes } from '../utils/temp-files.js';
+import { parseWholeNumber } from '../utils/whole-number.js';
 import { outputYamlResult } from '../utils/yaml-output.js';
 
 
@@ -51,16 +52,15 @@ export function cleanupCommand(program: Command): void {
   program
     .command('cleanup-temp')
     .description('Clean up old temporary output files')
-    .option('--older-than <days>', 'Delete files older than N days', '7')
+    .option('--older-than <days>', 'Delete output older than N days (default: 7)', parseWholeNumber, 7)
     .option('--all', 'Delete all temp files regardless of age')
     .option('--dry-run', 'Show what would be deleted without actually deleting')
     .option('--yaml', 'Output YAML only (no human-friendly display)')
     .action(async (options) => {
       try {
-        const olderThanDays = options.all ? 0 : Number.parseInt(options.olderThan, 10);
         const storageBefore = await getTempStorageInfo();
         const result = await cleanupOldTempFiles({
-          olderThanDays,
+          olderThanDays: options.olderThan,
           deleteAll: options.all,
           dryRun: options.dryRun,
         });
@@ -94,7 +94,7 @@ export function cleanupCommand(program: Command): void {
 
         process.exit(outputResult.success ? 0 : 1);
       } catch (error) {
-        console.error(chalk.red('❌ Temp cleanup failed:'), error);
+        console.error(chalk.red('❌ Temp cleanup failed:'), error instanceof Error ? error.message : String(error));
         process.exit(1);
       }
     });

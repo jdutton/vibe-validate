@@ -55,7 +55,6 @@ interface GitHubWorkflowStep {
   uses?: string;
   with?: Record<string, unknown>;
   run?: string;
-  'working-directory'?: string;
   env?: Record<string, string>;
   if?: string;
   shell?: string;
@@ -533,7 +532,7 @@ export function generateWorkflowCommand(program: Command): void {
     .option('--check', 'Check if workflow is in sync with config (exit 0 if in sync, 1 if not)')
     .option('--dry-run', 'Show generated workflow without writing to file')
     .option('--coverage', 'Enable coverage reporting (Codecov)')
-    .option('--node-versions <versions>', 'Node.js versions to test (comma-separated, default: "20,22")')
+    .option('--node-versions <versions>', 'Node.js versions to test (comma-separated, default: ci.nodeVersions, else the version in package.json engines, else 22)')
     .option('--os <systems>', 'Operating systems to test (comma-separated, default: "ubuntu-latest")')
     .option('--fail-fast', 'Fail fast in matrix strategy (default: false)')
     .action(async (options: {
@@ -644,7 +643,7 @@ The \`generate-workflow\` command generates a \`.github/workflows/validate.yml\`
 - \`--check\` - Check if workflow is in sync with config (exit 0 if in sync, 1 if not)
 - \`--dry-run\` - Show generated workflow without writing to file
 - \`--coverage\` - Enable coverage reporting (Codecov)
-- \`--node-versions <versions>\` - Node.js versions to test (comma-separated, default: "20,22")
+- \`--node-versions <versions>\` - Node.js versions to test (comma-separated, default: \`ci.nodeVersions\`, else the version in package.json \`engines\`, else 22)
 - \`--os <systems>\` - Operating systems to test (comma-separated, default: "ubuntu-latest")
 - \`--fail-fast\` - Fail fast in matrix strategy (default: false)
 

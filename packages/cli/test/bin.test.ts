@@ -488,6 +488,9 @@ describe('bin.ts - CLI entry point', () => {
       { name: 'version beats help',       args: ['--version', '--help'],  expected: { kind: 'none' } },
       { name: 'help beats command',       args: ['validate', '--help'],   expected: { kind: 'all' } },
       { name: 'version beats command',    args: ['validate', '--version'],expected: { kind: 'none' } },
+      // What follows the command of `run` belongs to that command
+      { name: 'run node --version',       args: ['run', 'node', '--version'], expected: { kind: 'one', name: 'run' } },
+      { name: 'run npm --help',           args: ['run', 'npm', '--help'], expected: { kind: 'one', name: 'run' } },
     ];
 
     it.each(cases)('$name → $expected.kind', ({ args, expected }) => {

@@ -250,11 +250,11 @@ Partially staged files are refused and there is no setting for it: vv checks the
 |-----|---------|---------|
 | `runOn` | `pre-commit` | `pre-commit`, `validate` (both commands) or `disabled` |
 | `packageManager` | `ci.packageManager`, else `packageManager` in `package.json`, else detected from the lock file | `npm`, `pnpm`, `yarn` or `bun` |
-| `command` | the frozen install of that package manager | Your own command |
+| `command` | the frozen install of that package manager | Your own command, for example `uv lock --check`. It runs in any project, and its exit code decides |
 
 It runs only when at least one step has to run. It is a real install: `npm ci` replaces `node_modules`, and the network may be used. `VV_SKIP_DEPENDENCY_CHECK=1` skips it once.
 
-**In a project without a Node lock file**, such as a Python, Go or Rust project, the check fails and blocks `pre-commit`. Turn it off:
+**Without a `command` it is skipped when there is nothing to check**: no `package.json` at the top of the repository, such as in a Python, Go or Rust project, or a `package.json` without dependencies and without a lock file. With dependencies and no lock file it fails and blocks `pre-commit`. If the project has no lock file on purpose, turn the check off:
 
 ```yaml
 ci:

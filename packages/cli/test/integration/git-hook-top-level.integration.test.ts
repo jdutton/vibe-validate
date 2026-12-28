@@ -28,6 +28,7 @@ import {
   gitIn,
   initRepo,
   makeTempDir,
+  NPM_PROJECT,
   onePhase,
   preCommitSettings,
   readLedgerRecords,
@@ -284,7 +285,7 @@ describe('the dependency lock check in a hook', { timeout: SCENARIO_TIMEOUT_MS }
     initRepo(repo, {
       'check.cjs': CHECK_SHARED,
       'shared.txt': 'good\n',
-      'package-lock.json': '{}\n',
+      ...NPM_PROJECT,
       // Names only: the values are nobody's business in a log
       'deps.cjs': `const set = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'].filter((name) => process.env[name] !== undefined);
 if (set.length > 0) { console.error('the install sees ' + set.join(', ')); process.exit(1); }

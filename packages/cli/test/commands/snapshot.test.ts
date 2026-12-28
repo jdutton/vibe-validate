@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { commitTree, getGitTreeHash, LEDGER_REF, mkTree, updateRefCas, type TreeHashResult } from '@vibe-validate/git';
@@ -6,7 +6,7 @@ import type { LedgerRecord } from '@vibe-validate/history';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { snapshotCommand } from '../../src/commands/snapshot.js';
+import { showSnapshotVerboseHelp, snapshotCommand } from '../../src/commands/snapshot.js';
 import { buildRequest } from '../../src/utils/request.js';
 import {
   executeCommandAndGetExitCode,
@@ -15,6 +15,7 @@ import {
   type CommanderTestEnv,
 } from '../helpers/commander-test-setup.js';
 import { createLedgerConfig, loseObject, printed, seedNote, setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { gitIn } from '../helpers/marker-fixture.js';
 import { recordFor } from '../helpers/suite-fixtures.js';
 
 /** A record of `suite` for the current tree. */
@@ -54,8 +55,34 @@ describe('snapshot command', () => {
     const output = await snapshot(env.program);
     expect(output).toContain(`Snapshot: ${hash.hash}`);
     expect(output).toContain('Validation Status: Not yet validated');
-    for (const command of ['git ls-tree', 'git show', 'git read-tree']) expect(output).toContain(command);
+    for (const command of ['git ls-tree', 'git show', 'git restore']) expect(output).toContain(command);
     expect(output).not.toContain('What is a snapshot?');
+  });
+
+  it('should print a restore command that brings the files back and leaves the index alone', async () => {
+    writeFileSync(join(repo.dir, 'staged.txt'), 'staged');
+    gitIn(repo.dir, 'add', 'staged.txt');
+    writeFileSync(join(repo.dir, 'staged.txt'), 'wanted');
+    const output = await snapshot(env.program);
+    const index = gitIn(repo.dir, 'ls-files', '--stage');
+    writeFileSync(join(repo.dir, 'staged.txt'), 'broken');
+
+    const [, args = ''] = /git (restore --source=[0-9a-f]{40} .*)/.exec(output) ?? [];
+    gitIn(repo.dir, ...args.split(' '));
+
+    expect(readFileSync(join(repo.dir, 'staged.txt'), 'utf8')).toBe('wanted');
+    expect(gitIn(repo.dir, 'ls-files', '--stage')).toBe(index);
+  });
+
+  it('should say how to find an earlier snapshot, and that git deletes snapshots', async () => {
+    const output = await snapshot(env.program);
+    showSnapshotVerboseHelp();
+    const help = printed('log').slice(output.length);
+    for (const text of [output, help]) {
+      expect(text).toContain('history list');
+      expect(text).toMatch(/git (?:itself )?deletes/);
+      expect(text).not.toContain('read-tree');
+    }
   });
 
   it('should explain snapshots with --verbose', async () => {
@@ -98,7 +125,7 @@ describe('snapshot command', () => {
     const output = await snapshot(env.program);
 
     expect(output).toMatch(/Validation Status: .*❔ Not verified \(the ledger could not be read: /);
-    expect(output).toContain('git read-tree');
+    expect(output).toContain('git restore');
     expect(output).not.toContain('Passed');
   });
 

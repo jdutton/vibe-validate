@@ -147,7 +147,7 @@ It asks for what you leave out. Without a terminal, as in an agent, give all thr
 The result is a folder `vibe-validate-plugin-gradle/`. Then:
 
 1. Put real output of the tool in `samples/sample-error.txt`.
-2. Edit `detect()` and `extract()` in `index.ts`. The generated `detect()` is a placeholder with a confidence of only 50; raise it for text that is really distinctive.
+2. Edit `detect()` and `extract()` in `index.ts`. The generated `detect()` answers 70 when it finds the pattern; raise it for text that is really distinctive, and lower it for a common word.
 3. In that folder, install, build and test: `npm install`, `npm run build`, `npm test`.
 4. vv does not find the folder by itself. Add one file, `vibe-validate-local-plugins/gradle.mjs`:
 

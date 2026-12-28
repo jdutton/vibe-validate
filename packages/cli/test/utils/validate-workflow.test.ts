@@ -92,7 +92,7 @@ async function renderFailure(failedStep: string, phases: ReturnType<typeof phase
   return printed('error');
 }
 
-const ANOTHER_RUN = 'Another run was active while these steps ran and may have caused the failure.';
+const ANOTHER_RUN = 'Another run held the lock when these steps started and may have caused the failure.';
 
 const EVERY_STEP_PASSED = { lint: 'passed', unit: 'passed' };
 
@@ -212,6 +212,7 @@ describe('runValidateWorkflow', () => {
         expect(exitCode).toBe(0);
         expect(result.recording).toEqual({ recorded: 'none', reason: 'not-a-git-repository' });
         expect(printed('warn')).toContain('Could not get repository root - dependency check skipped');
+        expect(printed('log')).toContain('(dependency lock check skipped)');
         expect(utils.runDependencyCheck).not.toHaveBeenCalled();
       } finally {
         outside.cleanup();
@@ -432,16 +433,42 @@ describe('runValidateWorkflow', () => {
       expect(['GIT_WORK_TREE', 'VV_TEST_ONLY'].filter((name) => name in passed)).toEqual(['VV_TEST_ONLY']);
     });
 
-    it('runs no step when it fails, and says how to fix it', async () => {
-      vi.mocked(utils.runDependencyCheck).mockResolvedValue({ ...passing, passed: false, error: 'Lock file out of sync', command: 'npm ci' });
+    it.each([
+      { packageManager: 'npm', install: 'npm install' },
+      { packageManager: 'pnpm', install: 'pnpm install' },
+      { packageManager: 'yarn', install: 'yarn install' },
+      { packageManager: 'bun', install: 'bun install' },
+      { packageManager: undefined, install: 'npm install' },
+    ] as const)('runs no step when it fails, and names the install that updates the lock file: $install', async ({ packageManager, install }) => {
+      vi.mocked(utils.runDependencyCheck).mockResolvedValue({ ...passing, passed: false, error: 'Lock file out of sync', packageManager, command: 'the check itself' });
       const { exitCode, result } = await run(config, { command: 'pre-commit' });
       expect(exitCode).toBe(1);
       expect(result.passed).toBe(false);
       expect(core.runValidation).not.toHaveBeenCalled();
-      for (const text of ['Dependency lock check failed', 'Lock file out of sync', 'npm ci']) {
+      for (const text of ['Dependency lock check failed', 'Lock file out of sync', `1. Run: ${install}\n`, 'ci.dependencyLockCheck.runOn: disabled']) {
         expect(printed('error')).toContain(text);
       }
       expect(printed('log')).toContain('dependency lock check failed; nothing executed');
+    });
+
+    it('runs a configured command in a project without package.json, and names it when it fails', async () => {
+      writeFileSync(join(repo.dir, 'check.cjs'), "console.error('uv.lock is stale'); process.exit(1);");
+      const checked = createLedgerConfig({ ci: { dependencyLockCheck: { command: 'node check.cjs' } } });
+      expect((await run(checked, { command: 'pre-commit' })).exitCode).toBe(1);
+      expect(core.runValidation).not.toHaveBeenCalled();
+      const text = printed('error');
+      expect(text).toContain('uv.lock is stale');
+      expect(text).toContain('1. Update the lock file. This check failed: node check.cjs\n');
+      expect(text).toContain('ci.dependencyLockCheck.runOn: disabled');
+      expect(text).not.toContain('install');
+    });
+
+    it('runs the steps of a project without package.json, and says the check was skipped', async () => {
+      const { exitCode } = await run(config, { command: 'pre-commit' });
+      expect(exitCode).toBe(0);
+      expect(core.runValidation).toHaveBeenCalled();
+      expect(printed('error').match(/Dependency lock check skipped.*/g)).toEqual(['Dependency lock check skipped (no package.json at the top level of the repository)']);
+      expect(printed('log')).toContain('(dependency lock check skipped)');
     });
 
     it('says when VV_SKIP_DEPENDENCY_CHECK skipped it', async () => {

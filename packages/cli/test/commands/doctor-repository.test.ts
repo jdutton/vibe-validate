@@ -60,6 +60,23 @@ describe('doctor in a real repository', () => {
     expect(output).not.toContain('All checks passed');
   });
 
+  it('should exit 1 with --yaml too, after the document, and 0 when no check failed', async () => {
+    const document = vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, ...rest) => {
+      const written = rest.at(-1);
+      if (typeof written === 'function') (written as () => void)();
+      return true;
+    });
+    const passed = await doctor('--yaml');
+    loseObject(repo.dir, LEDGER_REF);
+    const failed = await executeCommandAndGetExitCode(env.program, ['doctor', '--yaml']);
+    const text = document.mock.calls.map(([chunk]) => String(chunk)).join('');
+    document.mockRestore();
+
+    expect([passed, failed]).toEqual([0, 1]);
+    expect(text).toContain('allPassed: true');
+    expect(text).toContain('allPassed: false');
+  });
+
   it('should exit 1 when git cannot read the ledger', async () => {
     loseObject(repo.dir, LEDGER_REF);
 
@@ -67,6 +84,27 @@ describe('doctor in a real repository', () => {
 
     expect(printed('log')).toContain(`❌ Validation history\n   ${LEDGER_REF} cannot be read`);
     expect(printed('log')).toContain('history prune --all');
+  });
+
+  it('should suggest a hook that runs without a global install', async () => {
+    writeFileSync(join(repo.dir, 'vibe-validate.config.yaml'), stringify({ ...config, hooks: { preCommit: { suite: 'commit' } } }));
+    const { suggestions } = await runDoctor();
+    expect(suggestions.join('\n')).toContain('echo "npx vibe-validate pre-commit" > .husky/pre-commit');
+  });
+
+  it('should ask for the lock check only where it has something to check', async () => {
+    const lockCheck = async (ci: object, files: Record<string, string> = {}) => {
+      writeFiles(repo.dir, { ...files, 'vibe-validate.config.yaml': stringify({ ...config, ci: { suite: 'commit', ...ci } }) });
+      const { checks } = await runDoctor({ verbose: true });
+      return checks.find(({ name }) => name === 'Dependency lock check configuration');
+    };
+
+    expect(await lockCheck({})).toEqual({
+      name: 'Dependency lock check configuration', passed: false, skipped: true,
+      message: 'Skipped (no package.json at the top level of the repository)',
+    });
+    expect(await lockCheck({ dependencyLockCheck: { command: 'uv lock --check' } })).toMatchObject({ passed: false, suggestion: expect.stringContaining('runOn') });
+    expect(await lockCheck({}, { 'package.json': '{"dependencies":{"ms":"2.1.3"}}' })).toMatchObject({ passed: false, suggestion: expect.stringContaining('runOn') });
   });
 
   it('should skip a check that throws, and run the others', async () => {

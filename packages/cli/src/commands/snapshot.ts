@@ -11,6 +11,7 @@ import { readLedgerNoteForDisplay } from '@vibe-validate/history';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
+import { getCommandName } from '../utils/command-name.js';
 import { isHashed, messageOf } from '../utils/ledger-answer.js';
 import { inRepository } from '../utils/project-dir.js';
 import { newestRun, type RecordedRun } from '../utils/recorded-runs.js';
@@ -90,17 +91,20 @@ async function executeSnapshotCommand(options: { verbose?: boolean }): Promise<v
 
   // Show recovery instructions
   console.log(chalk.blue('\n🔧 Recovery Instructions\n'));
-  console.log(chalk.yellow('If you need to recover files from this snapshot:'));
+  console.log(chalk.yellow('To get files back as they are now, keep this hash. For an earlier state, take the hash of an earlier run:'));
+  console.log(chalk.white(`   ${getCommandName()} history list`));
   console.log('');
-  console.log(chalk.gray('1. View files in snapshot:'));
+  console.log(chalk.gray('1. List the files in the snapshot:'));
   console.log(chalk.white(`   git ls-tree -r ${treeHash}`));
   console.log('');
   console.log(chalk.gray('2. Restore a specific file:'));
   console.log(chalk.white(`   git show ${treeHash}:path/to/file > path/to/file`));
   console.log('');
-  console.log(chalk.gray('3. Restore all files (CAUTION - overwrites working directory):'));
-  console.log(chalk.white(`   git read-tree ${treeHash}`));
-  console.log(chalk.white('   git checkout-index -f -a'));
+  console.log(chalk.gray('3. Restore all files (CAUTION - overwrites your files, and deletes tracked files that the snapshot does not have):'));
+  console.log(chalk.white(`   git restore --source=${treeHash} -- :/`));
+  console.log('');
+  console.log(chalk.gray('git deletes a snapshot some time later, by default after about two weeks. To keep it, make a branch of it:'));
+  console.log(chalk.white(`   git branch rescue "$(git commit-tree ${treeHash} -p HEAD -m snapshot)"`));
   console.log('');
 
   if (options.verbose) {
@@ -134,7 +138,7 @@ export function showSnapshotVerboseHelp(): void {
 
 ## Overview
 
-The \`snapshot\` command displays the current state of your working directory as a git tree hash (snapshot) and provides detailed instructions for recovering files if needed. This is particularly useful after git operations that may have caused merge conflicts or data loss.
+The \`snapshot\` command displays the current state of your working directory as a git tree hash (snapshot) and shows how to recover files from it. Run it before something risky, not after: it shows the files as they are now. The hash of an earlier state is in \`vibe-validate history list\`.
 
 ## How It Works
 
@@ -161,50 +165,33 @@ Snapshots are automatically created:
 
 ## Recovery Scenarios
 
-### Scenario 1: Merge Conflict Caused File Loss
+### Files were lost in a merge, a rebase or a reset
 
-**Problem**: You ran \`git merge origin/main\` and got conflicts. Some of your work was overwritten.
-
-**Solution**:
 \`\`\`bash
-# Get your snapshot hash
-vibe-validate snapshot
+# Find the last run before the loss; the second column is the tree hash
+vibe-validate history list
 
-# Restore specific file from snapshot
-git show <tree-hash>:path/to/file > path/to/file
-
-# Or view all files in snapshot first
+# Look before you restore
 git ls-tree -r <tree-hash>
-\`\`\`
-
-### Scenario 2: Rebase Went Wrong
-
-**Problem**: After \`git rebase\`, some files aren't in the state you expected.
-
-**Solution**:
-\`\`\`bash
-# Get snapshot from before rebase
-vibe-validate snapshot
-
-# Compare current file with snapshot version
 git diff <tree-hash> -- path/to/file
 
-# Restore if needed
+# Restore one file
 git show <tree-hash>:path/to/file > path/to/file
 \`\`\`
 
-### Scenario 3: Complete Working Directory Recovery
+### Restore everything
 
-**Problem**: You need to restore EVERYTHING to the snapshot state.
+CAUTION: this overwrites your files, and deletes tracked files that the snapshot does not have. It does not change the index. Run \`vibe-validate snapshot\` first, so that you can undo it.
 
-**Solution** (CAUTION - overwrites all files):
 \`\`\`bash
-# Get snapshot hash
-vibe-validate snapshot
+# git 2.23 or later
+git restore --source=<tree-hash> -- :/
+\`\`\`
 
-# Restore all files from snapshot
-git read-tree <tree-hash>
-git checkout-index -f -a
+### Keep a snapshot
+
+\`\`\`bash
+git branch rescue "$(git commit-tree <tree-hash> -p HEAD -m snapshot)"
 \`\`\`
 
 ## Understanding Validation Status
@@ -267,7 +254,7 @@ Snapshots use \`git write-tree\` to create deterministic content-based hashes:
 - Same files → same hash (no timestamps involved)
 - Includes all files (staged and unstaged)
 - Does NOT modify your git index
-- Stores as temporary git tree object (garbage collected eventually)
+- Nothing protects a snapshot from \`git gc\`, which git also starts by itself: git deletes objects that no commit uses once they are older than two weeks (\`gc.pruneExpire\`), and \`git gc --prune=now\` deletes them at once
 
 ## See Also
 

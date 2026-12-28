@@ -76,19 +76,20 @@ function slugifyStepName(name: string): string {
 }
 
 /**
- * Build a stable per-validation-run identifier from the current ISO timestamp
- * and the leading 8 characters of the working tree hash.
+ * Build a stable per-validation-run identifier from the current ISO timestamp,
+ * the leading 8 characters of the working tree hash, and the pid: `cleanup-temp`
+ * keeps the output of a run whose process is alive.
  *
  * Used as `ParentContext.runId` and as the directory key under
  * `${getTempDir('steps')}/<runId>/<step-slug>`.
  *
  * @param treeHash - Current git working tree hash
- * @returns Run identifier string (e.g. `2026-04-24T12-00-00-000Z-abcd1234`)
+ * @returns Run identifier string (e.g. `2026-04-24T12-00-00-000Z-abcd1234-pid4711`)
  *
  * @internal
  */
 function makeRunId(treeHash: string): string {
-  return `${new Date().toISOString().replaceAll(/[:.]/g, '-')}-${treeHash.slice(0, 8)}`;
+  return `${new Date().toISOString().replaceAll(/[:.]/g, '-')}-${treeHash.slice(0, 8)}-pid${process.pid}`;
 }
 
 /**
@@ -1387,11 +1388,11 @@ async function loadLocalPlugins(extractors: NonNullable<ValidationConfig['extrac
       baseDir: process.cwd(),
     });
 
-    // Register plugins with the appropriate trust level
+    // The registry notes the trust level; plugins run with full access either way
     const trustLevel = extractors.localPlugins?.trust ?? 'sandbox';
     if (plugins.length > 0) {
       registerPluginsToRegistry(plugins, trustLevel);
-      appendToRunLog(logPath, `Loaded ${plugins.length} local plugin(s) with trust level: ${trustLevel}\n\n`);
+      appendToRunLog(logPath, `Loaded ${plugins.length} local plugin(s)\n\n`);
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);

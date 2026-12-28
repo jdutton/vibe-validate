@@ -3,16 +3,19 @@
  *
  * Provides organized temp directory structure for vibe-validate output files:
  * - <private temp folder>/runs/{YYYY-MM-DD}/{shortHash-HH-mm-ss}-{stream}.{ext}
+ * - <private temp folder>/steps/{YYYY-MM-DD}/{run}/{step}/, one {run} per validation
  * - Cleanup utilities for old temp files
  * - Storage size calculation
  */
 
-import type { Dirent } from 'node:fs';
+import { lstatSync, type Dirent } from 'node:fs';
 import { lstat, readdir, rm, rmdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
-import { getTempDir } from '@vibe-validate/core';
-import { ensurePrivateTempDir } from '@vibe-validate/utils';
+import { ensureDirSync, getTempDir } from '@vibe-validate/core';
+import { privateTempRootPath } from '@vibe-validate/utils';
+
+import { messageOf } from './ledger-answer.js';
 
 /**
  * Get the daily output directory for runs
@@ -84,14 +87,82 @@ export interface CleanupResult {
   errors: Array<{ path: string; error: string }>;
 }
 
+const DATE_FOLDER = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The start of a tree hash, or what stands in for one, and the time: every name but that of a validation starts so. */
+const HASH_AND_TIME = /^(?:[0-9a-f]{6}|unknow|nogit-)-\d{2}-\d{2}-\d{2}(?=-|$)/;
+
+/** The rest for a file of `vv run`, and up to 0.19.4 of a validation, with the name of the step. */
+const FILE_REST = /^[a-z0-9-]*-(?:stdout\.log|stderr\.log|stdout\.txt|stderr\.txt|combined\.jsonl)$/;
+
+/** The rest for a folder: before 0.19 there was one for each command and, with its name, each step. */
+const FOLDER_REST = /^[a-z0-9-]*$/;
+
+const VALIDATION_FOLDER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-(?:[0-9a-f]{8}|unknown)(?:$|-pid\d+$)/;
+
 /**
- * Is this entry of a date directory run output?
+ * The folders of command and validation output that exist, each checked before use.
  *
- * `vv run` writes files directly there; older releases made a directory per run.
- * A symlink is neither, so it is left alone.
+ * VV_TEMP_DIR may be a link, because the user chose it; nothing that vv makes below it may be.
+ *
+ * @throws Error if one is a link or not a directory, or in the private temp folder not private to this user
+ */
+function outputFolders(): string[] {
+  const folders = ['runs', 'steps'].map((base) => dirname(getTempDir(base)));
+  const root = dirname(folders[0]);
+  const existing = [root, ...folders].filter((folder) => {
+    const stats = lstatSync(folder, { throwIfNoEntry: false });
+    if (stats && root === privateTempRootPath()) ensureDirSync(folder);
+    if (stats?.isSymbolicLink()) throw new Error(`${folder} is a link; nothing was deleted`);
+    if (stats && !stats.isDirectory()) throw new Error(`${folder} is not a directory; nothing was deleted`);
+    return stats !== undefined;
+  });
+  return existing.filter((folder) => folder !== root);
+}
+
+/**
+ * Whether the validation that writes this folder is still going on: its name ends in the pid.
+ *
+ * Asks with signal 0, which works on Windows too, and takes anything but "no
+ * such process" for a yes: `isProcessRunning` starts a `tasklist` per call
+ * there, and answers no when that fails.
+ */
+function isBeingWritten(runFolder: string): boolean {
+  const pid = /-pid(\d+)$/.exec(runFolder)?.[1];
+  if (pid === undefined) return false;
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+/**
+ * Is this entry of a date directory run output? Only by a name that vv gives, and a link never is.
  */
 function isRunOutput(entry: Dirent): boolean {
-  return entry.isFile() || entry.isDirectory();
+  if (entry.isDirectory() && VALIDATION_FOLDER.test(entry.name)) return true;
+  const start = HASH_AND_TIME.exec(entry.name)?.[0];
+  if (start === undefined) return false;
+  const rest = entry.name.slice(start.length);
+  return entry.isFile() ? FILE_REST.test(rest) : entry.isDirectory() && FOLDER_REST.test(rest);
+}
+
+async function listRunOutput(dateFolder: string): Promise<string[]> {
+  const entries = await readdir(dateFolder, { withFileTypes: true });
+  return entries.filter(isRunOutput).map(({ name }) => join(dateFolder, name));
+}
+
+async function listDateFolders(outputFolder: string): Promise<string[]> {
+  const entries = await readdir(outputFolder, { withFileTypes: true });
+  return entries.filter((entry) => entry.isDirectory() && DATE_FOLDER.test(entry.name)).map(({ name }) => join(outputFolder, name));
+}
+
+/** Size of a file, or of a directory with all it holds; links are not followed. */
+async function getSize(path: string): Promise<number> {
+  const stats = await lstat(path);
+  return stats.isDirectory() ? getDirectorySize(path) : stats.size;
 }
 
 /**
@@ -103,25 +174,26 @@ function isRunOutput(entry: Dirent): boolean {
  * @param dryRun - Whether this is a dry run (no actual deletion)
  * @param result - Accumulator for cleanup results
  */
-async function processDateDirectory(
+async function cleanDateDirectory(
   dateDirPath: string,
   cutoffDate: Date,
   deleteAll: boolean,
   dryRun: boolean,
   result: CleanupResult
 ): Promise<void> {
-  const entries = await readdir(dateDirPath, { withFileTypes: true });
+  let paths: string[];
+  try {
+    paths = await listRunOutput(dateDirPath);
+  } catch (err: unknown) {
+    result.errors.push({ path: dateDirPath, error: messageOf(err) });
+    return;
+  }
 
-  for (const entry of entries) {
-    if (!isRunOutput(entry)) continue;
-
-    const entryPath = join(dateDirPath, entry.name);
-
+  for (const path of paths) {
     try {
-      await processRunOutput(entryPath, cutoffDate, deleteAll, dryRun, result);
+      await processRunOutput(path, cutoffDate, deleteAll, dryRun, result);
     } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      result.errors.push({ path: entryPath, error: errorMsg });
+      result.errors.push({ path, error: messageOf(err) });
     }
   }
 
@@ -150,9 +222,9 @@ async function processRunOutput(
   const stats = await lstat(path);
   const shouldDelete = deleteAll || stats.mtime < cutoffDate;
 
-  if (!shouldDelete) return;
+  if (!shouldDelete || isBeingWritten(path)) return;
 
-  const size = stats.isDirectory() ? await getDirectorySize(path) : stats.size;
+  const size = await getSize(path);
 
   if (!dryRun) {
     // On a symlink, rm removes the link, never its target
@@ -178,53 +250,28 @@ async function cleanupEmptyDirectory(dirPath: string): Promise<void> {
 }
 
 /**
- * Count the output files and run directories
- */
-async function countRunOutputs(runsDir: string): Promise<number> {
-  let count = 0;
-
-  try {
-    const dateDirs = await readdir(runsDir, { withFileTypes: true });
-
-    for (const dateDir of dateDirs) {
-      if (dateDir.isDirectory()) {
-        const dateDirPath = join(runsDir, dateDir.name);
-        const entries = await readdir(dateDirPath, { withFileTypes: true });
-        count += entries.filter(isRunOutput).length;
-      }
-    }
-  } catch (err: unknown) {
-    // Ignore errors (directory might not exist)
-    if (err && typeof err === 'object' && 'code' in err && err.code !== 'ENOENT') {
-      console.warn(`Warning: Could not count run output:`, err);
-    }
-  }
-
-  return count;
-}
-
-/**
- * Get temp file storage information
+ * Get temp file storage information, of the same output that cleanup deletes
  *
- * @throws PrivateDirectoryError if the runs folder is not private to this user
+ * @throws Error if an output folder is refused
  */
 export async function getTempStorageInfo(): Promise<{
   sizeBytes: number;
   runCount: number;
-  path: string;
 }> {
-  const runsDir = ensurePrivateTempDir('runs');
-
-  const [sizeBytes, runCount] = await Promise.all([
-    getDirectorySize(runsDir),
-    countRunOutputs(runsDir),
-  ]);
-
-  return {
-    sizeBytes,
-    runCount,
-    path: runsDir,
-  };
+  const info = { sizeBytes: 0, runCount: 0 };
+  for (const folder of outputFolders()) {
+    try {
+      for (const dateFolder of await listDateFolders(folder)) {
+        for (const path of await listRunOutput(dateFolder)) {
+          info.sizeBytes += await getSize(path);
+          info.runCount++;
+        }
+      }
+    } catch (err: unknown) {
+      console.warn(`Warning: Could not count the output in ${folder}: ${messageOf(err)}`);
+    }
+  }
+  return info;
 }
 
 /**
@@ -241,12 +288,13 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Clean up old temporary files in the per-user private temp folder
+ * Clean up the output of old commands and validations, where vv writes it
  *
- * The runs folder is checked before anything is deleted, and only real
- * directories below it are entered, so no symlink is followed.
+ * The folders are checked before anything is deleted, and only real
+ * directories below them are entered, so no symlink is followed. The output of
+ * a validation that is still going on stays, also with `deleteAll`.
  *
- * @throws PrivateDirectoryError if the runs folder is not private to this user
+ * @throws Error if an output folder is refused
  */
 export async function cleanupOldTempFiles(
   options: CleanupOptions = {}
@@ -264,28 +312,17 @@ export async function cleanupOldTempFiles(
     errors: [],
   };
 
-  const runsDir = ensurePrivateTempDir('runs');
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - olderThanDays);
 
-  try {
-    const dateDirs = await readdir(runsDir, { withFileTypes: true });
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - olderThanDays);
-
-    for (const dateDir of dateDirs) {
-      if (!dateDir.isDirectory()) continue;
-
-      const dateDirPath = join(runsDir, dateDir.name);
-
-      try {
-        await processDateDirectory(dateDirPath, cutoffDate, deleteAll, dryRun, result);
-      } catch (err: unknown) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        result.errors.push({ path: dateDirPath, error: errorMsg });
+  for (const folder of outputFolders()) {
+    try {
+      for (const dateFolder of await listDateFolders(folder)) {
+        await cleanDateDirectory(dateFolder, cutoffDate, deleteAll, dryRun, result);
       }
+    } catch (err: unknown) {
+      result.errors.push({ path: folder, error: messageOf(err) });
     }
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    result.errors.push({ path: runsDir, error: errorMsg });
   }
 
   return result;

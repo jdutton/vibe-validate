@@ -124,7 +124,7 @@ They are in a private folder of your user under the system temp directory (`vibe
 
 ## Free space
 
-vv keeps the full output of commands in the same private temp folder. `cleanup-temp` deletes the files of `vv run` (folder `runs`):
+vv keeps the full output of commands in the same private temp folder. `cleanup-temp` deletes that of `vv run` (folder `runs`) and of validation steps (folder `steps`), except for a validation that is still going on:
 
 ```bash
 vv cleanup-temp --dry-run         # show what would go
@@ -133,7 +133,7 @@ vv cleanup-temp --older-than 30
 vv cleanup-temp --all
 ```
 
-It never touches recorded results. It does not delete the files of validation steps (folder `steps`) either; most systems clear their temp folder in time. To remove recorded results, use `vv history prune`, with `--dry-run` first. The affected steps then run again, and the entries are gone from `vv history`, which you may want for `vibe-validate:recovering-work`.
+With `VV_TEMP_DIR` set, it cleans the two folders there. It never touches recorded results. To remove recorded results, use `vv history prune`, with `--dry-run` first. The affected steps then run again, and the entries are gone from `vv history`, which you may want for `vibe-validate:recovering-work`.
 
 ## Problems
 

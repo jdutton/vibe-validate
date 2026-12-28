@@ -382,7 +382,7 @@ it('should run validation on commit', async () => {
     },
   };
   vi.mocked(configLoader.loadConfig).mockResolvedValue(config);
-  vi.mocked(git.getCurrentBranch).mockResolvedValue('feature-branch');
+  vi.mocked(git.getCurrentBranch).mockReturnValue('feature-branch');
   vi.mocked(git.checkBranchBehind).mockResolvedValue(false);
   vi.mocked(validation.validate).mockResolvedValue({ passed: true });
 

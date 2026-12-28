@@ -201,7 +201,11 @@ export function notePath(tree: string): { dir: string; file: string } {
 
 /** Whether there is a ledger, readable or not: the ref can name a commit that is lost. */
 function ledgerExists(): boolean {
-  return runStatus(['rev-parse', '--verify', LEDGER_REF]);
+  const args = ['rev-parse', '--verify', LEDGER_REF];
+  const { success, exitCode } = executeGitCommand(args, { env: LEDGER_ENV, ignoreErrors: true, suppressStderr: true });
+  // 128 is git's answer that there is none; anything else, such as a timeout, is no answer
+  if (!success && exitCode !== 128) throw new Error(`git ${args.join(' ')} failed with exit code ${exitCode}`);
+  return success;
 }
 
 /**

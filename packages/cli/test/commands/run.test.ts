@@ -92,6 +92,33 @@ describe('run command', () => {
     });
   });
 
+  describe('which options belong to the command', () => {
+    it.each([
+      [['npm', 'test', '--force', '--help'], 'npm test --force --help'],
+      [['--', 'npm', 'test'], 'npm test'],
+      [['--verbose', '--', 'npm', 'test', '--yaml'], 'npm test --yaml'],
+      [['npm', 'test', '--', '--grep', 'x'], 'npm test -- --grep x'],
+      [['--head=3', 'npm', 'test'], 'npm test'],
+    ])('run %j runs "%s"', async (args, command) => {
+      const mockSpawn = vi.mocked(childProcess.spawn);
+      mockSpawn.mockClear();
+      mockSpawn.mockReturnValue(createMockChildProcess('', '', 0) as any);
+      vi.stubEnv('VV_PARENT_CONTEXT', '');
+
+      // Nested, it only starts the command: no cache is asked or written
+      expect(await runWithParentCtx(env, VALID_PARENT_CTX, args)).toBe(0);
+      vi.unstubAllEnvs();
+
+      expect(mockSpawn).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
+    });
+
+    it.each([[['--help']], [['--force', '-h']]])('run %j prints the help and exits 0', async (args) => {
+      const written = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      expect(await runWithParentCtx(env, null, args)).toBe(0);
+      expect(written.mock.calls.join('')).toContain('run [options] <command...>');
+    });
+  });
+
   describe('command execution', () => {
     it('should execute the provided command', async () => {
       const mockSpawn = vi.mocked(childProcess.spawn);

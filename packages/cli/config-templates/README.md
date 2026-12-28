@@ -25,7 +25,7 @@ Then:
 
 All templates turn on secret scanning in the pre-commit hook. The comments in the file say which scanner to install.
 
-If your repository has no Node lock file, also set `ci.dependencyLockCheck.runOn: disabled`, or `pre-commit` fails.
+Without a `package.json` at the top of the repository, `pre-commit` skips the dependency lock check. To check the lock file of another language, set `ci.dependencyLockCheck.command`, for example to `uv lock --check`. If your `package.json` names dependencies and you have no lock file on purpose, set `ci.dependencyLockCheck.runOn: disabled`.
 
 ## Customize it
 

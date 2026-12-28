@@ -263,28 +263,17 @@ if (currentError) errors.push(currentError);
 
 ## Plugin Discovery
 
-**Automatic discovery locations:**
-1. `vibe-validate-local-plugins/` directory (relative to project root)
-2. Directories matching `vibe-validate-plugin-*` pattern in project root
+vibe-validate loads the files that end in `.js` or `.mjs` directly in `vibe-validate-local-plugins/`, next to `vibe-validate.config.yaml`. It does not look into subfolders or into `vibe-validate-plugin-*` folders. To load a plugin made by `create-extractor`, build it and add one file, for example `vibe-validate-local-plugins/gradle.mjs`:
 
-**Manual registration (optional):**
-```yaml
-# vibe-validate.config.yaml
-extractors:
-  - path: ./vibe-validate-local-plugins/vibe-validate-plugin-gradle
-    trust: sandbox  # Run in sandboxed environment (recommended)
+```javascript
+export { default } from '../vibe-validate-plugin-gradle/dist/index.js';
 ```
+
+No configuration is needed. `vv validate` and `vv pre-commit` use local plugins; `vv run` and `vv watch-pr` use the built-in extractors only.
 
 ## Security Considerations
 
-**Sandboxing:**
-- By default, plugins run in a sandboxed environment
-- Limited access to Node.js APIs (no `fs`, `child_process`, network)
-- Can only parse strings and return structured data
-
-**Trust levels:**
-- `sandbox` (default): Safe, limited APIs
-- `trusted`: Full access (requires explicit user consent)
+Plugins run with full access to your system. There is no sandbox, and the `extractors` settings `trust`, `disable` and `external` have no effect. Review a plugin like any other code you run.
 
 **Best practices:**
 - Use only string operations, regex, and array/object manipulation
@@ -296,10 +285,10 @@ extractors:
 ### Plugin Not Loading
 
 **Check:**
-1. Is the plugin in the right location? (`vibe-validate-local-plugins/` or `vibe-validate-plugin-*` name)
+1. Is there a `.js` or `.mjs` file directly in `vibe-validate-local-plugins/` that exports the plugin?
 2. Did you build it? (`npm run build` in plugin directory)
 3. Is the compiled JS present? (check `dist/` directory)
-4. Are there any warnings when running `vv run`? (look for plugin loading errors)
+4. Are there any warnings when running `vv validate`? (look for plugin loading errors)
 
 ### Detection Not Working
 

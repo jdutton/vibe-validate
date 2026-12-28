@@ -16,11 +16,11 @@ import { ensurePrivateTempDir, mkdirSyncReal, privateTempRootPath } from '@vibe-
  * Get the folder vibe-validate's output goes in (path only, not created)
  *
  * VV_TEMP_DIR is the user's own choice and is used as given, without an owner
- * check. The default is the per-user private temp folder.
+ * check. The default, also when it is empty, is the per-user private temp folder.
  */
 function getOutputRoot(): string {
   const chosen = process.env.VV_TEMP_DIR;
-  return chosen === undefined ? privateTempRootPath() : join(chosen, 'vibe-validate');
+  return chosen ? join(chosen, 'vibe-validate') : privateTempRootPath();
 }
 
 /**

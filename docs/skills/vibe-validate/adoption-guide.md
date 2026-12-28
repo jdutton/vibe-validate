@@ -31,10 +31,6 @@ validation:
           command: ruff check .
         - name: Tests
           command: pytest
-
-ci:
-  dependencyLockCheck:
-    runOn: disabled   # needed when the repository has no Node lock file
 ```
 
 Check the result:
@@ -111,7 +107,7 @@ Commit `vibe-validate.config.yaml`, `package.json`, the lock file, and `.husky/`
 | `init` says that the file already exists | Edit it. `--force` overwrites it |
 | `doctor` is content, but validation fails | `doctor` does not run your commands. Run the failing one by itself |
 | No configuration file found | The file must be named `vibe-validate.config.yaml` and be in the project root |
-| Commit blocked: no package manager detected | No Node lock file: set `ci.dependencyLockCheck.runOn: disabled` |
+| Commit blocked: no package manager detected | `package.json` names dependencies, but there is no lock file: commit one, or set `ci.dependencyLockCheck.runOn: disabled` |
 | Passes here, fails in CI | Compare Node version, environment variables and `suite=` in both verdict lines |
 
 ## More

@@ -42,7 +42,7 @@ env:
 This is useful to upload the output of a CI job as an artifact, or to give a coding assistant one fixed folder to read.
 
 - Choose a folder that only you can read. vibe-validate uses it as it is and does not check who else has access.
-- Use an absolute path.
+- Use an absolute path. An empty value counts as not set.
 - Inside the repository, add it to `.gitignore`. Otherwise the output files change the content being validated, and no pass is recorded.
 - Locks and the cache of `watch-pr` stay in the default folder.
 
@@ -61,13 +61,13 @@ Assistants ask before they read outside the project. In Claude Code, allow the f
 ## Cleaning up
 
 ```bash
-vibe-validate cleanup-temp                  # output of `run` older than 7 days
+vibe-validate cleanup-temp                  # output older than 7 days
 vibe-validate cleanup-temp --older-than 1
 vibe-validate cleanup-temp --all
 vibe-validate cleanup-temp --dry-run
 ```
 
-This covers the folder `runs` in the default place. The system usually empties its temp folder by itself. Files below `VV_TEMP_DIR` and in the other folders are yours to delete.
+This covers the folders `runs` and `steps`, below `VV_TEMP_DIR` when it is set, and nothing else there. It deletes only files and folders named as vibe-validate names them. If `vibe-validate`, `runs` or `steps` is a link, it reports an error and deletes nothing; `VV_TEMP_DIR` itself may be a link. The output of a validation that is still going on is kept. The other folders are yours to delete; the system usually empties its temp folder by itself.
 
 ## Related documentation
 

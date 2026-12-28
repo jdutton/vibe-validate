@@ -35,7 +35,7 @@ export const ValidationStepSchema = z.object({
   /** Optional: Environment variables for this step */
   env: z.record(z.string(), z.string()).optional(),
 
-  /** Optional: Working directory for this step, relative to git root (default: git root) */
+  /** Optional: Working directory for this step, relative to git root (default: the folder of the config file) */
   cwd: z.string().optional(),
 
   /** Optional: Suites this step belongs to (default: the `default` suite). Needs validation.suites. */
@@ -140,30 +140,31 @@ export type GitConfig = z.infer<typeof GitConfigSchema>;
  */
 export const DependencyLockCheckSchema = z.object({
   /**
-   * When to run lock file verification (default: validate)
-   * - 'validate': Run during validation workflow
-   * - 'pre-commit': Run during pre-commit hook
+   * When to run lock file verification (default: pre-commit)
+   * - 'validate': Run in every validation, pre-commit included
+   * - 'pre-commit': Run in vv pre-commit only
    * - 'disabled': Skip lock file verification
    */
   runOn: z.enum(['validate', 'pre-commit', 'disabled']).optional(),
 
   /**
-   * Package manager to verify lock file for (default: auto-detect from ci.packageManager)
+   * Package manager to verify lock file for (default: auto-detect)
    * Auto-detection priority:
    * 1. ci.packageManager field
    * 2. package.json packageManager field
-   * 3. Lock file detection (bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml)
+   * 3. Lock file detection (bun.lock or bun.lockb, yarn.lock, pnpm-lock.yaml, package-lock.json)
    *
    * Explicit configuration overrides auto-detection.
    */
   packageManager: z.enum(['npm', 'pnpm', 'yarn', 'bun']).optional(),
 
   /**
-   * Custom command to verify lock file (optional)
+   * Custom command to verify lock file (optional), for example `uv lock --check`
+   * It runs in any project, also without package.json; its exit code decides.
    * If not specified, uses package manager's built-in check:
-   * - npm: npm ci --dry-run
+   * - npm: npm ci
    * - pnpm: pnpm install --frozen-lockfile
-   * - yarn: yarn install --frozen-lockfile
+   * - yarn: yarn install --immutable
    * - bun: bun install --frozen-lockfile
    */
   command: z.string().optional(),
@@ -175,7 +176,7 @@ export type DependencyLockCheckConfig = z.infer<typeof DependencyLockCheckSchema
  * CI/CD Configuration Schema
  */
 export const CIConfigSchema = z.object({
-  /** Node.js versions to test in CI (default: ['20', '22']) */
+  /** Node.js versions to test in CI (default: the version in package.json engines, else 22) */
   nodeVersions: z.array(z.string()).optional(),
 
   /** Operating systems to test in CI (default: ['ubuntu-latest']) */
@@ -186,7 +187,7 @@ export const CIConfigSchema = z.object({
    *
    * Auto-detection priority:
    * 1. package.json packageManager field
-   * 2. Lock file detection (bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml)
+   * 2. Lock file detection (bun.lock or bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml)
    *    Note: npm preferred over pnpm when both exist (more conservative default)
    *
    * Explicit configuration overrides auto-detection.
@@ -364,9 +365,7 @@ export type LockingConfig = z.infer<typeof LockingConfigSchema>;
 /**
  * Extractor Trust Level
  *
- * Controls security sandbox behavior for extractors:
- * - 'full': Run with full Node.js access (trusted code)
- * - 'sandbox': Run in isolated V8 context with limited API access (untrusted code)
+ * Accepted, but has no effect: every extractor runs with full Node.js access.
  */
 export const ExtractorTrustLevelSchema = z.enum(['full', 'sandbox']);
 
@@ -375,13 +374,13 @@ export type ExtractorTrustLevel = z.infer<typeof ExtractorTrustLevelSchema>;
 /**
  * Extractor Category Config Schema
  *
- * Shared configuration for built-in and local plugin extractors.
+ * Accepted, but has no effect.
  */
 export const ExtractorCategoryConfigSchema = z.object({
-  /** Trust level for extractors in this category (default varies by category) */
+  /** No effect, see ExtractorTrustLevelSchema */
   trust: ExtractorTrustLevelSchema.optional(),
 
-  /** List of extractor names to disable (default: []) */
+  /** No effect: nothing is disabled */
   disable: z.array(z.string()).optional().default([]),
 }).strict();
 
@@ -390,13 +389,13 @@ export type ExtractorCategoryConfig = z.infer<typeof ExtractorCategoryConfigSche
 /**
  * External Extractor Config Schema
  *
- * Configuration for an explicit npm package extractor.
+ * Accepted, but has no effect: the package is not loaded.
  */
 export const ExternalExtractorConfigSchema = z.object({
   /** npm package name (e.g., '@my-org/vibe-validate-plugin-gradle') */
   package: z.string().min(1, 'Package name cannot be empty'),
 
-  /** Trust level (default: 'sandbox') */
+  /** No effect, see ExtractorTrustLevelSchema */
   trust: ExtractorTrustLevelSchema.optional().default('sandbox'),
 }).strict();
 
@@ -405,31 +404,20 @@ export type ExternalExtractorConfig = z.infer<typeof ExternalExtractorConfigSche
 /**
  * Extractors Configuration Schema
  *
- * Controls extractor plugin loading, trust levels, and selective disabling.
+ * Accepted, but has no effect: local plugins in vibe-validate-local-plugins/ are
+ * always loaded, and run with full access to the system.
  */
 export const ExtractorsConfigSchema = z.object({
-  /**
-   * Built-in extractors configuration
-   * Default: { trust: 'full', disable: [] }
-   */
   builtins: ExtractorCategoryConfigSchema.optional().default({
     trust: 'full',
     disable: [],
   }),
 
-  /**
-   * Local plugins configuration (auto-discovered from vibe-validate-local-plugins/)
-   * Default: { trust: 'sandbox', disable: [] }
-   */
   localPlugins: ExtractorCategoryConfigSchema.optional().default({
     trust: 'sandbox',
     disable: [],
   }),
 
-  /**
-   * External npm package extractors (explicit registration required)
-   * Default: []
-   */
   external: z.array(ExternalExtractorConfigSchema).optional().default([]),
 }).strict();
 
@@ -469,16 +457,7 @@ export const VibeValidateConfigSchema = z.object({
     concurrencyScope: 'directory',
   }),
 
-  /**
-   * Extractor plugins configuration (optional)
-   *
-   * Controls trust levels and selective disabling for extractors:
-   * - Built-in extractors (shipped with vibe-validate)
-   * - Local plugins (auto-discovered from vibe-validate-local-plugins/)
-   * - External npm packages (explicit registration required)
-   *
-   * Default: { builtins: { trust: 'full', disable: [] }, localPlugins: { trust: 'sandbox', disable: [] }, external: [] }
-   */
+  /** Extractor plugins configuration: accepted, but has no effect, see ExtractorsConfigSchema */
   extractors: ExtractorsConfigSchema.optional().default({
     builtins: { trust: 'full', disable: [] },
     localPlugins: { trust: 'sandbox', disable: [] },

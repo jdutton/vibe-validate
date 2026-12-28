@@ -260,8 +260,28 @@ describe('runDependencyCheck', () => {
     expect(result.duration).toBeGreaterThanOrEqual(0);
   });
 
+  it.each([
+    ['no package.json, whatever else is there', () => createLockFile(tempDir, 'npm'), {}, 'no-package-json'],
+    ['no package.json, with a configured package manager', () => {}, { packageManager: 'npm' as const }, 'no-package-json'],
+    ['a package.json without dependencies and no lock file', () => createPackageJson(tempDir, { dependencies: {} }), {}, 'no-lock-file'],
+    ['the same with a packageManager field', () => createPackageJson(tempDir, { packageManager: 'pnpm@8.6.0' }), {}, 'no-lock-file'],
+  ])('has nothing to check with %s', async (_what, arrange, config, skipReason) => {
+    arrange();
+    expect(await runDependencyCheck(tempDir, config, false)).toMatchObject({ skipped: true, skipReason });
+  });
+
+  it.each([
+    ['devDependencies', () => createPackageJson(tempDir, { devDependencies: { ms: '2.1.3' } })],
+    ['workspaces, whose members can have dependencies', () => createPackageJson(tempDir, { workspaces: ['packages/*'] })],
+    ['a pnpm workspace', () => { createPackageJson(tempDir); writeFileSync(join(tempDir, 'pnpm-workspace.yaml'), 'packages: []\n'); }],
+    ['a package.json that cannot be read', () => writeFileSync(join(tempDir, 'package.json'), '{')],
+  ])('fails without a lock file for %s', async (_what, arrange) => {
+    arrange();
+    expect(await runDependencyCheck(tempDir, {}, false)).toMatchObject({ passed: false, skipped: false });
+  });
+
   it('should fail when no package manager detected', async () => {
-    createPackageJson(tempDir);
+    createPackageJson(tempDir, { dependencies: { ms: '2.1.3' } });
 
     const result = await runDependencyCheck(tempDir, {}, false);
 
@@ -285,7 +305,8 @@ describe('runDependencyCheck', () => {
     expect(result.packageManager).toBe('bun');
   });
 
-  it('should fail when lock file missing for detected package manager', async () => {
+  it('should fail when only another package manager has a lock file', async () => {
+    createLockFile(tempDir, 'npm');
     createPackageJson(tempDir, {
       packageManager: 'pnpm@8.6.0',
     });
@@ -368,6 +389,33 @@ describe('runDependencyCheck', () => {
     );
 
     expect(result.command).toBe('npm ci --legacy-peer-deps');
+  });
+
+  it.each([
+    ['without a package.json', () => {}],
+    ['with a package.json that names no dependencies', () => createPackageJson(tempDir)],
+    ['without a lock file', () => createPackageJson(tempDir, { dependencies: { ms: '2.1.3' } })],
+    ["with another package manager's lock file only", () => { createPackageJson(tempDir, { packageManager: 'pnpm@8.6.0' }); createLockFile(tempDir, 'npm'); }],
+  ])('runs a configured command %s, and takes its exit code', async (_what, arrange) => {
+    arrange();
+    writeFileSync(join(tempDir, 'check.cjs'), "console.error('lock is stale'); process.exit(Number(process.argv[2]));");
+
+    expect(await runDependencyCheck(tempDir, { command: 'node check.cjs 0' }, false)).toMatchObject({ passed: true, skipped: false, command: 'node check.cjs 0' });
+    expect(await runDependencyCheck(tempDir, { command: 'node check.cjs 3' }, false)).toMatchObject({
+      passed: false, skipped: false, command: 'node check.cjs 3', error: 'Lock file verification failed: lock is stale',
+    });
+  });
+
+  it('says why when a configured command cannot start or fails silently', async () => {
+    writeFileSync(join(tempDir, 'silent.cjs'), 'process.exit(3);');
+    const missing = await runDependencyCheck(tempDir, { command: 'vv-no-such-tool --check' }, false);
+    expect(missing).toMatchObject({ passed: false, skipped: false, error: expect.stringContaining('vv-no-such-tool') });
+    expect(await runDependencyCheck(tempDir, { command: 'node silent.cjs' }, false)).toMatchObject({ error: 'Lock file verification failed: exit code 3' });
+  });
+
+  it('skips a configured command when VV_SKIP_DEPENDENCY_CHECK is set', async () => {
+    process.env.VV_SKIP_DEPENDENCY_CHECK = '1';
+    expect(await runDependencyCheck(tempDir, { command: 'vv-no-such-tool' }, false)).toMatchObject({ skipped: true, skipReason: 'env-var' });
   });
 
   it('should track duration of check', async () => {

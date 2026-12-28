@@ -58,9 +58,9 @@ vv history show <tree-hash>
 vv history show <tree-hash> --yaml
 ```
 
-### `vv snapshot` — current worktree snapshot with recovery hints
+### `vv snapshot` - snapshot the files as they are now
 
-When you just ran validation and want the most recent tree hash without scrolling, `vv snapshot` prints the current snapshot identifier along with ready-to-paste recovery commands. This is the fastest path after "I validated, then I did something bad."
+`vv snapshot` takes a snapshot of the current files and prints its hash with ready-to-paste recovery commands. Run it before something risky, not after: it does not show an earlier state. For that, use `vv history list`.
 
 ## Recover files
 
@@ -149,7 +149,7 @@ Be honest about the limits so you don't burn time looking for something that was
 - **Entries removed with `vv history prune`.** The files may still exist until `git gc` removes them, but you no longer have the list to find them. `git fsck --unreachable` lists such objects without names or dates.
 - **Runs that were killed.** The snapshot may exist without an entry in `vv history`.
 
-A note on temp files: `vv cleanup-temp` removes per-run scratch output under the system temp directory. It does **not** touch recorded results or git objects, so it has no effect on snapshots.
+A note on temp files: `vv cleanup-temp` removes saved command output in vv's temp folder. It does **not** touch recorded results or git objects, so it has no effect on snapshots.
 
 ## Troubleshooting
 

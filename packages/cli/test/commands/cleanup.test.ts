@@ -189,7 +189,7 @@ describe('cleanup command', () => {
 
       const command = env.program.commands.find(cmd => cmd.name() === 'cleanup-temp');
       const olderThanOption = command?.options.find(opt => opt.long === '--older-than');
-      expect(olderThanOption?.defaultValue).toBe('7');
+      expect(olderThanOption?.defaultValue).toBe(7);
     });
   });
 });

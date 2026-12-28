@@ -52,7 +52,7 @@ export function initCommand(program: Command): void {
     .option('--dry-run', 'Preview changes without writing files')
     .option('--setup-hooks', 'Install pre-commit hook')
     .option('--setup-workflow', 'Create GitHub Actions workflow')
-    .option('--fix-gitignore', 'Add state file to .gitignore')
+    .option('--fix-gitignore', 'No effect: vibe-validate writes no state file')
     .action(async (options) => {
       try {
         const cwd = process.cwd();
@@ -355,7 +355,6 @@ The \`init\` command sets up vibe-validate in your project by creating configura
 1. **Creates vibe-validate.config.yaml** in project root (required)
 2. **Optionally sets up pre-commit hooks** via Husky (with \`--setup-hooks\`)
 3. **Optionally creates GitHub Actions workflow** (with \`--setup-workflow\`)
-4. **Optionally updates .gitignore** to exclude validation state (with \`--fix-gitignore\`)
 
 ## Options
 
@@ -363,7 +362,7 @@ The \`init\` command sets up vibe-validate in your project by creating configura
   - Available: \`minimal\`, \`typescript-library\`, \`typescript-nodejs\`, \`typescript-react\`
 - \`--setup-hooks\` - Install Husky pre-commit hook
 - \`--setup-workflow\` - Generate GitHub Actions workflow
-- \`--fix-gitignore\` - Add validation state to .gitignore
+- \`--fix-gitignore\` - No effect: vibe-validate writes no state file
 - \`-f, --force\` - Overwrite existing config file
 
 ## Exit Codes
@@ -376,7 +375,6 @@ The \`init\` command sets up vibe-validate in your project by creating configura
 - \`vibe-validate.config.yaml\` (always created)
 - \`.husky/pre-commit\` (with \`--setup-hooks\`)
 - \`.github/workflows/validate.yml\` (with \`--setup-workflow\`)
-- \`.gitignore\` (with \`--fix-gitignore\`)
 
 ## Examples
 
@@ -388,7 +386,7 @@ vibe-validate init
 vibe-validate init --template typescript-nodejs --setup-workflow --setup-hooks
 
 # React project with all features
-vibe-validate init --template typescript-react --setup-workflow --setup-hooks --fix-gitignore
+vibe-validate init --template typescript-react --setup-workflow --setup-hooks
 
 # Overwrite existing config
 vibe-validate init --force --template typescript-library

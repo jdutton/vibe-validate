@@ -19,6 +19,7 @@ import {
   createPreCommitFixture,
   expectVerdict,
   markerSteps,
+  NPM_PROJECT,
   onePhase,
   phase,
   preCommitSettings,
@@ -46,9 +47,6 @@ const tieredConfig: ConfigBuilder = (cmd) => ({
   },
   hooks: { preCommit: { suite: 'commit' } },
 });
-
-/** Files a dependency lock check needs to reach its command. */
-const NPM_LOCK = { 'package-lock.json': '{}\n' };
 
 function parseDocument(stdout: string): Record<string, any> {
   return yaml.parse(stdout.replaceAll(/^---$/gm, '')) as Record<string, any>;
@@ -148,7 +146,7 @@ describe('vv validate on the ledger', { timeout: SCENARIO_TIMEOUT_MS }, () => {
         ...onePhase([step('p', cmd('p'))]),
         ci: { dependencyLockCheck: { runOn: 'validate', packageManager: 'npm', command: cmd('vv-deps', 'fail').replaceAll('"', '') } },
       }),
-      { files: NPM_LOCK },
+      { files: NPM_PROJECT },
     );
     const run = await fx.vv(['validate', '--yaml']);
     expect(run.exitCode, run.output).toBe(1);
@@ -222,10 +220,11 @@ describe('vv validate on the ledger', { timeout: SCENARIO_TIMEOUT_MS }, () => {
     breakSubmodule(fx, 'lib');
     const run = await fx.vv(['validate']);
     expect(run.exitCode, run.output).toBe(0);
-    expect(run.output).toMatch(/\(not recorded: the tree could not be hashed: .*not a git repository: .*nowhere/);
+    // Git 2.54 names what lib/.git points to, git 2.56 lib/.git itself
+    expect(run.output).toMatch(/\(not recorded: the tree could not be hashed: .*lib\//);
     const state = await fx.vv(['state']);
     expect(state.exitCode, state.output).toBe(1);
-    expect(state.output).toContain('nowhere');
+    expect(state.output).toMatch(/Failed to read validation state[\s\S]*lib\//);
   });
 
   it('a step that changes the tree costs its siblings their passes, not their failures', async () => {

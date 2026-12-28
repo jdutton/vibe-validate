@@ -55,6 +55,8 @@ export async function loadAndRegisterCommand(name: string, program: Command): Pr
       `Likely cause: the export was renamed or the registry's "fn" value has a typo.`,
     );
   }
+  // Commander 12 ignores surplus arguments; every command made from here on inherits this
+  program.allowExcessArguments(false);
   (fn as (p: Command) => void)(program);
 }
 
@@ -75,7 +77,8 @@ export async function loadAndRegisterAllCommands(program: Command): Promise<void
  *   - `one`:  a single registered command name appears in args — load only
  *     its module to keep startup fast.
  *
- * Precedence: version > help > known-command > all (fallback).
+ * Precedence: run > version > help > known-command > all (fallback). What
+ * follows `run` may be the version or help option of the command it runs.
  */
 export type LoadPlan =
   | { kind: 'none' }
@@ -83,6 +86,9 @@ export type LoadPlan =
   | { kind: 'one'; name: string };
 
 export function selectCommandsToLoad(cliArgs: readonly string[]): LoadPlan {
+  if (cliArgs.find((a) => !a.startsWith('-')) === 'run') {
+    return { kind: 'one', name: 'run' };
+  }
   if (cliArgs.includes('--version') || cliArgs.includes('-V')) {
     return { kind: 'none' };
   }

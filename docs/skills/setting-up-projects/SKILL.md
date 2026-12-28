@@ -140,13 +140,8 @@ validation:
       steps:
         - { name: test python, cwd: services/ml-engine, command: pytest }
         - { name: test rust, cwd: services/payments, command: cargo test }
-
-ci:
-  dependencyLockCheck:
-    runOn: disabled   # no Node lock file in this repository
 ```
 
-- **Turn off the dependency lock check if there is no Node lock file**, as above. Otherwise `vv pre-commit` fails with "No package manager detected".
 - **Use `cwd` instead of `cd` in the command.** It is relative to the root of the git repository, uses forward slashes on every system and must stay inside the repository. Without `cwd`, a step runs in the folder of the config file.
 - **Use `env` instead of `NAME=value command`**, which does not work on Windows. Quote the values.
 - **Ignore build output** (`target/`, `__pycache__/`, `.pytest_cache/`) in `.gitignore`. Files that are not ignored count as content, and passes are not recorded when a run changes them.
@@ -165,10 +160,10 @@ ci:
 ```
 
 - `pre-commit`: only for `vv pre-commit`. `validate`: for `vv validate` too.
-- It is skipped when no step has to run.
+- It is skipped when no step has to run, and, without a `command`, when there is nothing to check: no `package.json` at the top of the repository, or one without dependencies and without a lock file.
 - **It is a real install.** `npm ci` deletes and rebuilds `node_modules`, which also removes packages linked with `npm link`, and it may use the network.
 - Skip it once: `VV_SKIP_DEPENDENCY_CHECK=1 git commit`.
-- `command` replaces the install command, for example `npm ci --legacy-peer-deps`.
+- `command` replaces the install command, for example `npm ci --legacy-peer-deps`. It runs in any project, also without `package.json`: `uv lock --check` for Python, `npm ci --prefix app` for a Node project in a subfolder.
 
 ## Secret scanning
 
@@ -195,7 +190,7 @@ If gitleaks is not installed, vv warns and goes on with the other scanner. If no
 |---------|---------|
 | No configuration file found | Run `vv init`, or go to the folder that has `vibe-validate.config.yaml` |
 | Configuration invalid | `vv config --validate` lists all errors at once, each with its place in the file |
-| Dependency lock check failed, no package manager detected | The project has no Node lock file: set `ci.dependencyLockCheck.runOn: disabled` |
+| Dependency lock check failed, no package manager detected | `package.json` names dependencies, but there is no lock file. Commit one, or set `ci.dependencyLockCheck.runOn: disabled` |
 | Dependency lock check failed, lock file out of date | Run the normal install of your package manager and commit the lock file |
 | Workflow out of sync | `vv generate-workflow`, or `ci.disableWorkflowCheck: true` for one you maintain by hand |
 | Unknown suite | The message lists the declared ones |

@@ -9,6 +9,7 @@ import { getCliPath } from '../helpers/cli-execution-helpers.js';
 import {
   createFixture,
   lockPathsOf,
+  NPM_PROJECT,
   onePhase,
   phase,
   preCommitSettings,
@@ -51,7 +52,7 @@ const fixtures: Fixture[] = [];
 
 /** A fixture whose config is built with the command of a stubborn step. */
 function createStubborn(build: (command: string, cmd: Parameters<ConfigBuilder>[0]) => Record<string, unknown>): Fixture {
-  const fx = createFixture((cmd) => build(cmd('', '').replace('mark.cjs', STUBBORN), cmd), { files: { 'package-lock.json': '{}\n' } });
+  const fx = createFixture((cmd) => build(cmd('', '').replace('mark.cjs', STUBBORN), cmd), { files: NPM_PROJECT });
   writeFileSync(join(fx.markDir, STUBBORN), STUBBORN_SCRIPT);
   fixtures.push(fx);
   return fx;

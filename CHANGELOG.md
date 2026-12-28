@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking: YAML output.** Results have `verdict`, `suite` and `provenance`, and a step that did not run has no `command`, `exitCode` or `passed`. The summary of `state --yaml --verbose` goes to stderr, `history list --yaml` has no `result.summary`, and a skipped check in `doctor --yaml` has `passed: false`.
 
-- **Breaking: arguments are checked.** `validate`, `state` and `history prune` refuse arguments they do not know, and `--older-than`, `--limit` and `--wait-timeout` take whole numbers only.
+- **Breaking: arguments are checked.** Commands refuse options and arguments they do not know, and options that take a number accept whole numbers only. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it.
+
+- **Breaking: `doctor --yaml` exits 1 when a check failed**, as `doctor` does. It exited 0.
 
 - **Breaking: the API of `@vibe-validate/core`, `config`, `history` and `git`** changed with the new storage.
 
@@ -58,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A tree that is already covered is answered at once**, even while another run holds the lock.
 
 - **All mistakes in a configuration are reported at once.** Two steps with the same name are now one of them.
+
+- **`cleanup-temp` also deletes the saved output of `validate` and `pre-commit`**, but never that of a run that is still going on. It also works below `VV_TEMP_DIR`, deletes only what has a name that vibe-validate gives, and stops when one of its folders is a link.
 
 - **`doctor` fails when the recorded results cannot be read** or the working tree cannot be hashed.
 
@@ -76,6 +80,8 @@ False passes:
 - **A submodule whose state could not be read was left out without a word.** Nothing is cached now until it can be read.
 
 - **A run that had lost its lock, or never had it, recorded passes**, and could delete the lock of the run that took over. It now records only failures.
+
+- **`vibe-validate run` exited 0 without running the command** when an unknown option stood before it, or when the command had an option such as `--version`. It now exits 1 and names the unknown option; options after the command go to the command.
 
 - **`vibe-validate run` exited 0 when a signal ended the command**, for example when it ran out of memory. It now exits with 128 plus the signal number.
 
@@ -104,6 +110,14 @@ Other fixes:
 - **A hook no longer fails to start secretlint** with npm 11.21 on Windows in a pnpm project, and a scanner that could not run is not reported as a found secret.
 
 - **The dependency lock check works in a git hook** when the project has git dependencies.
+
+- **`pre-commit` works in projects without `package.json`**, such as Python, Go and Rust projects: the dependency lock check is skipped there, unless you set `ci.dependencyLockCheck.command`, for example to `uv lock --check`. When the check fails, it now names the install that updates the lock file and the setting that turns the check off.
+
+- **A git process that hangs while recorded results are read is stopped after 30 seconds without an answer**, and the read fails instead of waiting forever.
+
+- **`create-extractor` describes how to load the plugin it writes.** Its README showed settings that the configuration rejects.
+
+- **`snapshot` no longer suggests commands that replace your staged changes**, and says that git deletes snapshots after a while.
 
 ### Removed
 

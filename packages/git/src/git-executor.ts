@@ -20,7 +20,7 @@ import { stripGitEnv } from './git-env.js';
 /**
  * Standard options for git command execution
  */
-const GIT_TIMEOUT = 30000; // 30 seconds
+export const GIT_TIMEOUT = 30000; // 30 seconds
 
 export interface GitExecutionOptions {
   /**

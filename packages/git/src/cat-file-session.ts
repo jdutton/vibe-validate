@@ -17,6 +17,8 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 
+import { GIT_TIMEOUT } from './git-executor.js';
+
 /** One answer from `cat-file --batch`. */
 export type BatchResponse =
   | { kind: 'missing'; name: string }
@@ -212,7 +214,8 @@ class BatchStream {
  * Start one `git cat-file --batch` in the current directory.
  *
  * Requests may be pipelined; answers arrive in request order. A process that
- * exits or fails to spawn rejects every pending and later request.
+ * exits, fails to spawn or sends nothing for {@link GIT_TIMEOUT} while an answer
+ * or its exit is awaited rejects every pending and later request.
  *
  * @returns The session; callers must `close()` it
  */
@@ -236,6 +239,28 @@ export function openCatFileSession(): CatFileSession {
     failure ??= error;
     for (const waiter of pending.splice(0)) waiter.reject(failure);
   };
+  let closing = false;
+  let ended = false;
+  let timer: NodeJS.Timeout | undefined;
+  const stopTimer = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const settleExit = (code: number): void => {
+    ended = true;
+    stopTimer();
+    markExited(code);
+  };
+  /** Limit the silence from now on, unless it is limited already. */
+  const startTimer = (): void => {
+    if (ended) return;
+    timer ??= setTimeout(() => {
+      fail(new Error(`git cat-file --batch sent nothing for ${GIT_TIMEOUT / 1000} s`));
+      child.kill('SIGKILL');
+      // A process that git started can keep the pipe open, and then no close comes
+      settleExit(1);
+    }, GIT_TIMEOUT).unref();
+  };
   const stream = new BatchStream(
     () => pending[0]?.maxBytes,
     (response) => pending.shift()?.resolve(response),
@@ -243,23 +268,25 @@ export function openCatFileSession(): CatFileSession {
 
   child.stdout?.on('data', (chunk: Buffer) => {
     if (failure) return;
+    stopTimer();
     try {
       stream.push(chunk);
     } catch (error) {
       fail(error as Error);
       child.kill();
     }
+    if (pending.length > 0 || closing) startTimer();
   });
   child.stdin?.on('error', (error: Error) => fail(error));
   child.on('error', (error: Error) => {
     fail(error);
     // A process that never started emits no exit; close() must still settle.
-    markExited(1);
+    settleExit(1);
   });
   child.on('close', (code: number | null) => {
     const exitCode = code ?? 1;
     fail(new Error(`git cat-file --batch exited with code ${exitCode}`));
-    markExited(exitCode);
+    settleExit(exitCode);
   });
 
   return {
@@ -268,11 +295,14 @@ export function openCatFileSession(): CatFileSession {
       if (failure) return Promise.reject(failure);
       return new Promise<BatchResponse>((resolve, reject) => {
         pending.push({ maxBytes, resolve, reject });
+        startTimer();
         child.stdin?.write(`${name}\n`);
       });
     },
     close(): Promise<number> {
       if (child.stdin && !child.stdin.writableEnded) child.stdin.end();
+      closing = true;
+      startTimer();
       return exited;
     },
   };

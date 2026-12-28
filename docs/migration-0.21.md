@@ -79,6 +79,8 @@ exit "$rc"
 | Decides from `passed` in the result | Passed or failed | Also read `verdict`: `passed`, `failed` or `not-verified` |
 | Reads `state --yaml --verbose` | Summary and YAML both on stdout | YAML on stdout, summary on stderr |
 | Reads `result.summary` in `history list --yaml` | Present | Gone; read `verdict` |
+| Reads the exit code of `doctor --yaml` | `0` even when a check failed | `1` when a check failed, as without `--yaml` |
+| Passes an unknown option to `vibe-validate run`, or no command | Usage and `0`, nothing ran | An error and `1`. Options after the command still belong to the command |
 | Reads `doctor --yaml` | A skipped check had `passed: true` | `passed: false` and `skipped: true` |
 | Calls `history prune --older-than 90d` | Accepted | Refused; write `90` |
 | Reads `refs/notes/vibe-validate/validate` | Holds the history | Not written any more; use `vibe-validate history` or `state --yaml` |
@@ -168,12 +170,13 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 - A pass is valid only for the exact Node.js version, Bun version, platform and architecture it was recorded with. After a Node.js update, everything runs once more.
 - A step that did not run is never reported as passed. The last line of a run says `PASSED`, `FAILED` or `NOT VERIFIED`, and why passes were not recorded.
 - No pass is recorded when files changed during the run, with `--no-lock`, or when the wait for another run took too long. Failures are recorded.
-- `validate` and `state` refuse arguments they do not know. In npm scripts, options need the `--` shown above.
+- Commands refuse options and arguments they do not know. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it. In npm scripts, options need the `--` shown above.
 - Ctrl-C, SIGTERM and a closed terminal stop the running steps. vibe-validate then exits with `130`, `143` or `129`.
 
 ### Committing
 
 - `pre-commit` waits up to 300 seconds for another run, as `validate` does. It used to wait 30.
+- The dependency lock check of `pre-commit` is skipped in a repository that has no `package.json`, or no lock file and no dependencies. It used to fail there. A command set in `ci.dependencyLockCheck.command` runs in every repository.
 - `pre-commit` runs the suite in `hooks.preCommit.suite`. It prints "Safe to commit." only when that suite passed and git would commit exactly the content that was checked. Stage your changes first. A missing "Safe to commit." does not change the exit code.
 - Secret scanning covers staged files that it used to miss, for instance files above a configuration in a subfolder. A commit is refused when no scanner can read a staged file. See [secret scanning](secret-scanning.md).
 
@@ -185,6 +188,7 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 ### Commands
 
 - `vibe-validate run` caches a pass only when the command left the working tree unchanged, and never caches a command that itself starts vibe-validate.
+- `vibe-validate cleanup-temp` also deletes the output of `validate` and `pre-commit`, and works below `VV_TEMP_DIR` when that is set. An empty `VV_TEMP_DIR` counts as not set.
 - `vibe-validate cleanup` uses the default branch of the remote, whatever its name. Branches merged into a default branch that is not `main` are now deleted, and that default branch itself never is.
 - `history prune` refuses `--older-than` together with `--all` or `--run`. It used to ignore the number and delete everything.
 - `doctor` fails when the recorded results cannot be read, and names CI lines that validate without the suite in `ci.suite`.
@@ -192,6 +196,10 @@ The [configuration reference](skills/setting-up-projects/configuration-reference
 ## Changes to the packages
 
 You need this only if your own code imports `@vibe-validate/*`.
+
+### @vibe-validate/cli
+
+The package has no main entry any more. The old one pointed to a file that was never published, so importing it always failed.
 
 ### @vibe-validate/config
 

@@ -78,7 +78,6 @@ Initialize vibe-validate configuration
 Creates vibe-validate.config.yaml in project root
 Optionally sets up pre-commit hooks
 Optionally creates GitHub Actions workflow
-Optionally updates .gitignore
 
 **Exit codes:**
 
@@ -90,7 +89,6 @@ Optionally updates .gitignore
 - vibe-validate.config.yaml (always)
 - .husky/pre-commit (with --setup-hooks)
 - .github/workflows/validate.yml (with --setup-workflow)
-- Updates .gitignore (with --fix-gitignore)
 
 **Options:**
 
@@ -99,7 +97,7 @@ Optionally updates .gitignore
 - `--dry-run` - Preview changes without writing files
 - `--setup-hooks` - Install pre-commit hook
 - `--setup-workflow` - Create GitHub Actions workflow
-- `--fix-gitignore` - Add state file to .gitignore
+- `--fix-gitignore` - No effect: vibe-validate writes no state file
 
 **Examples:**
 
@@ -298,7 +296,7 @@ Clean up old temporary output files
 
 **Options:**
 
-- `--older-than <days>` - Delete files older than N days
+- `--older-than <days>` - Delete output older than N days (default: 7)
 - `--all` - Delete all temp files regardless of age
 - `--dry-run` - Show what would be deleted without actually deleting
 - `--yaml` - Output YAML only (no human-friendly display)
@@ -359,7 +357,7 @@ Can check if workflow is in sync with config
 - `--check` - Check if workflow is in sync with config (exit 0 if in sync, 1 if not)
 - `--dry-run` - Show generated workflow without writing to file
 - `--coverage` - Enable coverage reporting (Codecov)
-- `--node-versions <versions>` - Node.js versions to test (comma-separated, default: "20,22")
+- `--node-versions <versions>` - Node.js versions to test (comma-separated, default: ci.nodeVersions, else the version in package.json engines, else 22)
 - `--os <systems>` - Operating systems to test (comma-separated, default: "ubuntu-latest")
 - `--fail-fast` - Fail fast in matrix strategy (default: false)
 
@@ -505,7 +503,7 @@ Run a command and extract LLM-friendly errors (with smart caching). Spawned step
 
 - `--check` - Check if cached result exists without executing
 - `--force` - Force execution and update cache (bypass cache read)
-- `--cwd <directory>` - Working directory relative to git root (default: git root)
+- `--cwd <directory>` - Run in this folder, given relative to the git root (default: the current folder)
 - `--head <lines>` - Display first N lines of output after YAML (on stderr)
 - `--tail <lines>` - Display last N lines of output after YAML (on stderr)
 - `--verbose` - Display all output after YAML (on stderr)

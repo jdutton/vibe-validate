@@ -18,7 +18,7 @@ export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 /**
  * Skip reasons for dependency check
  */
-export type SkipReason = 'env-var' | 'no-lock-file';
+export type SkipReason = 'env-var' | 'no-package-json' | 'no-lock-file';
 
 /**
  * Result of dependency lock file check
@@ -39,6 +39,9 @@ export interface DependencyCheckResult {
   /** Duration of check in milliseconds */
   duration: number;
 }
+
+const PACKAGE_JSON = 'package.json';
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'workspaces'];
 
 /**
  * Lock file names for each package manager
@@ -87,7 +90,7 @@ export function detectPackageManager(
   }
 
   // 2. Check package.json packageManager field
-  const packageJsonPath = join(gitRoot, 'package.json');
+  const packageJsonPath = join(gitRoot, PACKAGE_JSON);
   if (existsSync(packageJsonPath)) {
     try {
       const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
@@ -111,6 +114,30 @@ export function detectPackageManager(
   }
 
   return null;
+}
+
+/** Whether a lock file is needed: the package or a member of its workspace may have dependencies, or it cannot be read. */
+function mayHaveDependencies(gitRoot: string): boolean {
+  if (existsSync(join(gitRoot, 'pnpm-workspace.yaml'))) return true;
+  try {
+    const packageJson = JSON.parse(readFileSync(join(gitRoot, PACKAGE_JSON), 'utf8'));
+    return DEPENDENCY_FIELDS.some((field) => Object.keys(packageJson[field] ?? {}).length > 0);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Why there is nothing to check, if so
+ *
+ * @param gitRoot - Git repository root path
+ * @param command - The configured command, which can check any kind of lock file
+ */
+export function nothingToCheck(gitRoot: string, command?: string): Exclude<SkipReason, 'env-var'> | undefined {
+  if (command) return undefined;
+  if (!existsSync(join(gitRoot, PACKAGE_JSON))) return 'no-package-json';
+  const hasLockFile = Object.values(LOCK_FILES).flat().some((file) => existsSync(join(gitRoot, file)));
+  return hasLockFile || mayHaveDependencies(gitRoot) ? undefined : 'no-lock-file';
 }
 
 /**
@@ -165,11 +192,13 @@ export function buildInstallCommand(
  *
  * Skip conditions:
  * - VV_SKIP_DEPENDENCY_CHECK env var is set
+ * - There is no package.json at the git root, and no command is configured
+ * - There is no lock file, package.json names no dependencies, and no command is configured
  *
  * @param gitRoot - Git repository root path
  * @param config - Configuration object
  * @param config.packageManager - Optional package manager override
- * @param config.command - Optional custom verification command
+ * @param config.command - Optional custom verification command; it needs neither package.json nor a package manager
  * @param verbose - Enable verbose output
  * @param env - The package manager's environment; it may work on other repositories
  * @returns Dependency check result
@@ -198,19 +227,19 @@ export async function runDependencyCheck(
 ): Promise<DependencyCheckResult> {
   const startTime = Date.now();
 
-  // Check for skip env var
-  if (process.env.VV_SKIP_DEPENDENCY_CHECK) {
+  const skipReason = process.env.VV_SKIP_DEPENDENCY_CHECK ? 'env-var' : nothingToCheck(gitRoot, config.command);
+  if (skipReason) {
     return {
       passed: true,
       skipped: true,
-      skipReason: 'env-var',
+      skipReason,
       duration: Date.now() - startTime,
     };
   }
 
   // Detect package manager
-  const packageManager = detectPackageManager(gitRoot, config.packageManager);
-  if (!packageManager) {
+  const packageManager = detectPackageManager(gitRoot, config.packageManager) ?? undefined;
+  if (!packageManager && !config.command) {
     return {
       passed: false,
       skipped: false,
@@ -220,8 +249,7 @@ export async function runDependencyCheck(
   }
 
   // Verify lock file exists (check all variants, e.g. bun.lock and bun.lockb)
-  const lockFile = LOCK_FILES[packageManager].map(f => join(gitRoot, f)).find(f => existsSync(f));
-  if (!lockFile) {
+  if (packageManager && !config.command && !LOCK_FILES[packageManager].some(f => existsSync(join(gitRoot, f)))) {
     return {
       passed: false,
       skipped: false,
@@ -232,7 +260,8 @@ export async function runDependencyCheck(
   }
 
   // Build and execute install command
-  const commandArray = buildInstallCommand(packageManager, config.command);
+  // Without a package manager there is a configured command, which replaces that of npm
+  const commandArray = buildInstallCommand(packageManager ?? 'npm', config.command);
   const commandString = commandArray.join(' ');
 
   if (verbose) {
@@ -260,12 +289,11 @@ export async function runDependencyCheck(
     };
   }
 
-  // Command failed - lock file out of sync
-  const stderr = typeof result.stderr === 'string' ? result.stderr : result.stderr.toString();
+  const cause = result.stderr.toString().trim() || (result.error?.message ?? `exit code ${result.status}`);
   return {
     passed: false,
     skipped: false,
-    error: `Lock file verification failed: ${stderr.trim()}`,
+    error: `Lock file verification failed: ${cause}`,
     packageManager,
     command: commandString,
     duration,

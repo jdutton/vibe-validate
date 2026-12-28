@@ -73,6 +73,11 @@ describe('getTempDir', () => {
     expect(dirname(dir)).toBe(join(privateTempRootPath(), 'runs'));
   });
 
+  it('should take an empty VV_TEMP_DIR for one that is not set', () => {
+    vi.stubEnv('VV_TEMP_DIR', '');
+    expect(dirname(getTempDir('runs'))).toBe(join(privateTempRootPath(), 'runs'));
+  });
+
   it('should use VV_TEMP_DIR as given when set', async () => {
     // A link: the user's own choice is not checked
     const target = plantDirectoryLink(join(tempRoot, 'chosen'), join(tempRoot, 'link-target'));

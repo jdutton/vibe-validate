@@ -210,8 +210,7 @@ function showComprehensiveHelp(program: Command): void {
       whatItDoes: [
         'Creates vibe-validate.config.yaml in project root',
         'Optionally sets up pre-commit hooks',
-        'Optionally creates GitHub Actions workflow',
-        'Optionally updates .gitignore'
+        'Optionally creates GitHub Actions workflow'
       ],
       exitCodes: {
         0: 'Configuration created successfully',
@@ -220,8 +219,7 @@ function showComprehensiveHelp(program: Command): void {
       creates: [
         'vibe-validate.config.yaml (always)',
         '.husky/pre-commit (with --setup-hooks)',
-        '.github/workflows/validate.yml (with --setup-workflow)',
-        'Updates .gitignore (with --fix-gitignore)'
+        '.github/workflows/validate.yml (with --setup-workflow)'
       ],
       examples: [
         'vibe-validate init  # Uses minimal template',

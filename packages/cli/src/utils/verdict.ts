@@ -104,9 +104,14 @@ export function executedVerdict(run: Pick<ValidationResult, 'passed' | 'phases'>
 
 /** What a failure may owe to another run beside it: both use the same files, such as a coverage directory. */
 export function describeInterference(outcome: Outcome, notRecorded: readonly NotRecorded[] = []): string | undefined {
-  const anotherRan = notRecorded.some((entry) => entry.reason === 'unlocked' && entry.heldByAnother);
-  if (!anotherRan || outcome.kind !== 'executed' || verdictOf(outcome) !== 'failed') return undefined;
-  return 'Another run was active while these steps ran and may have caused the failure.';
+  if (outcome.kind !== 'executed' || verdictOf(outcome) !== 'failed') return undefined;
+  if (notRecorded.some((entry) => entry.reason === 'unlocked' && entry.heldByAnother)) {
+    return 'Another run held the lock when these steps started and may have caused the failure.';
+  }
+  if (notRecorded.some(({ reason }) => reason === 'lock-lost')) {
+    return 'This run lost its lock while these steps ran, so another run may have started beside it and caused the failure.';
+  }
+  return undefined;
 }
 
 export function verdictOf(outcome: Outcome): Verdict {

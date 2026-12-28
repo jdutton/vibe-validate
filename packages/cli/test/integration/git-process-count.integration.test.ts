@@ -32,12 +32,15 @@ async function gitCommandsOf(fx: Fixture, args: string[]): Promise<string[]> {
   const traces = makeTempDir('vv-git-trace-');
   const run = await fx.vv(args, { env: { GIT_TRACE2_EVENT: traces, GIT_TRACE2_PARENT_SID: undefined } });
   expect(run.exitCode, run.output).toBe(0);
-  return readdirSync(traces)
+  const commands = readdirSync(traces)
     .flatMap((file) => readFileSync(join(traces, file), 'utf8').split('\n').filter((line) => line.includes('"event":"start"')))
     .map((line) => JSON.parse(line) as { sid: string; time: string; argv: string[] })
     .filter(({ sid }) => !sid.includes('/'))
     .toSorted((a, b) => a.time.localeCompare(b.time))
     .map(({ argv }) => argv.slice(1).join(' '));
+  // Every command hashes the tree; without that the trace says nothing
+  expect(commands, run.output).toContain('write-tree');
+  return commands;
 }
 
 function expectAtMost(commands: string[], bound: { processes: number; hashes: number }): void {

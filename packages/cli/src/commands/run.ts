@@ -40,81 +40,28 @@ import { runCacheKeyFor, startsVibeValidate } from '../utils/run-cache-key.js';
 import { parseRunCacheNote } from '../utils/run-cache-note.js';
 import { getRunOutputDir, ensureDir } from '../utils/temp-files.js';
 import { hasVerdictLine } from '../utils/verdict.js';
+import { parseWholeNumber } from '../utils/whole-number.js';
 
 const NOT_IN_GIT_REPO_ERROR = 'Not in a git repository';
 
 export function runCommand(program: Command): void {
   program
+    .enablePositionalOptions() // passThroughOptions needs it
     .command('run')
     .description('Run a command and extract LLM-friendly errors (with smart caching). Spawned steps run with GIT_* env vars stripped to prevent parent-repo corruption when invoked as a git hook (see docs/skills/vibe-validate/git-hook-safety.md).')
     .argument('<command...>', 'Command to execute (multiple words supported)')
     .option('--check', 'Check if cached result exists without executing')
     .option('--force', 'Force execution and update cache (bypass cache read)')
-    .option('--cwd <directory>', 'Working directory relative to git root (default: git root)')
-    .option('--head <lines>', 'Display first N lines of output after YAML (on stderr)', Number.parseInt)
-    .option('--tail <lines>', 'Display last N lines of output after YAML (on stderr)', Number.parseInt)
+    .option('--cwd <directory>', 'Run in this folder, given relative to the git root (default: the current folder)')
+    .option('--head <lines>', 'Display first N lines of output after YAML (on stderr)', parseWholeNumber)
+    .option('--tail <lines>', 'Display last N lines of output after YAML (on stderr)', parseWholeNumber)
     .option('--verbose', 'Display all output after YAML (on stderr)')
-    .helpOption(false) // Disable automatic help to avoid conflicts with commands that use --help
-    .allowUnknownOption() // Allow unknown options in the command
+    .passThroughOptions() // Options after the command belong to the command
+    .addHelpText('after', () => runExamples())
     // eslint-disable-next-line sonarjs/cognitive-complexity -- Complex command handling logic, refactoring would reduce readability
-    .action(async (commandParts: string[], options: { check?: boolean; force?: boolean; cwd?: string; head?: number; tail?: number; verbose?: boolean }) => inRepository(async () => {
-      // WORKAROUND: Commander.js with allowUnknownOption() strips ALL options from commandParts
-      // Parse directly from process.argv to get the actual command with our options parsed correctly
-      const argv = process.argv;
-      const runIndex = argv.findIndex(arg => arg === 'run' || arg.endsWith('/vv') || arg.endsWith('/vibe-validate'));
-
-      let actualOptions: typeof options;
-      let commandString: string;
-
-      if (runIndex === -1) {
-        // Test environment or non-standard invocation - fallback to Commander's parsing
-        actualOptions = options;
-        commandString = commandParts.join(' ');
-      } else {
-        // Real CLI environment - manually parse argv to get correct options
-        actualOptions = {};
-        const actualCommand: string[] = [];
-
-        let i = runIndex + 1;
-        while (i < argv.length) {
-          const arg = argv[i];
-
-          if (arg === '--verbose') {
-            actualOptions.verbose = true;
-            i++;
-          } else if (arg === '--check') {
-            actualOptions.check = true;
-            i++;
-          } else if (arg === '--force') {
-            actualOptions.force = true;
-            i++;
-          } else if (arg === '--cwd' && i + 1 < argv.length) {
-            actualOptions.cwd = argv[i + 1];
-            i += 2;
-          } else if (arg === '--head' && i + 1 < argv.length) {
-            actualOptions.head = Number.parseInt(argv[i + 1], 10);
-            i += 2;
-          } else if (arg === '--tail' && i + 1 < argv.length) {
-            actualOptions.tail = Number.parseInt(argv[i + 1], 10);
-            i += 2;
-          } else {
-            // Not a known option - rest is the command
-            actualCommand.push(...argv.slice(i));
-            break;
-          }
-        }
-
-        commandString = actualCommand.join(' ');
-      }
-
-      // If command is empty or starts with a flag (like --help), show help for run command
-      // This handles cases like: vv run --help, vv run --verbose --help, vv run --help bob
-      const trimmedCommand = commandString.trim();
-      if (!trimmedCommand || trimmedCommand.startsWith('-')) {
-        // No command or command starts with a flag - show run command help
-        showRunHelp();
-        process.exit(0);
-      }
+    .action(async (commandParts: string[], options: { check?: boolean; force?: boolean; cwd?: string; head?: number; tail?: number; verbose?: boolean }, command: Command) => inRepository(async () => {
+      const commandString = commandParts.join(' ');
+      if (!commandString.trim()) command.error('error: the command is empty');
 
       // Pass-through mode: when running inside another vibe-validate command
       // (parent set VV_PARENT_CONTEXT with capturing=true), we just exec the
@@ -130,7 +77,7 @@ export function runCommand(program: Command): void {
       if (parent?.capturing) {
         let passThroughExitCode: number;
         try {
-          passThroughExitCode = await stoppingOnSignals(() => executePassThrough(commandString, parent, actualOptions.cwd));
+          passThroughExitCode = await stoppingOnSignals(() => executePassThrough(commandString, parent, options.cwd));
         } catch (error) {
           console.error(error instanceof Error ? error.message : String(error));
           process.exit(1);
@@ -147,13 +94,13 @@ export function runCommand(program: Command): void {
 
         // Set VV_FORCE_EXECUTION environment variable when --force flag is present
         // This propagates the force flag to nested vv run commands naturally
-        if (actualOptions.force) {
+        if (options.force) {
           process.env.VV_FORCE_EXECUTION = '1';
         }
 
         // Handle --check flag (cache status check only)
-        if (actualOptions.check) {
-          const cachedResult = await tryGetCachedResult(findCacheSlot(await hashTree(), commandString, actualOptions.cwd));
+        if (options.check) {
+          const cachedResult = await tryGetCachedResult(findCacheSlot(await hashTree(), commandString, options.cwd));
           if (cachedResult) {
             // Cache hit - output cached result and exit with code 0
             process.stdout.write('---\n');
@@ -173,16 +120,16 @@ export function runCommand(program: Command): void {
         let context: RunContext = { preamble: '', stderr: '' };
 
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || is correct here: force flag can be explicitly false, and we need to check env var as fallback
-        const shouldForce = actualOptions.force || process.env.VV_FORCE_EXECUTION === '1';
+        const shouldForce = options.force || process.env.VV_FORCE_EXECUTION === '1';
         // Hashed before the command runs: the lookup, the store, the removal and the result all name this tree
         const tree = await hashTree();
-        const slot = findCacheSlot(tree, commandString, actualOptions.cwd);
+        const slot = findCacheSlot(tree, commandString, options.cwd);
         // Try cache first (a forced run skips it)
         const cachedResult = shouldForce ? null : await tryGetCachedResult(slot);
         if (cachedResult) {
           result = cachedResult;
         } else {
-          const executeResult = await stoppingOnSignals(() => executeAndExtract(commandString, tree?.hash ?? `nogit-${Date.now()}`, actualOptions.cwd));
+          const executeResult = await stoppingOnSignals(() => executeAndExtract(commandString, tree?.hash ?? `nogit-${Date.now()}`, options.cwd));
           result = executeResult.result;
           context = executeResult.context;
 
@@ -211,7 +158,7 @@ export function runCommand(program: Command): void {
 
         // Check if additional output will be displayed (for displayCommandOutput)
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || to check truthy values (0 is falsy, which is correct)
-        const willDisplayOutput = !!(actualOptions.head || actualOptions.tail || actualOptions.verbose);
+        const willDisplayOutput = !!(options.head || options.tail || options.verbose);
 
         // Flush stdout to guarantee all YAML is written before any stderr
         // This prevents interleaving when streams are combined with 2>&1
@@ -235,7 +182,7 @@ export function runCommand(program: Command): void {
         if (willDisplayOutput) {
           const outputLines = context.combinedLines ?? await readSavedOutput(result);
           if (outputLines) {
-            displayCommandOutput(outputLines, actualOptions);
+            displayCommandOutput(outputLines, options);
           } else if (cachedResult) {
             process.stderr.write('No saved output to show for this cached result. Use --force to run the command again.\n');
           }
@@ -861,7 +808,7 @@ $ vibe-validate run --cwd packages/cli "npm test"
 # Cache keys include working directory for correct cache hits
 \`\`\`
 
-**NEW in v0.17.0**: The \`--cwd\` flag allows running commands in subdirectories while maintaining consistent cache behavior. Paths are relative to git root, ensuring cache hits regardless of where you invoke the command.
+The path is relative to the git root, wherever you start vibe-validate. Without \`--cwd\` the command runs in the current folder.
 
 ### Cache Storage
 
@@ -1087,28 +1034,9 @@ extraction:
 `);
 }
 
-/**
- * Show help for the run command
- */
-function showRunHelp(): void {
+function runExamples(): string {
   const cmd = getCommandName();
-  console.log(`
-Usage: ${cmd} run [options] <command...>
-
-Run a command and extract LLM-friendly errors (with smart caching)
-
-Arguments:
-  command...  Command to execute (multiple words supported)
-
-Options:
-  --check             Check if cached result exists without executing
-  --force             Force execution and update cache (bypass cache read)
-  --cwd <directory>   Working directory relative to git root (default: git root)
-  --head <lines>      Display first N lines of output after YAML (on stderr)
-  --tail <lines>      Display last N lines of output after YAML (on stderr)
-  --verbose           Display all output after YAML (on stderr)
-  -h, --help          Display this help message
-
+  return `
 Examples:
   ${cmd} run pytest tests/ --cov=src          # Python
   ${cmd} run cargo test --all-features         # Rust
@@ -1117,8 +1045,7 @@ Examples:
   ${cmd} run --cwd packages/cli npm test      # Run in subdirectory
   ${cmd} run --verbose npm test                # With output display
 
-For detailed documentation, use: ${cmd} run --help --verbose
-  `.trim());
+For detailed documentation, use: ${cmd} run --help --verbose`;
 }
 
 /**

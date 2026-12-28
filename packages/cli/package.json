@@ -3,17 +3,11 @@
   "version": "0.20.2",
   "description": "Command-line interface for vibe-validate validation framework",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
   "bin": {
     "vibe-validate": "./dist/bin/vibe-validate",
     "vv": "./dist/bin/vv"
   },
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
     "./package.json": "./package.json"
   },
   "files": [

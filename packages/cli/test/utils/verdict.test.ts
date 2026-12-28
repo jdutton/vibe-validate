@@ -11,6 +11,7 @@ import {
   checkExitCodeFor,
   describeCommit,
   describeCoverage,
+  describeInterference,
   describeUncovered,
   executedVerdict,
   exitCodeFor,
@@ -306,5 +307,19 @@ describe('describeUncovered', () => {
   it('an unknown submodule map is not described as a failure', () => {
     const request = createRequest('default', createTreeHash({ submodules: 'unknown' }));
     expect(outcomeFor(ALL_PASSED, request)).toMatchObject({ kind: 'uncovered', recordedFailure: false });
+  });
+});
+
+describe('describeInterference', () => {
+  it.each<[string, Outcome, NotRecorded, RegExp | undefined]>([
+    ['another run held the lock', EXECUTED_FAIL, { reason: 'unlocked', why: 'held', heldByAnother: true }, /^Another run held the lock when these steps started and may have caused the failure\.$/],
+    ['the lock was lost', EXECUTED_FAIL, { reason: 'lock-lost' }, /^This run lost its lock while these steps ran, so another run may have started beside it and caused the failure\.$/],
+    ['the lock could not be taken for another reason', EXECUTED_FAIL, { reason: 'unlocked', why: 'no folder' }, undefined],
+    ['nobody looked for another run', EXECUTED_FAIL, { reason: 'no-lock' }, undefined],
+    ['the run passed', EXECUTED_PASS, { reason: 'lock-lost' }, undefined],
+  ])('when %s', (_what, outcome, entry, expected) => {
+    const text = describeInterference(outcome, [entry]);
+    if (expected) expect(text).toMatch(expected);
+    else expect(text).toBeUndefined();
   });
 });

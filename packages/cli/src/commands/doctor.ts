@@ -21,7 +21,7 @@ import {
   isGitRepository,
   verifyRef
 } from '@vibe-validate/git';
-import { getLatestVersion, getToolVersion } from '@vibe-validate/utils';
+import { getLatestVersion, getToolVersion, nothingToCheck } from '@vibe-validate/utils';
 import { type Command } from 'commander';
 import * as semver from 'semver';
 
@@ -39,6 +39,7 @@ import {
 } from '../utils/package-manager-commands.js';
 import { detectSecretScanningTools, selectToolsToRun } from '../utils/secret-scanning.js';
 import { formatTemplateList } from '../utils/template-discovery.js';
+import { SKIP_REASONS } from '../utils/validate-workflow.js';
 import { outputYamlDocument } from '../utils/yaml-output.js';
 
 import { checkSync, ciConfigToWorkflowOptions } from './generate-workflow.js';
@@ -500,7 +501,7 @@ function checkPreCommitHook(config: VibeValidateConfig | null): DoctorCheckResul
       name: CHECK_PRE_COMMIT_HOOK,
       passed: false,
       message: 'Pre-commit hook not installed',
-      suggestion: `Manual: npx husky init && echo "${cmd} pre-commit" > .husky/pre-commit\n   💡 Or run: ${cmd} init --setup-hooks\n   💡 Or disable: set hooks.preCommit.enabled=false in config`,
+      suggestion: `Manual: npx husky init && echo "${expectedCommand}" > .husky/pre-commit\n   💡 Or run: ${cmd} init --setup-hooks\n   💡 Or disable: set hooks.preCommit.enabled=false in config`,
     };
   }
 
@@ -924,10 +925,13 @@ function checkSecretScanning(config: VibeValidateConfig): DoctorCheckResult {
 /**
  * Check if dependency lock check is configured
  */
-function checkDependencyLockCheck(config: VibeValidateConfig): DoctorCheckResult {
+function checkDependencyLockCheck(config: VibeValidateConfig, gitRoot: string | null): DoctorCheckResult {
   const depCheckConfig = config.ci?.dependencyLockCheck;
 
   if (depCheckConfig?.runOn === undefined) {
+    const reason = gitRoot === null ? undefined : nothingToCheck(gitRoot, depCheckConfig?.command);
+    if (reason) return skipped(CHECK_DEPENDENCY_LOCK_CHECK, SKIP_REASONS[reason]);
+
     return {
       name: CHECK_DEPENDENCY_LOCK_CHECK,
       passed: false,
@@ -1033,7 +1037,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     // Without a config file the hook is still expected; an invalid one may have disabled it
     loaded.filePath ? withConfig(CHECK_PRE_COMMIT_HOOK, checkPreCommitHook) : checkPreCommitHook(null),
     withConfig(CHECK_PRE_COMMIT_SECRET_SCANNING, checkSecretScanning),
-    withConfig(CHECK_DEPENDENCY_LOCK_CHECK, checkDependencyLockCheck),
+    withConfig(CHECK_DEPENDENCY_LOCK_CHECK, (usable) => checkDependencyLockCheck(usable, gitRoot)),
     checkParentContext(),
     checkGitignoreStateFile(),
     checkValidationState(),
@@ -1130,7 +1134,6 @@ function displayDoctorResults(result: DoctorResult): void {
     if (!result.verboseMode) {
       console.log('   (Use --verbose to see all checks including passing ones)');
     }
-    process.exit(1);
   }
 }
 
@@ -1144,8 +1147,9 @@ export function doctorCommand(program: Command): void {
     .option('--yaml', 'Output YAML only (no human-friendly display)')
     .option('-v, --verbose', 'Show every check, not only failing ones and ones with a recommendation')
     .action(async (options: { yaml?: boolean; verbose?: boolean }) => {
+      let result: DoctorResult;
       try {
-        const result = await runDoctor({ verbose: options.verbose === true });
+        result = await runDoctor({ verbose: options.verbose === true });
 
         if (options.yaml) {
           await outputYamlDocument(result);
@@ -1157,6 +1161,7 @@ export function doctorCommand(program: Command): void {
         console.error(error instanceof Error ? error.message : String(error));
         process.exit(1);
       }
+      if (!result.allPassed) process.exit(1);
     });
 }
 

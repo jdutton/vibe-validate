@@ -12,7 +12,7 @@ import type { ValidationPhase, ValidationResult } from '@vibe-validate/core';
 import { findFailedStepResult, isOwnStepFailure, runValidation, stoppingOnSignals } from '@vibe-validate/core';
 import { getRepositoryRoot, stripGitEnv } from '@vibe-validate/git';
 import { checkLedgerHealth, cleanupOldRefs } from '@vibe-validate/history';
-import { runDependencyCheck } from '@vibe-validate/utils';
+import { runDependencyCheck, type DependencyCheckResult, type SkipReason } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import { stringify as yamlStringify } from 'yaml';
 
@@ -22,6 +22,7 @@ import { detectFlakiness } from './flakiness-detector.js';
 import { formatWorktreeDisplay } from './format-worktree.js';
 import { askLedger, hashWorkingTree, isHashed, type LedgerAnswer, type WorkingTree } from './ledger-answer.js';
 import { createPerfTimer } from './logger.js';
+import { getInstallCommandUnfrozen } from './package-manager-commands.js';
 import { createRunId, recordRun } from './record-run.js';
 import { buildResultDocument } from './result-document.js';
 import { buildRetryPlan } from './retry-plan.js';
@@ -88,28 +89,37 @@ function shouldRunDependencyCheck(
 /**
  * Display dependency check failure error
  *
- * @param error - Error message from dependency check
- * @param command - Command that was run
+ * @param customCommand - The configured command, if that is what failed
  * @internal
  */
-function displayDependencyCheckFailure(error: string | undefined, command: string | undefined): void {
+function displayDependencyCheckFailure({ error, packageManager = 'npm' }: DependencyCheckResult, customCommand?: string): void {
   console.error(chalk.red('❌ Dependency lock check failed'));
   if (error) {
     console.error(chalk.yellow(error));
   }
   console.error(chalk.yellow('\n💡 To fix:'));
-  console.error(chalk.gray(`   1. Run: ${command ?? 'npm install'}`));
+  const update = customCommand
+    ? `Update the lock file. This check failed: ${customCommand}`
+    : `Run: ${getInstallCommandUnfrozen(packageManager)}`;
+  console.error(chalk.gray(`   1. ${update}`));
   console.error(chalk.gray('   2. Commit the updated lock file'));
   console.error(chalk.gray('   3. Try again'));
   console.error(chalk.yellow('\n⚠️  To skip temporarily: VV_SKIP_DEPENDENCY_CHECK=1'));
+  console.error(chalk.yellow('   To turn the check off: ci.dependencyLockCheck.runOn: disabled in vibe-validate.config.yaml'));
 }
+
+export const SKIP_REASONS: Record<SkipReason, string> = {
+  'env-var': 'VV_SKIP_DEPENDENCY_CHECK set',
+  'no-package-json': 'no package.json at the top level of the repository',
+  'no-lock-file': 'no lock file, and package.json names no dependencies',
+};
 
 /**
  * Run dependency lock file check before validation
  *
  * @param config - Vibe validate configuration
  * @param verbose - Whether verbose output is enabled
- * @returns Whether it failed, or `VV_SKIP_DEPENDENCY_CHECK` skipped it
+ * @returns `done` only when the package manager was asked and agreed
  * @internal
  */
 async function runDependencyLockCheck(
@@ -124,7 +134,7 @@ async function runDependencyLockCheck(
     if (verbose) {
       console.warn(chalk.yellow(`⚠️  Could not get repository root - dependency check skipped: ${errorMsg}`));
     }
-    return 'done';
+    return 'skipped';
   }
 
   const depCheckConfig = config.ci?.dependencyLockCheck;
@@ -139,11 +149,11 @@ async function runDependencyLockCheck(
   );
 
   if (!depCheckResult.passed && !depCheckResult.skipped) {
-    displayDependencyCheckFailure(depCheckResult.error, depCheckResult.command);
+    displayDependencyCheckFailure(depCheckResult, depCheckConfig?.command);
     return 'failed';
   }
-  if (depCheckResult.skipped && depCheckResult.skipReason === 'env-var') {
-    console.error(chalk.yellow('⚠️  Dependency lock check skipped (VV_SKIP_DEPENDENCY_CHECK set)'));
+  if (depCheckResult.skipped) {
+    console.error(chalk.yellow(`⚠️  Dependency lock check skipped (${SKIP_REASONS[depCheckResult.skipReason ?? 'env-var']})`));
     return 'skipped';
   }
   return 'done';

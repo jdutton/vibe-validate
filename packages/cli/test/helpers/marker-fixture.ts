@@ -319,9 +319,12 @@ export function preCommitSettings(cmd: Cmd, suite?: string): Record<string, unkn
   };
 }
 
-/** A fixture for `vv pre-commit`: the dependency lock check needs a lock file to reach its command. */
+/** What the dependency lock check needs to reach its command. */
+export const NPM_PROJECT = { 'package.json': '{}\n', 'package-lock.json': '{}\n' };
+
+/** A fixture for `vv pre-commit`, whose dependency lock check runs its command. */
 export function createPreCommitFixture(build: ConfigBuilder, files: Record<string, string> = {}): Fixture {
-  return createFixture(build, { files: { 'package-lock.json': '{}\n', ...files } });
+  return createFixture(build, { files: { ...NPM_PROJECT, ...files } });
 }
 
 /** Two tiers: steps tagged `commit`, the rest untagged (default includes commit). */
@@ -375,9 +378,10 @@ export function expectVerdict(
 
 /** Every record in every ledger note, newest line last. Empty when the ledger ref does not exist. */
 export function readLedgerRecords(dir: string): Array<Record<string, any>> {
-  // Every line of every note, in one git; the settings would put numbers before them
+  // Every line of every note, in one git; the settings would put numbers before them.
+  // Not the empty pattern: a git built with the regex library of macOS refuses it.
   const { stdout } = executeGitCommand(
-    ['-C', dir, '-c', 'grep.lineNumber=false', '-c', 'grep.column=false', 'grep', '--no-color', '-h', '-e', '', LEDGER_REF],
+    ['-C', dir, '-c', 'grep.lineNumber=false', '-c', 'grep.column=false', 'grep', '--no-color', '-h', '-e', '.', LEDGER_REF],
     { ignoreErrors: true, suppressStderr: true, scrubGitEnv: true },
   );
   return stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, any>);

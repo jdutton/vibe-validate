@@ -60,7 +60,7 @@ describe('All commands work from subdirectories (system tests)', () => {
 
   describe('config command', () => {
     it('should work from project root', () => {
-      const result = executeWrapperSync(['config', 'show'], {
+      const result = executeWrapperSync(['config'], {
         cwd: PROJECT_ROOT,
       });
 
@@ -70,7 +70,7 @@ describe('All commands work from subdirectories (system tests)', () => {
     });
 
     it('should work from subdirectory (packages/)', () => {
-      const result = executeWrapperSync(['config', 'show'], {
+      const result = executeWrapperSync(['config'], {
         cwd: PACKAGES_DIR,
       });
 
@@ -80,7 +80,7 @@ describe('All commands work from subdirectories (system tests)', () => {
     });
 
     it('should work from deep subdirectory (packages/cli/)', () => {
-      const result = executeWrapperSync(['config', 'show'], {
+      const result = executeWrapperSync(['config'], {
         cwd: CLI_DIR,
       });
 
@@ -325,15 +325,15 @@ describe('All commands work from subdirectories (system tests)', () => {
     });
 
     it('config command should show same configuration from all directories', () => {
-      const rootResult = executeWrapperSync(['config', 'show'], {
+      const rootResult = executeWrapperSync(['config'], {
         cwd: PROJECT_ROOT,
       });
 
-      const subdirResult = executeWrapperSync(['config', 'show'], {
+      const subdirResult = executeWrapperSync(['config'], {
         cwd: PACKAGES_DIR,
       });
 
-      const deepResult = executeWrapperSync(['config', 'show'], {
+      const deepResult = executeWrapperSync(['config'], {
         cwd: CLI_DIR,
       });
 

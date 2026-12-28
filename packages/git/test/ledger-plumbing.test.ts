@@ -126,6 +126,21 @@ describe('readLedgerNote', () => {
     await expect(readLedgerNote(TREE)).rejects.toThrow(/cat-file/);
   });
 
+  it('throws, rather than finding nothing, when git does not answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    stubNextSpawn({}, { silent: true });
+    const read = expect(readLedgerNote(TREE)).rejects.toThrow(/sent nothing for 30 s/);
+    vi.advanceTimersByTime(gitExecutor.GIT_TIMEOUT);
+    await read;
+    vi.useRealTimers();
+  });
+
+  it('throws when git was stopped before it said whether there is a ledger', async () => {
+    stubGit('', 1);
+    stubNextSpawn({ [SHA1_EMPTY_TREE]: { type: 'tree', content: Buffer.alloc(0) } });
+    await expect(readLedgerNote(TREE)).rejects.toThrow(/exit code 1/);
+  });
+
   it('throws when the note path names a tree', async () => {
     stubNextSpawn(createLedgerObjects({ [OID_C]: { type: 'tree', content: encodeTree([{ mode: '40000', name: '1'.repeat(38), oid: OID_D }]) } }));
     await expect(readLedgerNote(TREE)).rejects.toThrow(/not a blob/);

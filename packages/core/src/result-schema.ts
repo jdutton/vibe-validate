@@ -189,7 +189,7 @@ const CheckExitCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
  * Extends OperationMetadataSchema with validation-specific fields.
  *
  * This schema defines the validation result structure returned by the validation
- * runner and stored in git notes (v0.12.0+) for history tracking.
+ * runner.
  *
  * Field ordering optimized for LLM consumption:
  * - Status first (passed, summary)
@@ -204,7 +204,7 @@ const CheckExitCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
  * - Removed fullLogFile (use phases[].steps[].outputFiles instead)
  *
  * Note: Base schemas are permissive (strip unknown fields) for forward/backward
- * compatibility when reading from git notes. Use strict variants for validation
+ * compatibility when reading stored results. Use strict variants for validation
  * of freshly-produced results (prevents internal fields from leaking into public API).
  */
 export const ValidationResultSchema = z.object({
@@ -283,7 +283,7 @@ export const ValidationResultSchema = z.object({
  * from leaking into the public API.
  *
  * The base schemas above are permissive (strip unknown fields) for reading
- * stored results from git notes, ensuring forward/backward compatibility.
+ * stored results, ensuring forward/backward compatibility.
  */
 export const StepResultStrictSchema = StepResultSchema.strict();
 export const PhaseResultStrictSchema = PhaseResultSchema

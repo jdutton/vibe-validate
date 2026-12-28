@@ -7,9 +7,10 @@
 import type * as ChildProcessModule from 'node:child_process';
 import { spawn } from 'node:child_process';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { openCatFileSession, parseBatchResponse } from '../src/cat-file-session.js';
+import { GIT_TIMEOUT } from '../src/git-executor.js';
 
 import { stubNextSpawn, type FakeObject } from './helpers/fake-cat-file.js';
 
@@ -182,5 +183,89 @@ describe('openCatFileSession streaming and limits', () => {
     const session = openCatFileSession();
     child.emit('error', new Error('spawn git ENOENT'));
     expect(await session.close()).toBe(1);
+  });
+});
+
+describe('openCatFileSession when git does not answer', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('kills git at the limit of every git command, and rejects pending and later requests', async () => {
+    const child = stubNextSpawn({}, { silent: true });
+    const kill = vi.spyOn(child, 'kill');
+    const session = openCatFileSession();
+    const pending = expect(session.request('x')).rejects.toThrow(/sent nothing for 30 s/);
+    vi.advanceTimersByTime(GIT_TIMEOUT - 1);
+    expect(kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await pending;
+    expect(kill).toHaveBeenCalled();
+    await expect(session.request('y')).rejects.toThrow(/sent nothing for 30 s/);
+    expect(await session.close()).toBe(1);
+  });
+
+  /** Let what was written to the fake's stdout arrive. */
+  const arrive = () => new Promise((resolve) => { setImmediate(resolve); });
+
+  it('starts the limit again with every piece of an answer', async () => {
+    const child = stubNextSpawn({}, { silent: true });
+    const session = openCatFileSession();
+    const answer = session.request('x');
+    for (const piece of [`${OID} blob`, ' 3\n', 'abc', '\n']) {
+      vi.advanceTimersByTime(GIT_TIMEOUT - 1);
+      child.stdout.write(piece);
+      await arrive();
+    }
+    expect(await answer).toMatchObject({ kind: 'object', oid: OID });
+    await session.close();
+  });
+
+  it('does not start the limit again with another request', async () => {
+    stubNextSpawn({}, { silent: true });
+    const session = openCatFileSession();
+    const requests = [expect(session.request('x')).rejects.toThrow(/sent nothing/)];
+    vi.advanceTimersByTime(GIT_TIMEOUT - 1);
+    requests.push(expect(session.request('y')).rejects.toThrow(/sent nothing/));
+    vi.advanceTimersByTime(1);
+    await Promise.all(requests);
+  });
+
+  it('has no limit while nothing is asked', async () => {
+    const child = stubNextSpawn({ one: blob('1') });
+    const kill = vi.spyOn(child, 'kill');
+    const session = openCatFileSession();
+    vi.advanceTimersByTime(GIT_TIMEOUT * 2);
+    await session.request('one');
+    vi.advanceTimersByTime(GIT_TIMEOUT * 2);
+    expect(await session.request('one')).toMatchObject({ kind: 'object' });
+    expect(kill).not.toHaveBeenCalled();
+    expect(await session.close()).toBe(0);
+  });
+
+  it('does not keep the process alive by its timer', async () => {
+    stubNextSpawn({}, { silent: true });
+    const start = vi.spyOn(globalThis, 'setTimeout');
+    const session = openCatFileSession();
+    const pending = expect(session.request('x')).rejects.toThrow(/exited/);
+    const timers = start.mock.results.map(({ value }) => (value as NodeJS.Timeout).hasRef());
+    start.mockRestore();
+    expect(timers).toEqual([false]);
+    await session.close();
+    await pending;
+  });
+
+  it('close settles at the limit even when killed git does not go away', async () => {
+    const child = stubNextSpawn({}, { silent: true });
+    child.kill = () => true;
+    child.stdin.removeAllListeners('end');
+    const closed = openCatFileSession().close();
+    vi.advanceTimersByTime(GIT_TIMEOUT);
+    expect(await closed).toBe(1);
+  });
+
+  it('leaves no timer behind once git has exited', async () => {
+    stubNextSpawn({});
+    await openCatFileSession().close();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
