@@ -1,128 +1,128 @@
 ---
 name: vv-validate-dev-loop
-description: Use when running validation during day-to-day coding — vv validate, vv pre-commit, vv state, vv run. Covers the iterate-fix-revalidate loop, cached state queries, and command wrapping for LLM-optimized error extraction.
+description: Use when running validation during day-to-day coding - vv validate, vv pre-commit, vv state, vv run. Covers the edit, validate, fix loop, reading extracted errors, suites, and wrapping single commands.
 ---
 
 # vv-validate-dev-loop
 
 ## When to use
 
-Use this skill for the day-to-day coding loop: editing code, running validation, reading extracted errors, fixing, and revalidating. It covers `vv validate`, `vv pre-commit`, `vv state`, `vv run`, and `vv sync-check`.
+Use this skill for the daily loop: edit, validate, read the errors, fix, validate again. It covers `vv validate`, `vv pre-commit`, `vv state`, `vv run` and `vv sync-check`.
 
-vibe-validate provides **confidence checkpoints**, not mandatory gates. Adopters choose where the checkpoint goes — as a pre-commit hook, a pre-push hook, an ad-hoc command an agent runs after each change, or in CI. This skill describes the mechanics; the placement is a project choice.
+vibe-validate gives you **confidence checkpoints**, not mandatory gates. Where a checkpoint goes is the project's choice: a pre-commit hook, a pre-push hook, a command an agent runs after each change, CI, or several of these.
 
-## The core loop
+## The loop
 
-```
-edit code
-  ↓
-run validation   (vv validate | vv pre-commit | vv run <cmd>)
-  ↓
-  ├─ pass  → reach a checkpoint (commit, push, hand back to user, continue)
-  └─ fail
-       ↓
-       vv state           (read extracted errors — instant, no re-run)
-       ↓
-       fix the errors shown
-       ↓
-       re-run validation  (mostly cache hits; changed code re-executes)
-       ↓
-       repeat until pass
-```
+1. Edit.
+2. `vv validate`
+3. Passed: go on. Failed: read the errors. They are in the output, and `vv state` shows them again without running anything.
+4. Fix them and go back to 2, until it passes.
 
-Two rules keep this loop efficient:
+Two rules:
 
-1. **Query `vv state` instead of re-running to read errors.** The last run's result and extracted errors are already cached.
-2. **Re-run validation after every fix before declaring the change complete.** Caching makes this cheap; skipping it misses side effects.
+- **Do not run validation again just to see the errors.** Use `vv state`.
+- **After a fix, run validation again before you call the change done.** The fix may have broken another step.
 
-## `vv validate` — full pipeline
+vv skips a step only when it already passed for exactly these files, so running it twice costs almost nothing. After an edit the files are different and all steps run. After a failure without an edit, the failed steps run again, with the steps they `needs`, and the other passed ones are skipped. More in `vibe-validate:caching-and-locking`.
 
-Runs every validation step defined in `vibe-validate.config.yaml` (typecheck, lint, tests, custom steps), honoring parallelism and dependencies. Result is cached by git tree hash — same content, same cached answer.
+## `vv validate`
+
+Runs the steps from `vibe-validate.config.yaml`.
 
 ```bash
-vv validate                   # run full pipeline (cache-aware)
-vv validate --force           # re-run everything, ignore all cache
-vv validate --retry-failed    # re-run only failed steps; keep passed steps cached
-vv validate --check           # exit 0 if already cached passing, 1 otherwise; no execution
+vv validate                   # the default suite
+vv validate --suite commit    # another suite of the project
+vv validate --check           # runs nothing; says whether these files already passed
+vv validate --force           # runs every step, also those with a recorded pass
+vv validate --yaml            # result as YAML on stdout
 ```
 
-When to reach for each:
+- **`--suite`**: a suite is a named selection of steps, such as a quick one for commits. See `validation.suites` in the config. While you iterate, use the small one; run the larger one before you hand over. Steps that passed in one are skipped in the other. Not on 0.20.
+- **`--force`**: when a step depends on something outside the files, such as a database. For a flaky step you do not need it.
+- **`--retry-failed`**: on 0.21 the same as plain `vv validate`, which always repeats failed steps. On 0.20 you need this flag to repeat a failure without an edit.
 
-- **Plain `vv validate`** — default. Fast on unchanged code; runs only what changed otherwise.
-- **`--retry-failed`** — a transient failure (network blip, flaky test, resource contention). Keeps passed steps cached; re-runs only the failures. Warns when a step passes on retry with no code change (flaky indicator).
-- **`--force`** — you suspect stale cache or want a clean-room run before pushing a release candidate.
-- **`--check`** — scripting: "is this commit already known-good?" without executing anything.
+The last line gives the verdict:
 
-For why validation re-ran (or didn't), see `vibe-validate:caching-and-locking`.
+```
+PASSED suite=default tree=dac2d86c0b49 node=v24.21.0 (1 executed, 2 cached)
+```
 
-## `vv pre-commit` — branch-synced validation
+`FAILED` means that a step failed. `NOT VERIFIED` means that vv has no answer, for example because another run was busy: it is **not** a pass. A step that did not run is never reported as passed.
 
-A superset of `vv validate` that adds two branch-sync checks (behind `origin/main`? behind your own remote branch?) and, if configured, a staged-secret scan. It's **one natural place to put the checkpoint** — wired as a git pre-commit hook — but the same result is available from `vv validate` + `vv sync-check` invoked anywhere in the workflow.
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Passed |
+| 1 | Failed, or could not run (such as a config error) |
+| 2 | Only with `--check`: no answer yet |
+| 3 | Only with `--no-wait`: another run is busy, not verified. On 0.20: 0 |
+
+## `vv state`
+
+Shows the recorded answer for the current files, as YAML. It runs nothing.
 
 ```bash
-vv pre-commit                 # sync notices + full validation + secret scan
+vv state
+vv state --suite commit
 ```
 
-Both sync checks **warn by default; they do not block the commit.** Being behind is not a correctness condition, and a commit blocked for a non-correctness reason just routes people to `git commit --no-verify`, which skips validation and secret scanning too. Hard enforcement lives in CI (`vv sync-check`, which exits 1). Set `hooks.preCommit.baseBranchSync: block` / `trackingBranchSync: block` to restore a hard stop, or `off` to skip the check and its network fetch entirely.
-
-When it warns "branch behind origin":
-
-```bash
-git fetch origin
-git merge origin/main         # or: git rebase origin/main
-vv pre-commit                 # re-run (cached where possible)
-```
-
-What *does* block: partially staged files (validation sees the whole file, git commits only the staged hunk), detected secrets, and validation failures.
-
-Equally valid alternatives to `vv pre-commit`:
-
-- Run `vv validate` manually after each logical change — agent-driven loop.
-- Run `vv validate` on a pre-push hook instead of pre-commit — faster local commits, gate before sharing.
-- Run `vv validate --check` in CI as a belt-and-suspenders layer.
-
-## `vv state` — query cached state
-
-Reads the cached result of the last validation run on the current tree. Instant; never executes validation steps. Output is YAML with extracted errors.
-
-```bash
-vv state                      # compact YAML: pass/fail, failed step, extracted errors
-vv state --verbose            # include full failedStepOutput
-```
-
-Typical failing output:
+Shortened example after a failure:
 
 ```yaml
 passed: false
+verdict: failed
+suite: default
+summary: TypeScript failed
 failedStep: TypeScript
-rerunCommand: tsc --noEmit
-extraction:
-  totalErrors: 2
-  errors:
-    - file: src/feature.ts
-      line: 42
-      message: "Type 'string' is not assignable to type 'number'"
+phases:
+  - name: Checks
+    passed: false
+    steps:
+      - name: TypeScript
+        outcome: failed
+        extraction:
+          summary: 1 type error(s), 0 warning(s)
+          totalErrors: 1
+          errors:
+            - file: src/feature.ts
+              line: 42
+              column: 5
+              code: TS2322
+              message: "Type 'string' is not assignable to type 'number'"
 ```
 
-The loop: `vv validate` fails → `vv state` shows which step failed and the extracted errors → fix those files → `vv validate` again.
+- If you edited since the last run, there is no result for the new files, and `vv state` says so. Run `vv validate`.
+- Ignore steps with `stoppedByFailFast: true`: they were stopped because another step failed.
+- It exits 0 also for a failure. In a script, use `vv validate --check`.
 
-## `vv run <command>` — wrap any command
+## `vv pre-commit`
 
-Wraps any shell command (tests, lint, typecheck, build) to add two things the raw command doesn't provide:
+What a git pre-commit hook runs. It takes the suite from `hooks.preCommit.suite`, and does this before the steps:
 
-1. **Tree-hash caching.** Re-running on the same tree is instant; new output only when code actually changes.
-2. **Error extraction.** Verbose tool output collapses into a concise YAML block with `file`, `line`, `message` — typically 90–95% smaller than raw output, massively reducing context usage.
+- Refuses partially staged files, because vv checks the whole file and git would commit a part.
+- Tells you when the branch is behind the main branch or its own remote branch. This is a notice; the project can turn it into a block.
+- Scans the staged files for secrets, if the project enabled it.
+- Checks that the lock file matches `package.json`, if steps have to run.
+
+```bash
+vv pre-commit
+```
+
+Its suite may be smaller than what CI runs. The output says which steps were not part of the check. Use `vv validate` for those.
+
+**Never use `git commit --no-verify` to get past a failure.** It skips the secret scan as well.
+
+To bring a branch up to date: `git fetch origin`, then `git merge origin/main` or `git rebase origin/main`.
+
+## `vv run <command>`
+
+Runs one command and prints a short YAML result with the extracted errors instead of the full output.
 
 ```bash
 vv run npx vitest path/to/foo.test.ts
-vv run pnpm --filter @pkg test
-vv run tsc --noEmit
-vv run eslint src/
-vv run --check  npx vitest foo.test.ts      # cache lookup only; no execution
-vv run --force  npx vitest foo.test.ts      # ignore cache; re-execute
+vv run npx tsc --noEmit
+vv run "npm test | tee out.txt"        # quote anything meant for the shell
+vv run --cwd packages/core npm test    # options come before the command
 ```
-
-Example output on failure:
 
 ```yaml
 exitCode: 1
@@ -133,81 +133,31 @@ extraction:
       line: 42
       message: "Expected 5 to equal 6"
   summary: "1 test failure"
-  metadata:
-    detection:
-      extractor: vitest
 ```
 
-Use `vv run` for:
+The exit code is that of the command. If the command passed before for the same files, vv answers from that (`isCachedResult: true`); a failure always runs again. `--force` runs it anyway, `--check` only looks.
 
-- Ad-hoc test/lint/typecheck invocations during development.
-- Any command you'll likely repeat and whose output is bulky.
-- Commands in any language ecosystem — built-in extractors cover TypeScript, ESLint, Vitest/Jest, Prettier, Maven, OpenAPI, with a generic fallback.
+Good for tests, lint, type checks and builds. Not for watch modes, interactive commands, `vv validate` itself, or output you want to read in full. These results are separate from those of `vv validate`.
 
-Don't use `vv run` for:
+## `vv sync-check`
 
-- Watch modes (`vitest --watch`, `next dev`, `tsc --watch`).
-- Already-orchestrated commands (`vv validate` — it already extracts).
-- Interactive commands (`git log`, `npm init`).
-- One-shot commands whose output you want verbatim.
+Says whether the branch is behind the main branch. Exits 1 if it is.
 
-If `vv run` returns `totalErrors: 0` but `exitCode: 1`, the extractor fell back to generic — see `vibe-validate:authoring-extractors`.
+## For AI agents
 
-## `vv sync-check` — branch divergence
+- Report a result only from a verdict line or exit code you have seen. `NOT VERIFIED` is not a pass.
+- Say which suite passed when it was not `default`.
+- If the repository documents its own command, such as `npm run validate`, use that.
+- `vv` and `vibe-validate` are the same program. Without an installed command: `npx vibe-validate validate`, `pnpm exec vv validate`, `bunx vibe-validate validate`.
 
-Reports whether the current branch is behind, ahead of, or in sync with its upstream (usually `origin/main`). `vv pre-commit` calls this internally; run it directly when you want the answer without triggering validation.
+## Common situations
 
-```bash
-vv sync-check                 # YAML status: ahead/behind/in-sync/no-remote
-```
-
-Typical recovery when behind:
-
-```bash
-git fetch origin
-git merge origin/main         # or rebase
-```
-
-## Secret-scanning prevention
-
-When configured, `vv pre-commit` runs a staged-only secret scan (Gitleaks by default) before validation, blocking secrets from entering git. Once a secret is committed and pushed, it's compromised regardless of how fast it's detected — prevention at the pre-commit checkpoint is the only real fix.
-
-This skill describes the runtime behavior. For enabling, choosing a scanner, managing false positives (`.gitleaksignore`, `gitleaks:allow` inline comments, baselines for legacy repos), see `vibe-validate:setting-up-projects`.
-
-## Operational reminders for AI agents
-
-**After fixing errors, always re-run validation before considering the change complete.** Caching makes the re-run instant when correct; it catches side effects when wrong. Don't skip it on the theory that "the fix was obvious" — that's how regressions sneak into commits.
-
-**Read state, don't re-run, to see errors.** When validation just failed, `vv state` gives you the extracted errors for free. Running validation a second time to "see what failed" wastes time and context.
-
-**Wrap ad-hoc commands with `vv run`.** Raw `npm test` output can be thousands of lines; the extracted form is dozens. The token savings compound across the iterate-fix-revalidate loop.
-
-Invocations — use whichever matches the adopter's environment:
-
-- `vv validate`, `vv pre-commit`, `vv state`, `vv run …`, `vv sync-check` — installed CLI (short alias).
-- `vibe-validate validate` etc. — installed CLI (long name).
-- `npx vibe-validate validate`, `pnpm dlx vibe-validate validate`, `bunx vibe-validate validate` — one-off without a local install.
-
-Many adopter repos wire project wrapper scripts (e.g., `pnpm validate`, `npm run validate`, `just validate`). If the repo's `CLAUDE.md` or README documents one, prefer it for consistency with the team's workflow — but the canonical `vv` invocations above always work.
-
-## Common failure patterns
-
-- **"Branch behind origin/main" from `vv pre-commit`.** A warning by default, not a block — the commit proceeds. Merge or rebase from `origin/main` when convenient, then re-run. Cached validation results for the pre-merge tree still apply to unchanged files.
-
-- **Validation appears to re-run every time on unchanged code.** Usually uncommitted build artifacts (`dist/`, `coverage/`, `.tsbuildinfo`) are changing the tree hash. Add them to `.gitignore`. For deeper diagnostics (tree-hash mismatch, ignored-file leakage, locking conflicts), see `vibe-validate:caching-and-locking`.
-
-- **Validation locked by a concurrent run.** By default each worktree locks independently. For one-off bypass: `vv validate --no-lock` or `vv validate --no-wait`. For persistent config, see `vibe-validate:caching-and-locking`.
-
-- **A test passes on `--retry-failed` with no code change.** That's a flaky test — `vv validate` emits a warning. Investigate the root cause rather than papering over it with retries.
-
-- **Validation fails but `vv state` shows `totalErrors: 0`.** The extractor didn't recognize the tool's output and fell back to generic. Add or tune a custom extractor — see `vibe-validate:authoring-extractors`.
-
-- **"Which commit was this tree last validated at?"** `vv history list --limit 5` shows recent snapshots and their tree hashes. For recovery from those snapshots, see `vibe-validate:recovering-work`.
-
-## See also
-
-- `vibe-validate:setting-up-projects` for `vibe-validate.config.yaml` structure, templates, dep-lock and secret-scan configuration.
-- `vibe-validate:caching-and-locking` for why validation re-ran (or didn't) and how locking interacts with concurrent runs.
-- `vibe-validate:authoring-extractors` when validation fails but produces no extracted errors.
-- `vibe-validate:vv-watch-pr` for post-push CI monitoring and pulling validation state out of failed CI runs.
-- `vibe-validate:recovering-work` to recover files or entire trees from previous validation snapshots.
+| Situation | Do this |
+|-----------|---------|
+| Every run executes all steps, without an edit | A generated file changes the content each time. `vibe-validate:caching-and-locking` |
+| It waits for another validation | Normal: one at a time per folder. `vibe-validate:caching-and-locking` |
+| A step fails, then passes without an edit | It is flaky, and vv warns about it. Find the cause |
+| A step fails with `totalErrors: 0` | `vibe-validate:authoring-extractors` |
+| Passes here, fails in CI | `vibe-validate:vv-watch-pr` |
+| You lost files that were validated | `vibe-validate:recovering-work` |
+| You want other steps or suites | `vibe-validate:setting-up-projects` |

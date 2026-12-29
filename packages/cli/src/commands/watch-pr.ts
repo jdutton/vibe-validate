@@ -7,14 +7,15 @@ import type { WatchPRResult } from '../schemas/watch-pr-result.schema.js';
 import { WatchPROrchestrator } from '../services/watch-pr-orchestrator.js';
 import { getCommandName } from '../utils/command-name.js';
 import { allFailedChecksHaveExtraction, anyFailedCheckHasExtraction } from '../utils/watch-pr-exit-conditions.js';
+import { parseWholeNumber } from '../utils/whole-number.js';
 
 interface WatchPROptions {
   yaml?: boolean;
   repo?: string;
   runId?: string;
   history?: boolean;
-  timeout?: string;
-  pollInterval?: string;
+  timeout?: number;
+  pollInterval?: number;
   failFast?: boolean;
 }
 
@@ -29,8 +30,8 @@ export function registerWatchPRCommand(program: Command): void {
     .option('--repo <owner/repo>', 'Repository (default: auto-detect from git remote)')
     .option('--history', 'Show historical runs for the PR with pass/fail summary')
     .option('--run-id <id>', 'Watch specific run ID instead of latest (useful for testing failed runs)')
-    .option('--timeout <seconds>', 'Maximum polling time in seconds (default: 600 = 10 min)', '600')
-    .option('--poll-interval <seconds>', 'Polling frequency in seconds (default: 10)', '10')
+    .option('--timeout <seconds>', 'Maximum polling time in seconds', parseWholeNumber, 600)
+    .option('--poll-interval <seconds>', 'Polling frequency in seconds', parseWholeNumber, 10)
     .option('--fail-fast', 'Exit immediately on first check failure after extraction (no polling)')
     .action(async (prNumber: string | undefined, options: WatchPROptions) => {
       try {
@@ -82,8 +83,8 @@ export async function watchPRCommand(
   let prNum: number;
   if (prNumber) {
     // Explicit PR number provided - parse and validate
-    prNum = Number.parseInt(prNumber, 10);
-    if (Number.isNaN(prNum) || prNum <= 0) {
+    prNum = Number(prNumber);
+    if (!/^\d+$/.test(prNumber) || prNum === 0) {
       throw new Error(`Invalid PR number: ${prNumber}`);
     }
   } else {
@@ -102,8 +103,8 @@ export async function watchPRCommand(
 
   // Handle --run-id mode (single fetch, no polling)
   if (options.runId) {
-    const runId = Number.parseInt(options.runId, 10);
-    if (Number.isNaN(runId) || runId <= 0) {
+    const runId = Number(options.runId);
+    if (!/^\d+$/.test(options.runId) || runId === 0) {
       throw new Error(`Invalid run ID: ${options.runId}. Must be a positive integer.`);
     }
     const result = await orchestrator.buildResultForRun(prNum, runId, { useCache: true });
@@ -207,8 +208,8 @@ async function pollUntilComplete(
   prNumber: number,
   options: WatchPROptions
 ): Promise<number> {
-  const timeoutMs = Number.parseInt(options.timeout ?? '600', 10) * 1000;
-  const pollIntervalMs = Number.parseInt(options.pollInterval ?? '10', 10) * 1000;
+  const timeoutMs = (options.timeout ?? 600) * 1000;
+  const pollIntervalMs = (options.pollInterval ?? 10) * 1000;
   const startTime = Date.now();
 
   let previousResult: WatchPRResult | null = null;
@@ -273,7 +274,7 @@ async function autoDetectPR(owner: string, repo: string): Promise<number> {
       // Get current branch name using getCurrentBranch from @vibe-validate/git
       const currentBranch = getCurrentBranch();
 
-      if (!currentBranch || currentBranch === 'HEAD') {
+      if (!currentBranch) {
         throw new Error('Not on a branch (detached HEAD?)');
       }
 
@@ -901,7 +902,7 @@ vibe-validate watch-pr 90 --yaml
 
 Results are cached locally (5 minute TTL):
 \`\`\`
-/tmp/vibe-validate/watch-pr-cache/<repo>/<pr-number>/
+<temp folder>/watch-pr-cache/<owner>_<repo>/<pr-number>/
   metadata.json       # Complete WatchPRResult
   logs/<run-id>.log   # Raw logs from GitHub Actions
   extractions/        # Extracted errors

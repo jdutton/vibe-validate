@@ -16,10 +16,15 @@ import prompts from 'prompts';
 
 import { getCommandName } from '../utils/command-name.js';
 import { detectPackageManager, getInstallCommandUnfrozen } from '../utils/package-manager-commands.js';
+import { parseWholeNumber } from '../utils/whole-number.js';
 import { outputYamlResult } from '../utils/yaml-output.js';
 
 /** Subdirectory inside the scaffolded plugin that holds real-world error samples. */
 const SAMPLES_DIR_NAME = 'samples';
+
+/** The name becomes a folder, a package and, in PascalCase, a class. */
+const PLUGIN_NAME = /^[a-z][a-z0-9-]*$/;
+const PLUGIN_NAME_RULE = 'Must be lowercase alphanumeric with hyphens, starting with a letter';
 
 /**
  * Options for the create-extractor command. Exported for `gatherContext`'s
@@ -57,7 +62,7 @@ export function createExtractorCommand(program: Command): void {
     .option('--description <desc>', 'Plugin description')
     .option('--author <author>', 'Author name and email')
     .option('--detection-pattern <pattern>', 'Detection keyword or pattern')
-    .option('--priority <number>', 'Detection priority (higher = check first)', '70')
+    .option('--priority <number>', 'Detection priority (higher = check first)', parseWholeNumber, 70)
     .option('-f, --force', 'Overwrite existing plugin directory')
     .option('--dry-run', 'Show which files would be created without writing anything')
     .action(async (name: string | undefined, options: CreateExtractorOptions) => {
@@ -119,7 +124,8 @@ export async function runCreateExtractor(
   console.log(chalk.gray(`  2. ${installCmd}`));
   console.log(chalk.gray('  3. Add your sample error output to samples/sample-error.txt'));
   console.log(chalk.gray('  4. Implement detect() and extract() functions in index.ts'));
-  console.log(chalk.gray(`  5. Run tests: ${pm} test`));
+  console.log(chalk.gray(`  5. Build and test: ${pm} run build, ${pm} run test`));
+  console.log(chalk.gray(`  6. Make vibe-validate load it: add ${loaderFileOf(context.pluginName)} as README.md shows`));
 
   process.exit(0);
 }
@@ -205,7 +211,7 @@ function buildPromptsConfig(
       name: 'pluginName',
       message: 'Plugin name (kebab-case, e.g., "my-tool"):',
       validate: (value: string) =>
-        /^[a-z][a-z0-9-]*$/.test(value) || 'Must be lowercase alphanumeric with hyphens',
+        PLUGIN_NAME.test(value) || PLUGIN_NAME_RULE,
     },
     {
       type: options.description ? null : 'text',
@@ -241,6 +247,11 @@ export async function gatherContext(
   name: string | undefined,
   options: CreateExtractorOptions
 ): Promise<TemplateContext> {
+  if (name !== undefined && !PLUGIN_NAME.test(name)) {
+    console.error(chalk.red(`error: invalid plugin name ${JSON.stringify(name)}. ${PLUGIN_NAME_RULE}`));
+    process.exit(1);
+  }
+
   // Check if all required options are provided (skip prompts for non-TTY/CI environments)
   // CRITICAL: The prompts library has issues on Windows CI even when all prompts have type: null.
   // By skipping the prompts() call entirely when all options are provided, we avoid these issues.
@@ -276,9 +287,7 @@ export async function gatherContext(
   const description = (options.description ?? responses.description) as string;
   const author = options.author ?? responses.author ?? 'Unknown';
   const detectionPattern = (options.detectionPattern ?? responses.detectionPattern) as string;
-  const priority = typeof options.priority === 'number'
-    ? options.priority
-    : Number.parseInt(options.priority ?? '70', 10);
+  const priority = options.priority ?? 70;
 
   // Generate derived values
   const className = kebabToPascalCase(pluginName);
@@ -343,7 +352,7 @@ export function detect${context.className}(output: string): DetectionResult {
   // Example: Look for specific keywords or patterns
   for (const line of lines) {
     if (line.includes('${context.detectionPattern}')) {
-      score += 50;
+      score += 70; // the generic extractor has 50 for any output
       foundPatterns.push('${context.detectionPattern} marker');
       break;
     }
@@ -528,6 +537,11 @@ describe('${context.pluginName} extractor', () => {
 `;
 }
 
+/** The file that makes vibe-validate load the plugin; it finds files in this folder only, not plugin folders. */
+function loaderFileOf(pluginName: string): string {
+  return `vibe-validate-local-plugins/${pluginName}.mjs`;
+}
+
 /**
  * Generate README.md
  */
@@ -548,23 +562,13 @@ npm install vibe-validate-plugin-${context.pluginName}
 
 ## Usage
 
-Add to your \`vibe-validate.config.yaml\`:
+vibe-validate loads the files in \`vibe-validate-local-plugins/\`, next to \`vibe-validate.config.yaml\`. Build this plugin, then add \`${loaderFileOf(context.pluginName)}\` there:
 
-\`\`\`yaml
-extractors:
-  external:
-    - package: vibe-validate-plugin-${context.pluginName}
-      trust: sandbox  # Run in sandbox for security
+\`\`\`javascript
+export { default } from '../vibe-validate-plugin-${context.pluginName}/dist/index.js';
 \`\`\`
 
-Or use a local plugin:
-
-\`\`\`yaml
-extractors:
-  localPlugins:
-    - path: ./vibe-validate-local-plugins/${context.pluginName}
-      trust: sandbox
-\`\`\`
+If you installed the plugin from npm, export it from \`'vibe-validate-plugin-${context.pluginName}'\` instead. No configuration is needed. The plugin must be built wherever validation runs, also in CI.
 
 ## Development
 
@@ -639,7 +643,7 @@ This extractor follows the **ExtractorPlugin** interface:
 
 ### Key Principles
 
-1. **No File I/O** - Extractor receives \`output: string\` parameter only (safe for sandboxing)
+1. **No File I/O** - Extractor receives \`output: string\` parameter only
 2. **Hints for Performance** - Simple string.includes() checks filter candidates before expensive detect()
 3. **Samples Required** - Real-world test data co-located for testing
 4. **Metadata is Source of Truth** - Registration name comes from \`metadata.name\`
@@ -701,7 +705,7 @@ npm test -- --watch
 
 ## Security Considerations
 
-This extractor is **SAFE for sandboxed execution**:
+vibe-validate runs plugins with full access to the system. Keep this extractor to its text input:
 - ✅ **No file I/O** - Only reads \`output: string\` parameter
 - ✅ **No process execution** - No \`child_process\`, \`exec\`, \`spawn\`
 - ✅ **No network access** - No \`fetch\`, \`http\`, \`https\`
@@ -947,10 +951,15 @@ npm install    # or: pnpm install / yarn install / bun install
 # 5. Implement detect() and extract() functions
 # Edit index.ts with your detection and extraction logic
 
-# 6. Run tests
+# 6. Build and run tests
+npm run build
 npm test
 
-# 7. Publish (optional)
+# 7. Make vibe-validate load it: next to vibe-validate.config.yaml, add
+# vibe-validate-local-plugins/my-tool.mjs with this line:
+#   export { default } from '../vibe-validate-plugin-my-tool/dist/index.js';
+
+# 8. Publish (optional)
 npm publish
 \`\`\`
 
@@ -959,7 +968,7 @@ npm publish
 Generated plugins follow the vibe-validate plugin architecture:
 
 - **ExtractorPlugin interface** with metadata, hints, priority, detect(), extract()
-- **No file I/O** - safe for sandboxed execution
+- **Text in, errors out** - by convention: plugins run with full access to your system
 - **Fast hints** - string.includes() checks for efficient filtering
 - **Samples** - co-located test data for validation
 
@@ -968,11 +977,8 @@ Generated plugins follow the vibe-validate plugin architecture:
 1. **Replace sample-error.txt** with real error output from your tool
 2. **Implement detect()** function to identify your tool's output
 3. **Implement extract()** function to parse errors
-4. **Run tests** to validate functionality
-5. **Publish to npm** (optional) or use locally
-
-## Related Commands
-
-- \`vibe-validate fork-extractor <name>\` - Copy built-in extractor for customization
+4. **Build it and run its tests**
+5. **Export it** from a file in \`vibe-validate-local-plugins/\`
+6. **Publish to npm** (optional)
 `);
 }

@@ -180,7 +180,7 @@ describe('ValidationPhaseSchema', () => {
 
     const result = ValidationPhaseSchema.parse(phase);
     expect(result.parallel).toBe(false);
-    expect(result.timeout).toBe(300000);
+    expect(result.timeout).toBeUndefined();
     expect(result.failFast).toBeUndefined();
   });
 
@@ -665,6 +665,15 @@ describe('DependencyLockCheckSchema', () => {
     expect(result.data?.ci?.dependencyLockCheck?.command).toBe('custom-lock-check.sh');
   });
 
+  it.each(['&&', '||', '|', ';', '>', '<', '&'])('refuses a lock check command with the shell operator %s, because there is no shell', (operator) => {
+    const config = createBaseConfig({ ci: { dependencyLockCheck: { command: `cd app ${operator} false` } } });
+    expectInvalidConfig(config, /runs without a shell/);
+  });
+
+  it('accepts a lock check command whose arguments only contain such characters', () => {
+    expectValidConfig(createBaseConfig({ ci: { dependencyLockCheck: { command: 'check --range=>=1.0 a&b' } } }));
+  });
+
   it('should validate config with disabled lock check', () => {
     const config = createBaseConfig({
       ci: {
@@ -1123,67 +1132,54 @@ describe('CIConfigSchema - new fields', () => {
   });
 });
 
-describe('ValidationStepSchema - runScope', () => {
-  it('should accept runScope "ci"', () => {
-    const step = {
-      name: TYPESCRIPT_NAME,
-      command: TSC_NO_EMIT,
-      runScope: 'ci',
-    };
-
-    const result = ValidationStepSchema.parse(step);
-    expect(result.runScope).toBe('ci');
-  });
-
-  it('should accept runScope "local"', () => {
-    const step = {
-      name: TYPESCRIPT_NAME,
-      command: TSC_NO_EMIT,
-      runScope: 'local',
-    };
-
-    const result = ValidationStepSchema.parse(step);
-    expect(result.runScope).toBe('local');
-  });
-
-  it('should reject invalid runScope value', () => {
-    const step = {
-      name: TYPESCRIPT_NAME,
-      command: TSC_NO_EMIT,
-      runScope: 'both',
-    };
-
-    expect(() => ValidationStepSchema.parse(step)).toThrow(/Invalid enum/);
-  });
-
-  it('should not require runScope (optional)', () => {
-    const step = {
-      name: TYPESCRIPT_NAME,
-      command: TSC_NO_EMIT,
-    };
-
-    const result = ValidationStepSchema.parse(step);
-    expect(result.runScope).toBeUndefined();
-  });
-
-  it('should accept runScope in full config context', () => {
-    const config = createBaseConfig({
-      validation: {
-        phases: [{
-          name: 'Test',
+describe('suites, needs and cacheEnv keys (spec 2.15)', () => {
+  const suitesConfig = {
+    validation: {
+      cacheEnv: ['CI', 'NODE_ENV', 'NET_AVAILABLE'],
+      suites: { commit: {}, default: { includes: ['commit'] }, release: { includes: ['default'], optIn: true } },
+      phases: [
+        { name: 'Build', steps: [{ name: 'build', command: 'pnpm build', suites: ['commit'] }] },
+        {
+          name: 'Checks',
+          parallel: true,
           steps: [
-            { name: 'Lint', command: 'npm run lint', runScope: 'ci' },
-            { name: 'Test', command: 'npm test' },
-            { name: 'Coverage', command: 'npm run coverage', runScope: 'local' }
-          ]
-        }]
-      }
-    });
+            { name: 'typecheck', command: 'pnpm typecheck', suites: ['commit'], needs: ['build'] },
+            { name: 'integration', command: 'pnpm test:int' },
+          ],
+        },
+      ],
+    },
+    hooks: { preCommit: { suite: 'commit' } },
+    ci: { suite: 'release' },
+  };
 
-    const result = expectValidConfig(config);
-    const steps = result.data?.validation?.phases?.[0]?.steps;
-    expect(steps?.[0]?.runScope).toBe('ci');
-    expect(steps?.[1]?.runScope).toBeUndefined();
-    expect(steps?.[2]?.runScope).toBe('local');
+  it('safeValidateConfig accepts the 2.15 keys and keeps them', () => {
+    const result = expectValidConfig(suitesConfig);
+    expect(result.data?.validation.suites?.release).toEqual({ includes: ['default'], optIn: true });
+    expect(result.data?.validation.cacheEnv).toEqual(['CI', 'NODE_ENV', 'NET_AVAILABLE']);
+    expect(result.data?.validation.phases[1].steps[0].needs).toEqual(['build']);
+    expect(result.data?.hooks.preCommit.suite).toBe('commit');
+    expect(result.data?.ci?.suite).toBe('release');
+  });
+
+  it('safeValidateConfig reports a 2.16 error the structural schema does not see', () => {
+    const result = safeValidateConfig({ ...suitesConfig, ci: { suite: 'nightly' } });
+    expect(result.success).toBe(false);
+    expect(result.success ? [] : result.errors).toEqual([
+      'ci.suite: unknown suite "nightly" in ci.suite; declared suites: commit, default, release',
+    ]);
+  });
+
+  it('rejects an unknown key inside a suite', () => {
+    const result = safeValidateConfig({
+      ...suitesConfig,
+      validation: { ...suitesConfig.validation, suites: { ...suitesConfig.validation.suites, commit: { include: [] } } },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('phase timeout has no default', () => {
+    const result = expectValidConfig(suitesConfig);
+    expect(result.data?.validation.phases[0].timeout).toBeUndefined();
   });
 });

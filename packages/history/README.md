@@ -1,17 +1,11 @@
 # @vibe-validate/history
 
-Validation history tracking via git notes for vibe-validate.
+Stores and reads what vibe-validate remembers in a git repository:
 
-## Features
+- **The ledger** (`refs/vibe-validate/ledger`): what each validation run recorded about a git tree, step by step. `vibe-validate validate`, `pre-commit`, `state` and `history` all answer from it.
+- **The run cache** (`refs/notes/vibe-validate/run/...`): results of `vibe-validate run <command>`.
 
-- **Automatic Work Protection**: Every validation creates recoverable snapshots of all files
-- **Git Notes Storage**: Store validation results keyed by git tree hash
-- **Distributed Cache**: Remember validation for EVERY tree hash
-- **Worktree Stability Check**: Verify tree unchanged during validation
-- **Multi-Run Support**: Handle flaky tests, multiple branches at same tree
-- **Output Truncation**: Efficient storage (10KB max per step)
-- **Proactive Health**: Warn when pruning recommended
-- **Privacy-First**: Local by default, no auto-sharing
+Everything stays in the local repository. Nothing here pushes it.
 
 ## Installation
 
@@ -19,288 +13,102 @@ Validation history tracking via git notes for vibe-validate.
 npm install @vibe-validate/history
 ```
 
-## Usage
+All functions work on the git repository of the current directory.
 
-### Record Validation History
+## Reading the ledger
+
+A tree has one note, with one record per run that executed something. Records are appended, so the newest is last.
 
 ```typescript
-import { recordValidationHistory, checkWorktreeStability } from '@vibe-validate/history';
 import { getGitTreeHash } from '@vibe-validate/git';
+import { listLedgerNotes, readLedgerNoteForDisplay } from '@vibe-validate/history';
 
-// Get tree hash before validation
-const treeHashBefore = await getGitTreeHash();
+const { hash } = await getGitTreeHash();
+const note = await readLedgerNoteForDisplay(hash); // null when nothing is recorded for this tree
 
-// Run validation
-const result = await runValidation(config);
+for (const { lineNo, record, blocking } of note?.records ?? []) {
+  if (record === undefined) {
+    console.log(`line ${lineNo} cannot be read: ${blocking}`);
+    continue;
+  }
+  for (const step of record.steps) {
+    console.log(`${record.runId} ${step.name}: ${step.outcome}`);
+  }
+}
 
-// Check stability (did tree change during validation?)
-const stability = await checkWorktreeStability(treeHashBefore);
+console.log(`${(await listLedgerNotes()).length} trees have a note`);
+```
 
-if (!stability.stable) {
-  console.warn('⚠️  Worktree changed during validation - not caching');
+These records are for display. Whether they answer a request is for `decide()` alone.
+
+## Is this tree already validated?
+
+`decide()` answers from the note of one tree. A step is covered only by a pass of the same step (its fingerprint) on the same tree, submodules and runtime, or by its advisory failure if it has `continueOnError`. The answer is a `hit` when every required step is covered.
+
+```typescript
+import { DEFAULT_CACHE_ENV } from '@vibe-validate/config';
+import { getGitTreeHash, readLedgerNote } from '@vibe-validate/git';
+import { computeRuntime, decide, stepFingerprint } from '@vibe-validate/history';
+
+const { hash, submodules } = await getGitTreeHash();
+const lint = stepFingerprint({ name: 'lint', command: 'npm run lint', effectiveCwd: '.', continueOnError: false });
+
+const decision = decide(
+  {
+    tree: hash,
+    submodules: submodules ?? 'unknown', // 'unknown' never hits
+    ...computeRuntime(DEFAULT_CACHE_ENV), // or the configuration's own `cacheEnv`
+    required: [{ name: 'lint', fingerprint: lint }],
+  },
+  await readLedgerNote(hash),
+);
+
+if (decision.kind === 'hit') {
+  console.log(`passed in run ${decision.covered.get(lint)?.runId}`);
 } else {
-  // Record to git notes
-  const recordResult = await recordValidationHistory(treeHashBefore, result);
-
-  if (recordResult.recorded) {
-    console.log('📝 History recorded');
-  }
+  console.log(`not covered: ${decision.uncovered.get(lint)?.code}`);
 }
 ```
 
-### Read Validation History
+## Pruning
+
+Nothing is pruned automatically, except the two notes refs that 0.20 and earlier wrote, which `cleanupOldRefs()` deletes once they are idle for `OLD_REF_IDLE_DAYS` days.
 
 ```typescript
-import { readHistoryNote, listHistoryTreeHashes } from '@vibe-validate/history';
+import { checkLedgerHealth, pruneAllRunCache, pruneLedgerByAge } from '@vibe-validate/history';
 
-// Read specific tree hash
-const note = await readHistoryNote('abc123def456...');
+const { shouldWarn, warningMessage } = checkLedgerHealth();
+if (shouldWarn) console.log(warningMessage);
 
-if (note) {
-  console.log(`Found ${note.runs.length} validation runs for this tree`);
+const { removed } = await pruneLedgerByAge(90, { dryRun: true });
+console.log(`Would remove the notes of ${removed.length} trees`);
 
-  for (const run of note.runs) {
-    console.log(`- ${run.timestamp}: ${run.passed ? 'PASSED' : 'FAILED'}`);
-  }
-}
-
-// List all tree hashes with history
-const treeHashes = await listHistoryTreeHashes();
-console.log(`Total history: ${treeHashes.length} tree hashes`);
+const { notesPruned } = await pruneAllRunCache(true); // true: dry run
+console.log(`Would remove ${notesPruned} cached commands`);
 ```
 
-### Health Check
+`pruneLedgerTree(tree)` removes the note of one tree, and `deleteLedger()` removes the whole ledger.
 
-```typescript
-import { checkHistoryHealth } from '@vibe-validate/history';
+## API
 
-const health = await checkHistoryHealth();
+| Purpose | Exports |
+| --- | --- |
+| Answer a request | `decide`, `stepFingerprint`, `effectiveWorkingDirectory`, `computeRuntime` |
+| Write | `writeLedgerRecord`, `withholdPasses` |
+| Read for display | `listLedgerNotes`, `readLedgerNoteForDisplay` |
+| Record format | `LedgerRecordSchema`, `LedgerStepEntrySchema`, `serializeRecord`, `LEDGER_RECORD_VERSION`, `KNOWN_OUTCOMES`, `COVERING_OUTCOMES` |
+| Upkeep | `checkLedgerHealth`, `pruneLedgerByAge`, `pruneLedgerTree`, `deleteLedger`, `parseOlderThan`, `parsePruneTree`, `listOldRefs`, `cleanupOldRefs`, `OLD_REF_IDLE_DAYS` |
+| Run cache | `listRunCacheEntries`, `getRunCacheEntry`, `getAllRunCacheForTree`, `listRunCacheTreeHashes`, `getAllRunCacheEntries`, `pruneAllRunCache` |
 
-if (health.shouldWarn) {
-  console.log(health.warningMessage);
-  // Example output:
-  // ℹ️  Validation history has grown large (127 tree hashes)
-  //    Found 15 notes older than 90 days
-  //    Consider pruning: vibe-validate history prune --older-than "90 days"
-}
-```
+The types are exported beside them; see [src/index.ts](./src/index.ts).
 
-### Prune Old History
+## What a record holds
 
-```typescript
-import { pruneHistoryByAge } from '@vibe-validate/history';
+The tree hash, submodule hashes, runtime versions, start and finish time, branch, HEAD commit, the command and suite, and for each executed step its name, outcome and duration. A failed step also has its extracted errors and the paths of its output files, which can contain whatever the step printed and your temp directory's path. Environment variables listed in `cacheEnv` are recorded by name only, never by value.
 
-// Prune notes older than 90 days (dry run)
-const dryRunResult = await pruneHistoryByAge(90, {}, true);
-console.log(`Would prune ${dryRunResult.notesPruned} notes`);
+## Work protection
 
-// Actually prune
-const pruneResult = await pruneHistoryByAge(90);
-console.log(`Pruned ${pruneResult.notesPruned} notes`);
-console.log(`${pruneResult.notesRemaining} notes remaining`);
-```
-
-## Configuration
-
-```typescript
-import type { HistoryConfig } from '@vibe-validate/history';
-
-const config: HistoryConfig = {
-  enabled: true,
-
-  gitNotes: {
-    ref: 'vibe-validate/validate',  // Git notes ref namespace (v0.15.0: changed from 'runs')
-    maxRunsPerTree: 10,             // Keep last 10 runs per tree
-    maxOutputBytes: 10000,          // 10KB max per step output
-  },
-
-  retention: {
-    warnAfterDays: 30,              // Warn about notes >30 days old (v0.15.0: was 90)
-    warnAfterCount: 1000,           // Warn when >1000 tree hashes (v0.15.0: was 100, adjusted for run caching)
-  },
-};
-```
-
-## API Reference
-
-### Types
-
-- **ValidationRun**: Single validation run entry
-- **HistoryNote**: Git note structure (array of runs per tree)
-- **RecordResult**: Result of recording validation
-- **StabilityCheck**: Worktree stability check result
-- **HealthCheckResult**: History health check result
-- **PruneResult**: Result of pruning operation
-
-### Functions
-
-#### Recording
-- `recordValidationHistory(treeHash, result, config?)`: Record validation to git notes
-- `checkWorktreeStability(treeHashBefore)`: Check if tree changed during validation
-
-#### Reading
-- `readHistoryNote(treeHash, notesRef?)`: Read note for specific tree hash
-- `listHistoryTreeHashes(notesRef?)`: List all tree hashes with notes
-- `getAllHistoryNotes(notesRef?)`: Get all history notes
-- `hasHistoryForTree(treeHash, notesRef?)`: Check if history exists
-
-#### Pruning
-- `pruneHistoryByAge(olderThanDays, config?, dryRun?)`: Prune by age
-- `pruneAllHistory(config?, dryRun?)`: Prune all history
-
-#### Health
-- `checkHistoryHealth(config?)`: Check history health
-
-#### Utilities
-- `truncateValidationOutput(result, maxBytes?)`: Truncate validation output
-
-## Design
-
-### Git Tree Hash Caching
-
-Traditional validation caching (single state file):
-- Only remembers ONE tree hash
-- Switch branches → cache miss
-- Revert changes → cache miss
-
-Git notes caching (this package):
-- Remembers EVERY tree hash
-- Switch branches → cache hit (if tree unchanged)
-- Revert changes → cache hit
-- **Result**: Improved cache effectiveness
-
-### Note Structure
-
-```yaml
-# Git note: refs/notes/vibe-validate/runs → tree hash abc123
-treeHash: "abc123def456..."
-runs:
-  - id: "run-1729522215123"
-    timestamp: "2025-10-21T14:30:15.123Z"
-    duration: 2300
-    passed: true
-    branch: "feature/foo"
-    headCommit: "9abc3c4"
-    uncommittedChanges: false
-    result:
-      # Full validation result (output truncated to 10KB/step)
-```
-
-### Worktree Stability
-
-Critical safety feature: Verify tree unchanged during validation.
-
-```typescript
-// Before validation
-const treeHashBefore = await getGitTreeHash();
-
-// Run validation (potentially long-running)
-const result = await runValidation();
-
-// After validation - check stability
-const stability = await checkWorktreeStability(treeHashBefore);
-
-if (!stability.stable) {
-  // Tree changed during validation - don't cache
-  console.warn('⚠️  Worktree changed during validation');
-  return result; // Skip recording
-}
-
-// Safe to cache
-await recordValidationHistory(treeHashBefore, result);
-```
-
-## Privacy & Scope
-
-**Current Scope**: Local user validation caching only
-
-**What's recorded**:
-- ✅ Tree hash (content-based, no PII)
-- ✅ Timestamp
-- ✅ Branch name
-- ✅ HEAD commit
-- ✅ Validation results (truncated output)
-
-**What's NOT recorded** (privacy-first):
-- ❌ Author name/email (already in git history)
-- ❌ Machine hostname
-- ❌ Environment variables
-- ❌ File paths with usernames
-
-**Sharing**: Local by default (no auto-push to remote)
-
-## Work Protection
-
-Every validation run that records history also provides automatic work protection.
-
-### How Validation History Enables Recovery
-
-Each history entry stores:
-- `treeHash`: The git tree hash for that validation
-- `timestamp`: When validation occurred
-- `branch`: Which branch you were on
-- `headCommit`: Last commit at validation time
-- `uncommittedChanges`: Whether you had uncommitted work
-
-The `treeHash` is the key to recovery - it references a git tree object containing your files as they existed during that validation. Ignored paths (`.gitignore`, `.git/info/exclude`, global excludes) are **not** captured, so they cannot be recovered this way.
-
-### Recovery Workflow
-
-1. **Find the validation** you want to recover from:
-```bash
-vv history list
-```
-
-2. **Examine the tree hash** to see what files existed:
-```bash
-git ls-tree <tree-hash>
-```
-
-3. **View specific file content**:
-```bash
-git cat-file -p <tree-hash>:path/to/file.ts
-```
-
-4. **Recover files**:
-```bash
-# Single file
-git cat-file -p <tree-hash>:src/feature.ts > src/feature.ts
-
-# Entire directory
-git checkout <tree-hash> -- src/
-```
-
-### Example: Recovering from Accidental Loss
-
-```typescript
-// You were working on new features (unstaged)
-// Accidentally ran `git restore .`
-// Work is gone from file system!
-
-// But history remembers:
-const notes = await readHistoryNote(currentTreeHash);
-console.log(`Last validation: ${notes.runs[0].timestamp}`);
-console.log(`Tree hash: ${notes.treeHash}`);
-
-// Recover via git:
-// git cat-file -p <tree-hash>:src/lost-work.ts
-```
-
-### Privacy Implications
-
-Work protection does NOT increase privacy risks:
-- Git objects are local (not pushed unless you explicitly push git notes)
-- Only files already tracked or trackable are protected
-- .gitignore is respected (secrets stay ignored)
-- Tree hashes are content-based (no PII)
-
-See [Work Protection Guide](../../docs/work-protection.md) for comprehensive examples.
-
-## Future Extensions
-
-- Team sharing (opt-in)
-- Environment tracking (OS, Node version, CI matrix)
-- Analytics export (JSONL for SQLite/DuckDB analysis)
+The tree hash of a run names a git tree that holds the files as they were, so it can bring back work you lost. Nothing in the ledger keeps that tree alive: once `git gc` prunes its objects, the record remains but the files are gone. See the [Work Protection Guide](../../docs/work-protection.md).
 
 ## License
 

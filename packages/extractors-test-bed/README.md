@@ -19,9 +19,10 @@ This package contains **intentionally failing tests** designed to:
 |-----------|-------------|-----------|--------|
 | **Jest** | ✅ Supported | ✅ Supported | Implemented |
 | **Vitest** | ✅ Supported | ✅ Supported | Implemented |
+| **Playwright** | ✅ Supported | - | Implemented |
+| **AVA** | ✅ Supported | - | Implemented |
+| **Tape (TAP)** | ✅ Supported | - | Implemented |
 | **Mocha** | 🚧 Planned | 🚧 Planned | TODO |
-| **Playwright** | 🚧 Planned | 🚧 Planned | TODO |
-| **AVA** | 🤔 Consider | 🤔 Consider | Future |
 | **uvu** | 🤔 Consider | ❌ No XML | Future |
 
 ### Output Formats
@@ -30,8 +31,8 @@ This package contains **intentionally failing tests** designed to:
 |--------|-------------|----------|-----------|
 | **Text (ANSI)** | Raw console output with colors | Local development, CI logs | Framework-specific extractors |
 | **Text (stripped)** | Plain text, no ANSI codes | Parsed logs, file storage | Framework-specific extractors |
-| **JUnit XML** | Standardized test result format | CI systems, universal parsing | `junit-extractor.ts` (planned) |
-| **TAP** | Test Anything Protocol | Some CI systems | 🤔 Future consideration |
+| **JUnit XML** | Standardized test result format | CI systems, universal parsing | `junit` |
+| **TAP** | Test Anything Protocol | Some CI systems | `tap` |
 | **JSON** | Custom JSON reporters | Some test frameworks | 🤔 Future consideration |
 
 ### Package Managers
@@ -78,10 +79,9 @@ Each failure type should be tested across all supported frameworks:
 
 **80% Real vibe-validate code** (primary test subjects):
 ```typescript
-// tests/jest/vibe-validate-integration.test.ts
-import { validateSteps } from '@vibe-validate/core';
-import { loadConfig } from '@vibe-validate/config';
-import { extractTypeScriptErrors } from '@vibe-validate/extractors';
+// tests/jest/comprehensive-failures.test.ts
+import { loadConfigFromFile } from '@vibe-validate/config';
+import { autoDetectAndExtract } from '@vibe-validate/extractors';
 
 // INTENTIONAL failures using real vibe-validate packages
 // - Real import chains across monorepo
@@ -91,7 +91,7 @@ import { extractTypeScriptErrors } from '@vibe-validate/extractors';
 
 **20% Simple code** (edge cases):
 ```typescript
-// tests/jest/edge-cases.test.ts
+// tests/jest/calculator.test.ts
 import { Calculator } from '../../src/calculator.js';
 
 // Simple, isolated failures for specific extractor edge cases
@@ -118,19 +118,17 @@ import { Calculator } from '../../src/calculator.js';
 ```
 packages/extractors-test-bed/
 ├── src/
-│   ├── calculator.ts            # Simple code for edge cases
-│   └── vibe-integration.ts      # Helpers for vibe-validate usage
+│   └── calculator.ts            # Simple code for edge cases
 ├── tests/
 │   ├── jest/
-│   │   ├── vibe-validate.test.ts    # 80% - Real package usage
-│   │   └── edge-cases.test.ts       # 20% - Simple failures
+│   │   ├── comprehensive-failures.test.ts  # Real package usage
+│   │   └── calculator.test.ts              # Simple failures
 │   ├── vitest/
-│   │   ├── vibe-validate.test.ts
-│   │   └── edge-cases.test.ts
-│   ├── mocha/
-│   │   └── (planned)
-│   └── playwright/
-│       └── (planned)
+│   │   ├── comprehensive-failures.test.ts
+│   │   └── calculator.test.ts
+│   ├── ava/
+│   ├── playwright/
+│   └── tape/
 ├── scripts/
 │   └── capture-samples.ts       # Generate all samples (cross-platform)
 ├── junit-output/                # JUnit XML output directory
@@ -166,60 +164,6 @@ pnpm test:vitest
 # Vitest - JUnit XML
 pnpm test:vitest:junit
 ```
-
-### Health Checks - Prevent Bit Rot
-
-**Problem**: Test-bed is excluded from main validation to avoid polluting test results. But this creates bit-rot risk - code could break and we wouldn't notice until we need to regenerate samples months later.
-
-**Solution**: Health checks validate the **infrastructure works** and **extraction quality is high**, without checking exact output.
-
-```bash
-# Run all health checks (parallel for speed)
-pnpm run health-check
-
-# Run individual framework health checks
-pnpm run health-check:vitest
-pnpm run health-check:jest
-pnpm run health-check:junit
-```
-
-**What Health Checks Validate**:
-
-| Check | Purpose | Pass Criteria |
-|-------|---------|--------------|
-| **Tests Run** | Infrastructure works | Tests execute (even if they fail) |
-| **Extraction Quality** | Extractors produce high-quality results | `completeness >= 90%`, `confidence >= 90%` |
-| **Error Count Range** | Reasonable number of errors extracted | `10 <= errors.length <= 15` |
-| **Dependencies** | All packages install correctly | `pnpm install` succeeds |
-
-**What Health Checks DON'T Validate**:
-- ❌ Exact file/line numbers (those change as code evolves)
-- ❌ Exact error messages (those change with framework versions)
-- ❌ Specific error order (not guaranteed by frameworks)
-
-**Why This Approach Works**:
-- ✅ **Unit tests** (in `packages/extractors/test/`) verify exact correctness with static samples
-- ✅ **Health checks** (here) verify infrastructure remains functional and produces quality results
-- ✅ **Manual regeneration** (when needed) produces new samples for unit tests
-
-**Integration with Validation**:
-
-Health checks run as a **parallel phase** in `vibe-validate.config.yaml`:
-
-```yaml
-phases:
-  - name: test-bed-health
-    parallel: true  # All frameworks run in parallel for speed
-    steps:
-      - name: vitest-test-bed
-        command: cd packages/extractors-test-bed && pnpm health-check:vitest
-      - name: jest-test-bed
-        command: cd packages/extractors-test-bed && pnpm health-check:jest
-      - name: junit-test-bed
-        command: cd packages/extractors-test-bed && pnpm health-check:junit
-```
-
-This ensures test-bed infrastructure is validated on every commit, preventing bit rot while keeping the main test suite clean.
 
 ### Capture Samples for Extractor Testing
 
@@ -301,7 +245,7 @@ npx tsx test-generic-baseline.ts
 
 Example:
 ```typescript
-// tests/jest/vibe-validate.test.ts
+// tests/jest/comprehensive-failures.test.ts
 describe('Async Errors', () => {
   it('should handle unhandled rejection', async () => {
     // INTENTIONAL: Async function that rejects

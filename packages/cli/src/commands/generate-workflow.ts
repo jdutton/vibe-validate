@@ -23,6 +23,7 @@ import { mkdirSyncReal } from '@vibe-validate/utils';
 import { type Command } from 'commander';
 import { stringify as yamlStringify } from 'yaml';
 
+import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
 import { findGitRoot } from '../utils/git-detection.js';
 import { normalizeLineEndings } from '../utils/normalize-line-endings.js';
@@ -54,7 +55,6 @@ interface GitHubWorkflowStep {
   uses?: string;
   with?: Record<string, unknown>;
   run?: string;
-  'working-directory'?: string;
   env?: Record<string, string>;
   if?: string;
   shell?: string;
@@ -362,7 +362,7 @@ export function generateWorkflow(
   // GitHub Actions will automatically fail the job if exit code != 0
   jobSteps.push({
     name: 'Run validation',
-    run: getValidateCommand(packageManager),
+    run: getValidateCommand(packageManager, config.ci?.suite),
     env: {
       GH_TOKEN: '${{ github.token }}',
     },
@@ -532,7 +532,7 @@ export function generateWorkflowCommand(program: Command): void {
     .option('--check', 'Check if workflow is in sync with config (exit 0 if in sync, 1 if not)')
     .option('--dry-run', 'Show generated workflow without writing to file')
     .option('--coverage', 'Enable coverage reporting (Codecov)')
-    .option('--node-versions <versions>', 'Node.js versions to test (comma-separated, default: "20,22")')
+    .option('--node-versions <versions>', 'Node.js versions to test (comma-separated, default: ci.nodeVersions, else the version in package.json engines, else 22)')
     .option('--os <systems>', 'Operating systems to test (comma-separated, default: "ubuntu-latest")')
     .option('--fail-fast', 'Fail fast in matrix strategy (default: false)')
     .action(async (options: {
@@ -547,8 +547,7 @@ export function generateWorkflowCommand(program: Command): void {
         // Load configuration
         const config = await loadConfig();
         if (!config) {
-          console.error('❌ Failed to load vibe-validate config');
-          console.error('   Make sure vibe-validate.config.yaml exists and is valid.');
+          await reportUnusableConfig();
           process.exit(1);
         }
 
@@ -561,7 +560,7 @@ export function generateWorkflowCommand(program: Command): void {
         const ciOptions = ciConfigToWorkflowOptions(config);
         const generateOptions: GenerateWorkflowOptions = {
           projectRoot,
-          packageManager: detectPackageManager(projectRoot),
+          packageManager: ciOptions.packageManager,
           enableCoverage: options.coverage ?? ciOptions.enableCoverage ?? false,
           nodeVersions: options.nodeVersions
             ? options.nodeVersions.split(',').map(v => v.trim())
@@ -644,7 +643,7 @@ The \`generate-workflow\` command generates a \`.github/workflows/validate.yml\`
 - \`--check\` - Check if workflow is in sync with config (exit 0 if in sync, 1 if not)
 - \`--dry-run\` - Show generated workflow without writing to file
 - \`--coverage\` - Enable coverage reporting (Codecov)
-- \`--node-versions <versions>\` - Node.js versions to test (comma-separated, default: "20,22")
+- \`--node-versions <versions>\` - Node.js versions to test (comma-separated, default: \`ci.nodeVersions\`, else the version in package.json \`engines\`, else 22)
 - \`--os <systems>\` - Operating systems to test (comma-separated, default: "ubuntu-latest")
 - \`--fail-fast\` - Fail fast in matrix strategy (default: false)
 

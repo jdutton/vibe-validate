@@ -7,16 +7,18 @@
  * - --dry-run: Preview changes without writing files
  * - --setup-hooks: Install pre-commit hook only
  * - --setup-workflow: Create GitHub Actions workflow only
- * - --fix-gitignore: Add state file to .gitignore only
  */
 
 import { existsSync } from 'node:fs';
 import { rm, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { initTestRepo } from '@vibe-validate/git';
 import { safeExecFromString } from '@vibe-validate/utils';
 import { createTempTestDir } from '@vibe-validate/utils/test-helpers';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+
+import { executeWrapperSync } from '../helpers/test-command-runner.js';
 
 describe('init command - focused modes', () => {
   let testDir: string;
@@ -160,46 +162,61 @@ describe('init command - focused modes', () => {
     });
   });
 
-  describe('--fix-gitignore (deprecated)', () => {
-    it('should not create .gitignore (deprecated in v0.12.0)', async () => {
-      safeExecFromString(`node ${cliPath} init --fix-gitignore`, {
-        cwd: testDir,
-      });
+  describe('with --template', () => {
+    const TARGETS = ['vibe-validate.config.yaml', '.husky/pre-commit', '.github/workflows/validate.yml'];
+    const written = () => TARGETS.filter((file) => existsSync(join(testDir, file)));
+    const run = (args: string) => executeWrapperSync(args.split(' '), { cwd: testDir });
 
-      // Should not create .gitignore (deprecated operation)
-      const gitignorePath = join(testDir, '.gitignore');
-      expect(existsSync(gitignorePath)).toBe(false);
+    beforeEach(() => {
+      initTestRepo(testDir);
     });
 
-    it('should not modify existing .gitignore (deprecated in v0.12.0)', async () => {
-      const gitignorePath = join(testDir, '.gitignore');
-      const originalContent = 'node_modules/\n.env\n';
-      await writeFile(gitignorePath, originalContent);
+    it('should write the configuration, the hook and a workflow that is in sync', async () => {
+      await writeFile(join(testDir, 'package.json'), '{"engines":{"node":">=24"}}');
 
-      safeExecFromString(`node ${cliPath} init --fix-gitignore`, {
-        cwd: testDir,
-      });
+      const result = run('init --template typescript-nodejs --setup-workflow --setup-hooks');
 
-      // Content should remain unchanged
-      const content = await readFile(gitignorePath, 'utf-8');
-      expect(content).toBe(originalContent);
-      expect(content).not.toContain('.vibe-validate-state.yaml');
+      expect(result.status, result.stderr).toBe(0);
+      expect(written()).toEqual(TARGETS);
+      expect(await readFile(join(testDir, 'vibe-validate.config.yaml'), 'utf-8')).toContain('tsc --noEmit');
+      expect(run('generate-workflow --check').status).toBe(0);
+    });
+
+    it('should write nothing at all beside an existing configuration, unless forced', async () => {
+      const config = join(testDir, 'vibe-validate.config.yaml');
+      await writeFile(config, 'mine: true\n');
+
+      const refused = run('init --template minimal --setup-hooks');
+
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain('leave out --template');
+      expect(written()).toEqual([TARGETS[0]]);
+      expect(await readFile(config, 'utf-8')).toBe('mine: true\n');
+
+      expect(run('init --template minimal --setup-hooks --force').status).toBe(0);
+      expect(await readFile(config, 'utf-8')).toContain('validation:');
+    });
+
+    it('should name every file in a preview and write none', () => {
+      const result = run('init --template minimal --setup-workflow --setup-hooks --dry-run');
+
+      expect(result.status).toBe(0);
+      for (const file of TARGETS) expect(result.stdout).toContain(file);
+      expect(result.stdout).not.toContain('Cannot generate');
+      expect(written()).toEqual([]);
+    });
+
+    it('should write no hook when the workflow cannot be written, and say why in one line', () => {
+      const result = run('init --setup-workflow --setup-hooks');
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('--template');
+      expect(result.stderr).not.toContain('\n    at ');
+      expect(written()).toEqual([]);
     });
   });
 
   describe('combined flags', () => {
-    it('should support multiple focused modes together', async () => {
-      safeExecFromString(`node ${cliPath} init --setup-hooks --fix-gitignore`, {
-        cwd: testDir,
-      });
-
-      // Hooks should be created
-      expect(existsSync(join(testDir, '.husky', 'pre-commit'))).toBe(true);
-
-      // .gitignore should NOT be created (--fix-gitignore deprecated in v0.12.0)
-      expect(existsSync(join(testDir, '.gitignore'))).toBe(false);
-    });
-
     it('should support dry-run with focused modes', () => {
       const result = safeExecFromString(`node ${cliPath} init --setup-hooks --dry-run`, {
         cwd: testDir,

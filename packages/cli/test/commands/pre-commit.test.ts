@@ -1,16 +1,20 @@
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { SyncGuardMode, VibeValidateConfig } from '@vibe-validate/config';
 import * as core from '@vibe-validate/core';
 import * as git from '@vibe-validate/git';
-import * as history from '@vibe-validate/history';
+import { serializeRecord } from '@vibe-validate/history';
 import * as utils from '@vibe-validate/utils';
 import { mkdirSyncReal } from '@vibe-validate/utils';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import { preCommitCommand } from '../../src/commands/pre-commit.js';
 import * as configLoader from '../../src/utils/config-loader.js';
+import { buildRequest } from '../../src/utils/request.js';
 import { setupCommanderTest, setupTempDirTest, type CommanderTestEnv, type TempDirTestEnv } from '../helpers/commander-test-setup.js';
+import { CONFIG_FILE } from '../helpers/marker-fixture.js';
+import { createTreeHash, recordFor, TREE } from '../helpers/suite-fixtures.js';
 
 // Mock the core validation module
 vi.mock('@vibe-validate/core', async () => {
@@ -44,21 +48,10 @@ vi.mock('@vibe-validate/git', async () => {
     getRepositoryRoot: vi.fn(),
     getTrackingDivergence: vi.fn(),
     getUpstreamRef: vi.fn(),
-    getPartiallyStagedFiles: vi.fn().mockReturnValue([]),
-    isMergeInProgress: vi.fn(),
-    isRebaseInProgress: vi.fn(),
-  };
-});
-
-// Mock the history module
-vi.mock('@vibe-validate/history', async () => {
-  const actual = await vi.importActual<typeof history>('@vibe-validate/history');
-  return {
-    ...actual,
-    findCachedValidation: vi.fn(),
-    recordValidationHistory: vi.fn(),
-    checkWorktreeStability: vi.fn(),
-    checkHistoryHealth: vi.fn(),
+    readCommit: vi.fn(),
+    compareWithCommit: () => ({ isWhatWasChecked: true, unstagedFiles: [], untrackedFiles: [], submodules: [] }),
+    readLedgerNote: vi.fn(),
+    operationsInProgress: vi.fn(),
   };
 });
 
@@ -113,7 +106,7 @@ function noRefsFresh(error = 'network unreachable'): Record<string, { ok: boolea
 function createConfig(overrides: Partial<VibeValidateConfig> = {}): VibeValidateConfig {
   return {
     validation: {
-      phases: [],
+      phases: [{ name: 'Test', steps: [{ name: 'Test Step', command: 'echo test' }] }],
     },
     ...overrides,
   };
@@ -175,22 +168,6 @@ function createConfigWithSyncGuards(
 }
 
 /**
- * Factory: Create config with validation phases
- */
-function createConfigWithPhases(): VibeValidateConfig {
-  return createConfig({
-    validation: {
-      phases: [
-        {
-          name: 'Test',
-          steps: [{ name: 'Test Step', command: 'echo test' }],
-        },
-      ],
-    },
-  });
-}
-
-/**
  * Factory: Create successful branch sync result
  */
 function createBranchSyncResult(overrides: Partial<{
@@ -213,51 +190,16 @@ function createBranchSyncResult(overrides: Partial<{
 /**
  * Factory: Create successful validation result
  */
-function createValidationResult(overrides: Partial<{
-  timestamp: string;
-  passed: boolean;
-  phasesRun: number;
-  stepsRun: number;
-  duration: number;
-}> = {}) {
+function createValidationResult(): core.ValidationResult {
   return {
     timestamp: '2025-10-23T20:00:00Z',
     passed: true,
-    phasesRun: 0,
-    stepsRun: 0,
-    duration: 100,
-    ...overrides,
-  };
-}
-
-/**
- * Factory: Create history note with cache data
- */
-function createHistoryNote(treeHash: string, passed: boolean = true) {
-  return {
-    id: treeHash,
-    treeHash,
-    runs: [
+    phases: [
       {
-        timestamp: '2025-10-23T20:00:00Z',
-        duration: 30000,
-        passed,
-        branch: 'feature/test',
-        headCommit: 'abc123',
-        uncommittedChanges: false,
-        result: {
-          passed,
-          timestamp: '2025-10-23T20:00:00Z',
-          treeHash,
-          duration: 30000,
-          phases: [
-            {
-              name: 'Test',
-              passed,
-              steps: [{ name: 'Test Step', passed, duration: 1000 }],
-            },
-          ],
-        },
+        name: 'Test',
+        passed: true,
+        durationSecs: 1,
+        steps: [{ name: 'Test Step', provenance: 'executed', outcome: 'passed', passed: true, durationSecs: 1 }],
       },
     ],
   };
@@ -297,7 +239,7 @@ function setupBranchBehind(behindBy: number, hasTracking = true) {
   vi.mocked(git.getGitTreeHash).mockResolvedValue({
     hash: 'abc123def456' as git.TreeHash,
   });
-  vi.mocked(git.getPartiallyStagedFiles).mockReturnValue([]);
+  vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env });
   vi.mocked(git.getTrackingDivergence).mockReturnValue(
     hasTracking ? { ahead: 0, behind: behindBy } : null
   );
@@ -310,32 +252,24 @@ function setupBranchBehind(behindBy: number, hasTracking = true) {
 /**
  * Setup: Configure mocks for cache hit scenario
  */
-function setupCacheHit(treeHash: string) {
-  vi.mocked(git.getGitTreeHash).mockResolvedValue({
-    hash: treeHash as git.TreeHash,
-  });
-  const historyNote = createHistoryNote(treeHash, true);
-  vi.mocked(history.findCachedValidation).mockResolvedValue(historyNote.runs[0]);
+function setupCacheHit() {
+  const hash = createTreeHash();
+  vi.mocked(git.getGitTreeHash).mockResolvedValue(hash);
+  vi.mocked(git.readLedgerNote).mockImplementation(async (tree) => (tree === hash.hash ? passedNote(hash) : { kind: 'missing' }));
+}
+
+/** A ledger note in which every step of the default config passed. */
+function passedNote(hash: git.TreeHashResult): git.NoteRead {
+  const request = buildRequest(createConfig(), process.cwd(), 'default', hash);
+  return { kind: 'bytes', bytes: Buffer.from(serializeRecord(recordFor(request, { 'Test Step': 'passed' }))) };
 }
 
 /**
  * Setup: Configure mocks for cache miss scenario
  */
 function setupCacheMiss(treeHash: string) {
-  const treeHashResult: git.TreeHashResult = {
-    hash: treeHash as git.TreeHash,
-  };
-  vi.mocked(git.getGitTreeHash).mockResolvedValue(treeHashResult);
-  vi.mocked(history.findCachedValidation).mockResolvedValue(null);
-  vi.mocked(history.checkWorktreeStability).mockResolvedValue({
-    stable: true,
-    treeHashBefore: treeHash as git.TreeHash,
-    treeHashAfter: treeHash as git.TreeHash,
-  });
-  vi.mocked(history.recordValidationHistory).mockResolvedValue({
-    recorded: true,
-    treeHash: treeHash as git.TreeHash,
-  });
+  vi.mocked(git.getGitTreeHash).mockResolvedValue(createTreeHash({ hash: treeHash as git.TreeHash }));
+  vi.mocked(git.readLedgerNote).mockResolvedValue({ kind: 'missing' });
 }
 
 /**
@@ -343,7 +277,7 @@ function setupCacheMiss(treeHash: string) {
  */
 function setupMergeTest(isMerging: boolean) {
   vi.mocked(configLoader.loadConfig).mockResolvedValue(createConfig());
-  vi.mocked(git.isMergeInProgress).mockReturnValue(isMerging);
+  vi.mocked(git.operationsInProgress).mockReturnValue({ merge: isMerging, rebase: false });
   vi.mocked(git.checkBranchSync).mockResolvedValue(
     createBranchSyncResult({ isUpToDate: false, behindBy: 3 })
   );
@@ -511,7 +445,7 @@ function expectValidationNotRan() {
  */
 function expectCacheHitMessage() {
   expect(console.log).toHaveBeenCalledWith(
-    expect.stringContaining('Validation passed for this code')
+    expect.stringContaining('(0 executed, 1 cached)')
   );
 }
 
@@ -546,9 +480,8 @@ describe('pre-commit command', () => {
     vi.mocked(git.getRepositoryRoot).mockReset();
     vi.mocked(git.getTrackingDivergence).mockReset();
     vi.mocked(git.getUpstreamRef).mockReset();
-    vi.mocked(git.getPartiallyStagedFiles).mockReset();
-    vi.mocked(git.isMergeInProgress).mockReset();
-    vi.mocked(git.isRebaseInProgress).mockReset();
+    vi.mocked(git.readCommit).mockReset();
+    vi.mocked(git.readLedgerNote).mockReset().mockResolvedValue({ kind: 'missing' });
     vi.mocked(utils.safeExecSync).mockReset();
     vi.mocked(utils.safeExecFromString).mockReset();
     vi.mocked(utils.isToolAvailable).mockReset();
@@ -563,9 +496,8 @@ describe('pre-commit command', () => {
     vi.mocked(git.getTrackingDivergence).mockReturnValue({ ahead: 0, behind: 0 }); // Up to date by default
     vi.mocked(git.getUpstreamRef).mockReturnValue(UPSTREAM_REF); // Branch tracks origin/feature/test
     vi.mocked(git.fetchRemoteRefs).mockReturnValue(allRefsFresh()); // Remote reachable by default
-    vi.mocked(git.getPartiallyStagedFiles).mockReturnValue([]); // No partially staged by default
-    vi.mocked(git.isMergeInProgress).mockReturnValue(false); // No merge by default
-    vi.mocked(git.isRebaseInProgress).mockReturnValue(false); // No rebase by default
+    vi.mocked(git.readCommit).mockReturnValue({ staged: false, stagedFiles: [], partiallyStagedFiles: [], env: process.env }); // No partially staged by default
+    vi.mocked(git.operationsInProgress).mockReset().mockReturnValue({ merge: false, rebase: false });
     vi.mocked(utils.safeExecSync).mockReturnValue(''); // Default empty output
     vi.mocked(utils.safeExecFromString).mockReturnValue(''); // Default empty output
     vi.mocked(utils.isToolAvailable).mockReturnValue(false); // No tools available by default
@@ -687,6 +619,16 @@ describe('pre-commit command', () => {
       expectValidationRan();
     });
 
+    it('says so when an explicit gitleaks scan is skipped because gitleaks is not installed', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupSuccessfulPreCommit(createConfigWithSecretScanning(true, 'gitleaks protect --staged'));
+
+      await runPreCommit(env, 0);
+
+      expect(warn.mock.calls.join('\n')).toContain('gitleaks command not available, skipping');
+      expectValidationRan();
+    });
+
     it('should provide helpful error message when secrets detected', async () => {
       vi.mocked(configLoader.loadConfig).mockResolvedValue(
         createConfigWithSecretScanning(true, 'echo "Found: AWS_SECRET_KEY=abc123" && exit 1')
@@ -703,8 +645,8 @@ describe('pre-commit command', () => {
 
   describe('validation caching integration', () => {
     it('should use shared workflow which provides caching', async () => {
-      setupSuccessfulPreCommit(createConfigWithPhases());
-      setupCacheHit('abc123def456');
+      setupSuccessfulPreCommit(createConfig());
+      setupCacheHit();
 
       await runPreCommit(env, 0);
 
@@ -716,7 +658,7 @@ describe('pre-commit command', () => {
     });
 
     it('should run validation when cache misses', async () => {
-      setupSuccessfulPreCommit(createConfigWithPhases());
+      setupSuccessfulPreCommit(createConfig());
       setupCacheMiss('abc123def456');
 
       await runPreCommit(env, 0);
@@ -726,25 +668,22 @@ describe('pre-commit command', () => {
     });
 
     it('never replays the snapshot tree\'s cached pass when the tree changed before the cache lookup', async () => {
-      setupSuccessfulPreCommit(createConfigWithPhases());
-      setupCacheMiss('changed0tree');
-      // The snapshot sees the tree the hook started on; by the cache lookup
+      setupSuccessfulPreCommit(createConfig());
+      setupCacheHit();
+      // The snapshot sees the tree the hook started on; by the ledger lookup
       // (after fetch, sync guards and secret scanning) it has changed.
       vi.mocked(git.getGitTreeHash)
-        .mockResolvedValueOnce({ hash: 'snapshot0tree' as git.TreeHash })
-        .mockResolvedValue({ hash: 'changed0tree' as git.TreeHash });
-      const passedOnSnapshot = createHistoryNote('snapshot0tree', true).runs[0];
-      vi.mocked(history.findCachedValidation).mockImplementation(async ({ hash }) =>
-        hash === 'snapshot0tree' ? passedOnSnapshot : null
-      );
+        .mockResolvedValueOnce(createTreeHash())
+        .mockResolvedValue(createTreeHash({ hash: 'changed0tree' as git.TreeHash }));
 
       await runPreCommit(env, 0);
 
-      expect(history.findCachedValidation).not.toHaveBeenCalledWith(expect.objectContaining({ hash: 'snapshot0tree' }));
+      expect(git.readLedgerNote).not.toHaveBeenCalledWith(TREE);
       expect(core.runValidation).toHaveBeenCalledOnce();
       // The runner reuses the lock's hash rather than hashing again
       expect(core.runValidation).toHaveBeenCalledWith(expect.objectContaining({ treeHash: 'changed0tree' }));
-      expect(git.getGitTreeHash).toHaveBeenCalledTimes(2);
+      // Snapshot, lock, and after the run
+      expect(git.getGitTreeHash).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -762,7 +701,7 @@ describe('pre-commit command', () => {
 
       await runPreCommit(env, 0);
 
-      expect(git.isMergeInProgress).toHaveBeenCalled();
+      expect(git.operationsInProgress).toHaveBeenCalled();
       expect(git.checkBranchSync).not.toHaveBeenCalled();
     });
 
@@ -773,7 +712,7 @@ describe('pre-commit command', () => {
       // no longer gates the commit.
       await runPreCommit(env, 0);
 
-      expect(git.isMergeInProgress).toHaveBeenCalled();
+      expect(git.operationsInProgress).toHaveBeenCalled();
       expect(git.checkBranchSync).toHaveBeenCalled();
       expectWarnContains('Branch is behind origin/main by 3 commit(s)');
     });
@@ -802,11 +741,11 @@ describe('pre-commit command', () => {
       // rewinding; sync against origin/main is meaningless. Mirror the merge
       // short-circuit: skip checkBranchSync, let validation run.
       setupSuccessfulPreCommit();
-      vi.mocked(git.isRebaseInProgress).mockReturnValue(true);
+      vi.mocked(git.operationsInProgress).mockReturnValue({ merge: false, rebase: true });
 
       await runPreCommit(env, 0);
 
-      expect(git.isRebaseInProgress).toHaveBeenCalled();
+      expect(git.operationsInProgress).toHaveBeenCalled();
       expect(git.checkBranchSync).not.toHaveBeenCalled();
     });
   });
@@ -868,7 +807,7 @@ describe('pre-commit command', () => {
 
       it('should not fetch the base branch ref while a merge is in progress', async () => {
         setupSuccessfulPreCommit();
-        vi.mocked(git.isMergeInProgress).mockReturnValue(true);
+        vi.mocked(git.operationsInProgress).mockReturnValue({ merge: true, rebase: false });
 
         await runPreCommit(env, 0);
 
@@ -880,7 +819,7 @@ describe('pre-commit command', () => {
         // Mid-rebase HEAD is detached: the base comparison is meaningless and
         // there is no upstream to compare against either.
         setupSuccessfulPreCommit();
-        vi.mocked(git.isRebaseInProgress).mockReturnValue(true);
+        vi.mocked(git.operationsInProgress).mockReturnValue({ merge: false, rebase: true });
 
         await runPreCommit(env, 0);
 
@@ -893,7 +832,7 @@ describe('pre-commit command', () => {
         // tracking branch", which is false — and it would print on every commit
         // during a conflict resolution.
         setupSuccessfulPreCommit();
-        vi.mocked(git.isRebaseInProgress).mockReturnValue(true);
+        vi.mocked(git.operationsInProgress).mockReturnValue({ merge: false, rebase: true });
 
         await runPreCommit(env, 0);
 
@@ -1318,6 +1257,7 @@ describe('pre-commit command', () => {
       const configDir = tempEnv.testDir;
       const subdir = join(configDir, 'packages', 'foo');
       mkdirSyncReal(subdir, { recursive: true });
+      writeFileSync(join(configDir, CONFIG_FILE), '');
 
       // Setup all necessary mocks for pre-commit to reach validation
       vi.mocked(configLoader.loadConfig).mockResolvedValue(createConfig());
@@ -1348,6 +1288,7 @@ describe('pre-commit command', () => {
       const configDir = tempEnv.testDir;
       const subdir = join(configDir, 'packages', 'bar');
       mkdirSyncReal(subdir, { recursive: true });
+      writeFileSync(join(configDir, CONFIG_FILE), '');
 
       vi.mocked(configLoader.loadConfigWithDir).mockResolvedValue({
         config: createConfig(),

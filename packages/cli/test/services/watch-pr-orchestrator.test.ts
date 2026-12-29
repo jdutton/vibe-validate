@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { WatchPRResultSchema } from '../../src/schemas/watch-pr-result.schema.js';
+import { CacheManager } from '../../src/services/cache-manager.js';
 import { GitHubFetcher } from '../../src/services/github-fetcher.js';
 import { HistorySummaryBuilder } from '../../src/services/history-summary-builder.js';
 import { WatchPROrchestrator } from '../../src/services/watch-pr-orchestrator.js';
@@ -493,6 +494,20 @@ describe('WatchPROrchestrator', () => {
       // Verify result structure is correct
       expect(result.checks.github_actions).toHaveLength(1);
       expect(result.checks.github_actions[0].conclusion).toBe('failure');
+    });
+
+    it('should still report the failure when its logs cannot be saved', async () => {
+      setupFailedIntegrationTestMocks(mockPRNumber, mockRunId);
+      vi.spyOn(GitHubFetcher.prototype, 'fetchRunLogs').mockResolvedValue('mock test failure logs');
+      vi.spyOn(CacheManager.prototype as unknown as { initDirectories: () => void }, 'initDirectories').mockImplementation(() => {});
+      vi.spyOn(CacheManager.prototype, 'saveLog').mockRejectedValue(new Error('log folder refused'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const result = await orchestrator.buildResultForRun(mockPRNumber, mockRunId, { useCache: true });
+
+      expect(result.checks.github_actions[0]).toMatchObject({ conclusion: 'failure' });
+      expect(result.checks.github_actions[0].log_file).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('log folder refused'));
     });
 
     it('should retry log extraction on race condition errors', async () => {

@@ -8,13 +8,13 @@
  * Safety principles:
  * 1. NEVER delete branches with unpushed work
  * 2. Auto-delete only if 100% safe (merged + no unpushed commits)
- * 3. All deletions are recoverable via reflog
+ * 3. Every deletion comes with the command that restores the branch, until git prunes its commit
  * 4. Never touch protected branches (main/master/develop)
  *
  * @packageDocumentation
  */
 
-import { isToolAvailable } from '@vibe-validate/utils';
+import { isToolAvailable, quoteName } from '@vibe-validate/utils';
 
 import { listPullRequests, fetchPRDetails, type GitHubPullRequest } from './gh-commands.js';
 import { getCurrentBranch } from './git-commands.js';
@@ -35,8 +35,12 @@ export interface BranchGitFacts {
   mergedToMain: boolean;
   /** Remote tracking status */
   remoteStatus: RemoteStatus;
-  /** Number of unpushed commits */
+  /** Commits its remote branch lacks; 0 also when there is no remote branch to compare with */
   unpushedCommitCount: number;
+  /** Commits the default branch lacks; only for an unmerged branch without a remote branch */
+  commitsNotInDefault?: number;
+  /** SHA of the last commit, which restores a deleted branch */
+  lastCommit: string;
   /** Last commit date (ISO 8601) */
   lastCommitDate: string;
   /** Last commit author */
@@ -97,59 +101,51 @@ export interface CleanupContext {
   defaultBranch: string;
   /** Branch we were on before switching */
   previousBranch?: string;
-  /** Current branch after potential switch */
-  currentBranch: string;
+  /** Current branch after potential switch, absent on a detached HEAD */
+  currentBranch?: string;
   /** Did we switch branches during cleanup? */
   switchedBranch: boolean;
   /** Why we switched (if applicable) */
   switchReason?: string;
 }
 
+/** The branch a ref names, if this repository has it as a local branch */
+function localBranchNamed(ref: string, prefix: string): string | undefined {
+  const name = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
+  return name && tryGitCommand(['rev-parse', '--verify', `refs/heads/${name}`]) ? name : undefined;
+}
+
+/** What git prints, or nothing if it fails */
+function outputOf(args: string[]): string {
+  try {
+    return execGitCommand(args);
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Detect the repository's default branch
  *
  * Tries multiple methods in order of reliability:
- * 1. Remote HEAD symbolic ref (most reliable)
- * 2. Git config init.defaultBranch
+ * 1. Remote HEAD symbolic ref (most reliable), if this repository has that branch
+ * 2. Git config init.defaultBranch, if this repository has that branch
  * 3. Fallback to 'main'
  *
- * @param options - Options for detection
  * @returns Default branch name
- * @throws Error if throwOnError is true and detection fails
+ * @throws Error if the remote HEAD names a branch the remote no longer has
  */
-export function detectDefaultBranch(options: { throwOnError?: boolean } = {}): string {
-  const { throwOnError = false } = options;
-
-  try {
-    // Try remote HEAD symbolic ref first (most reliable)
-    const symbolicRef = execGitCommand(['symbolic-ref', 'refs/remotes/origin/HEAD']);
-    const regex = /refs\/heads\/(.+)$/;
-    const match = regex.exec(symbolicRef);
-    if (match) {
-      return match[1];
-    }
-  } catch {
-    // Fall through to next method
+export function detectDefaultBranch(): string {
+  const remoteHead = outputOf(['symbolic-ref', 'refs/remotes/origin/HEAD']);
+  if (remoteHead && !tryGitCommand(['rev-parse', '--verify', remoteHead])) {
+    // Any other guess would leave the real default branch unprotected
+    const name = remoteHead.replace('refs/remotes/', '');
+    throw new Error(`Cannot tell the default branch: origin/HEAD points to ${name}, which is gone. Run: git remote set-head origin --auto`);
   }
-
-  try {
-    // Try git config
-    const configBranch = execGitCommand(['config', '--get', 'init.defaultBranch']);
-    if (configBranch) {
-      // Remove refs/heads/ prefix if present
-      return configBranch.replace(/^refs\/heads\//, '');
-    }
-  } catch {
-    // Fall through to fallback
-  }
-
-  // Check if we should throw or use fallback
-  if (throwOnError && !tryGitCommand(['rev-parse', '--verify', 'main'])) {
-    throw new Error('Unable to detect default branch');
-  }
-
-  // Last resort fallback
-  return 'main';
+  // init.defaultBranch names the first branch of new repositories, not of this one: Git for Windows can set it to master
+  return localBranchNamed(remoteHead, 'refs/remotes/origin/')
+    ?? localBranchNamed(outputOf(['config', '--get', 'init.defaultBranch']), 'refs/heads/')
+    ?? 'main';
 }
 
 /**
@@ -204,7 +200,7 @@ export function getUnpushedCommitCount(branch: string, remoteRef: string | null)
   }
 
   try {
-    const count = execGitCommand(['rev-list', '--count', `${remoteRef}..${branch}`]);
+    const count = execGitCommand(['rev-list', '--count', `refs/remotes/${remoteRef}..refs/heads/${branch}`, '--']);
     return Number.parseInt(count, 10) || 0;
   } catch {
     return 0;
@@ -215,13 +211,13 @@ export function getUnpushedCommitCount(branch: string, remoteRef: string | null)
  * Gather git facts about a branch
  *
  * @param branch - Branch name
- * @param _defaultBranch - Default branch name (reserved for future use)
+ * @param defaultBranch - Default branch name
  * @param mergedBranches - Set of branch names that are merged to main
  * @returns Git facts about the branch
  */
 export async function gatherBranchGitFacts(
   branch: string,
-  _defaultBranch: string,
+  defaultBranch: string,
   mergedBranches: Set<string>
 ): Promise<BranchGitFacts> {
   // Check if merged to main
@@ -254,16 +250,20 @@ export async function gatherBranchGitFacts(
 
   // Get unpushed commit count
   const unpushedCommitCount = getUnpushedCommitCount(branch, remoteRef);
+  const commitsNotInDefault = mergedToMain || remoteStatus === 'exists'
+    ? undefined
+    : Number.parseInt(execGitCommand(['rev-list', '--count', `refs/heads/${defaultBranch}..refs/heads/${branch}`, '--']), 10);
 
   // Get commit info
   const commitInfo = execGitCommand([
     'log',
     '-1',
-    '--format=%aI%n%an',
-    branch,
+    '--format=%aI%n%an%n%H',
+    `refs/heads/${branch}`,
+    '--',
   ]);
 
-  const [lastCommitDate, lastCommitAuthor] = commitInfo.split('\n');
+  const [lastCommitDate, lastCommitAuthor, lastCommit] = commitInfo.split('\n');
 
   // Calculate days since activity
   const commitDate = new Date(lastCommitDate);
@@ -277,6 +277,8 @@ export async function gatherBranchGitFacts(
     mergedToMain,
     remoteStatus,
     unpushedCommitCount,
+    ...(commitsNotInDefault === undefined ? {} : { commitsNotInDefault }),
+    lastCommit,
     lastCommitDate,
     lastCommitAuthor,
     daysSinceActivity,
@@ -289,7 +291,6 @@ export async function gatherBranchGitFacts(
  * A branch is auto-delete safe if:
  * - Merged to main (detected by git)
  * - Zero unpushed commits
- * - Even if deleted, it's recoverable via reflog
  *
  * @param facts - Git facts about the branch
  * @returns true if safe to auto-delete
@@ -313,7 +314,7 @@ export function isAutoDeleteSafe(facts: BranchGitFacts): boolean {
  *
  * A branch needs review if:
  * - Not merged (could be squash/rebase merged)
- * - Zero unpushed commits (safe from data loss)
+ * - No commit is known to be unpushed; without a remote branch, nobody knows
  * - Remote deleted OR >30 days old
  * - NOT if has open PR (obviously keep)
  * - NOT if has unpushed work (obviously keep)
@@ -584,10 +585,11 @@ export interface CleanupResult {
  * Setup cleanup context and handle current branch switching
  *
  * If we're on a branch that needs cleanup, switch to default branch first.
+ * A dry run stays where it is.
  *
  * @returns Cleanup context
  */
-export async function setupCleanupContext(): Promise<CleanupContext> {
+export async function setupCleanupContext({ dryRun = false }: { dryRun?: boolean } = {}): Promise<CleanupContext> {
   const currentBranch = getCurrentBranch();
   const defaultBranch = detectDefaultBranch();
   const remote = 'origin'; // Currently hardcoded, will be configurable in future
@@ -611,18 +613,17 @@ export async function setupCleanupContext(): Promise<CleanupContext> {
     repository,
     remote,
     defaultBranch,
-    currentBranch,
+    ...(currentBranch ? { currentBranch } : {}),
     switchedBranch: false,
   };
 
-  // If already on default branch, nothing to do
-  if (currentBranch === defaultBranch) {
+  if (dryRun || !currentBranch || currentBranch === defaultBranch) {
     return context;
   }
 
   // Check if current branch needs cleanup
   const mergedBranches = new Set(
-    execGitCommand(['branch', '--merged', defaultBranch])
+    execGitCommand(['branch', '--merged', `refs/heads/${defaultBranch}`])
       .split('\n')
       .map(b => b.trim().replace(/^\*\s+/, ''))
       .filter(Boolean)
@@ -644,7 +645,8 @@ export async function setupCleanupContext(): Promise<CleanupContext> {
 
   if (shouldSwitch) {
     // Switch to default branch
-    execGitCommand(['checkout', defaultBranch]);
+    // `--`: a file can have the name, too
+    execGitCommand(['checkout', defaultBranch, '--']);
 
     context.previousBranch = currentBranch;
     context.currentBranch = defaultBranch;
@@ -656,43 +658,39 @@ export async function setupCleanupContext(): Promise<CleanupContext> {
 }
 
 /**
- * Generate assessment text for a branch needing review
+ * Generate assessment text for a branch needing review: what is known about it,
+ * and what deleting it can lose. Never that it is safe, since git cannot tell.
  */
 export function generateAssessment(gitFacts: BranchGitFacts, githubFacts?: BranchGitHubFacts): string {
-  if (gitFacts.remoteStatus === 'deleted') {
-    return generateDeletedRemoteAssessment(gitFacts, githubFacts);
+  const { remoteStatus, daysSinceActivity, commitsNotInDefault } = gitFacts;
+  const count = commitsNotInDefault === 1 ? '1 commit' : `${commitsNotInDefault ?? 'an unknown number of'} commits`;
+  // 0 for a merged branch that another worktree has checked out: git marks it, and it is not counted as merged
+  const lacks = (advice: string): string =>
+    commitsNotInDefault === 0 ? 'The default branch has every commit of it' : `The default branch lacks ${count} of it: ${advice}`;
+  if (remoteStatus === 'never_pushed') {
+    return [
+      `No commit for ${daysSinceActivity} days`,
+      'It has no upstream: unless it was pushed without one, it exists only in this clone',
+      lacks('deleting it can lose them'),
+    ].join('\n');
   }
-
-  if (gitFacts.remoteStatus === 'never_pushed' && gitFacts.daysSinceActivity >= 90) {
-    return `Old abandoned branch (${gitFacts.daysSinceActivity} days)\nNever pushed to remote\nNo unpushed commits (safe to delete)`;
-  }
-
-  return 'Needs manual review';
+  return [
+    'This clone has no copy of its remote branch, so git cannot tell which commits were never pushed',
+    ...describePullRequest(githubFacts),
+    lacks('check that they were merged before you delete it'),
+  ].join('\n');
 }
 
-/**
- * Generate assessment for branch with deleted remote
- */
-export function generateDeletedRemoteAssessment(
-  gitFacts: BranchGitFacts,
-  githubFacts?: BranchGitHubFacts
-): string {
-  let text = 'Remote deleted by GitHub\n';
-
-  if (githubFacts?.prNumber) {
-    text += `PR #${githubFacts.prNumber} ${githubFacts.prState ?? 'unknown'} ${gitFacts.daysSinceActivity} days ago`;
-    if (githubFacts.mergedBy) {
-      text += ` by ${githubFacts.mergedBy}`;
-    }
-    text += '\n';
-
-    if (githubFacts.mergeMethod) {
-      text += `${githubFacts.mergeMethod} merge explains why git branch --merged returned false\n`;
-    }
-  }
-
-  text += 'No unpushed commits (safe to delete)';
-  return text;
+function describePullRequest({ prNumber, prState, mergeMethod, mergedAt, mergedBy }: BranchGitHubFacts = {}): string[] {
+  if (prNumber === undefined) return [];
+  const when = mergedAt ? ` on ${mergedAt.slice(0, 10)}` : '';
+  const who = mergedBy ? ` by ${mergedBy}` : '';
+  return [
+    `PR #${prNumber} ${prState ?? 'unknown'}${when}${who}`,
+    ...(mergeMethod === 'squash' || mergeMethod === 'rebase'
+      ? ['A squash or rebase merge would explain why git does not count the branch as merged']
+      : []),
+  ];
 }
 
 /**
@@ -700,7 +698,7 @@ export function generateDeletedRemoteAssessment(
  */
 export function tryDeleteBranch(gitFacts: BranchGitFacts): { deleted: boolean; error?: string } {
   try {
-    execGitCommand(['branch', '-d', gitFacts.name]);
+    execGitCommand(['branch', '-d', '--', gitFacts.name]);
     return { deleted: true };
   } catch (error) {
     return {
@@ -773,13 +771,24 @@ export function categorizeBranches(
   return { autoDeleted, wouldDelete, needsReview: branchesNeedingReview };
 }
 
+/** The commands that delete a branch and bring it back, to paste into a shell */
+function branchCommands(branch: string, commit: string): Pick<BranchAssessment, 'deleteCommand' | 'recoveryCommand'> {
+  const name = quoteName(branch);
+  if (branch.startsWith('-')) {
+    // git branch deletes such a name but does not create it
+    const ref = quoteName(`refs/heads/${branch}`);
+    return { deleteCommand: `git branch -D -- ${name}`, recoveryCommand: `git update-ref ${ref} ${commit}` };
+  }
+  return { deleteCommand: `git branch -D ${name}`, recoveryCommand: `git branch ${name} ${commit}` };
+}
+
 /**
  * Perform comprehensive branch cleanup
  *
  * This is the main entry point for branch cleanup. It:
- * 1. Sets up context and switches branches if needed
- * 2. Gathers all local branches
- * 3. Analyzes each branch (git facts + GitHub enrichment)
+ * 1. Gathers all local branches
+ * 2. Analyzes each branch (git facts + GitHub enrichment)
+ * 3. Switches to the default branch if the current one is to be cleaned up
  * 4. Categorizes branches (auto-delete vs needs-review)
  * 5. Deletes safe branches (or reports `wouldDelete` if `dryRun` is true)
  * 6. Returns structured result with YAML-compatible format
@@ -793,19 +802,20 @@ export async function cleanupBranches(
 ): Promise<CleanupResult> {
   const { dryRun = false } = options;
 
-  // Step 1: Setup context (may switch branches)
-  const context = await setupCleanupContext();
+  // Step 1: Setup context, without switching branches yet
+  let context = await setupCleanupContext({ dryRun: true });
 
   // Step 2: Get all local branches (excluding protected)
-  const allBranches = execGitCommand(['branch', '--format=%(refname:short)'])
+  // The short form of a name that is also a tag is heads/<name>
+  const allBranches = execGitCommand(['for-each-ref', '--format=%(refname)', 'refs/heads'])
     .split('\n')
-    .map(b => b.trim())
+    .map(b => b.trim().replace(/^refs\/heads\//, ''))
     .filter(Boolean)
     .filter(b => !isProtectedBranch(b, context.defaultBranch));
 
   // Step 3: Get merged branches list (for efficient lookup)
   const mergedBranches = new Set(
-    execGitCommand(['branch', '--merged', context.defaultBranch])
+    execGitCommand(['branch', '--merged', `refs/heads/${context.defaultBranch}`])
       .split('\n')
       .map(b => b.trim().replace(/^\*\s+/, ''))
       .filter(Boolean)
@@ -820,14 +830,16 @@ export async function cleanupBranches(
       gitFacts,
       assessment: {
         summary: '',
-        deleteCommand: `git branch -D ${branch}`,
-        recoveryCommand: `git reflog | grep '${branch}' | head -1`,
+        ...branchCommands(branch, gitFacts.lastCommit),
       },
     });
   }
 
   // Step 5: Enrich with GitHub data (throws if gh not available)
   await enrichWithGitHubData(analyses, context.repository);
+
+  // Only now: without an answer from GitHub the cleanup fails, and must leave everything as it was
+  if (!dryRun) context = await setupCleanupContext();
 
   // Step 6: Categorize and (unless dry-run) delete safe branches
   const { autoDeleted, wouldDelete, needsReview } = categorizeBranches(analyses, { dryRun });
@@ -843,9 +855,8 @@ export async function cleanupBranches(
       totalBranchesAnalyzed: analyses.length,
     },
     recoveryInfo:
-      'Deleted branches are recoverable for 30 days via git reflog:\n' +
-      '  git reflog\n' +
-      '  git checkout -b <branch-name> <SHA>',
+      'Note the SHA that git branch -D prints. Until git prunes the commit, this restores the branch:\n' +
+      '  git branch <name> <SHA>',
   };
 
   if (dryRun) {

@@ -5,24 +5,31 @@
  * Provides concise, structured error information to save AI agent context windows.
  */
 
-import { writeFile, readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 
 import type { OutputLine, ParentContext } from '@vibe-validate/core';
 import {
+  createCombinedJsonl,
+  createLogFileWrite,
   spawnCommand,
+  stoppingOnSignals,
   parseVibeValidateOutput,
   getGitRoot,
   getTempFilename,
   readParentContext,
   buildChildContext,
+  classifyStepExit,
+  explainStepExit,
   serializeForEnv,
   PARENT_CONTEXT_ENV,
+  warnOutputSkipped,
 } from '@vibe-validate/core';
 import { autoDetectAndExtract } from '@vibe-validate/extractors';
-import { getGitTreeHash, encodeRunCacheKey, extractYamlWithPreamble, addNote, readNote, type NotesRef } from '@vibe-validate/git';
+import { getGitTreeHash, extractYamlWithPreamble, addNote, readNote, removeNotesRefs, type NotesRef, type TreeHashResult } from '@vibe-validate/git';
 import type { RunCacheNote } from '@vibe-validate/history';
-import { normalizePath, toForwardSlash } from '@vibe-validate/utils';
+import { isWithin, normalizePath } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 import yaml from 'yaml';
@@ -30,82 +37,33 @@ import yaml from 'yaml';
 import { type RunResult } from '../schemas/run-result-schema.js';
 import { getCommandName } from '../utils/command-name.js';
 import { logDebug, logWarning } from '../utils/logger.js';
+import { inRepository } from '../utils/project-dir.js';
+import { runCacheKeyFor, startsVibeValidate } from '../utils/run-cache-key.js';
+import { parseRunCacheNote } from '../utils/run-cache-note.js';
 import { getRunOutputDir, ensureDir } from '../utils/temp-files.js';
+import { hasVerdictLine } from '../utils/verdict.js';
+import { parseWholeNumber } from '../utils/whole-number.js';
 
 const NOT_IN_GIT_REPO_ERROR = 'Not in a git repository';
 
 export function runCommand(program: Command): void {
   program
+    .enablePositionalOptions() // passThroughOptions needs it
     .command('run')
     .description('Run a command and extract LLM-friendly errors (with smart caching). Spawned steps run with GIT_* env vars stripped to prevent parent-repo corruption when invoked as a git hook (see docs/skills/vibe-validate/git-hook-safety.md).')
     .argument('<command...>', 'Command to execute (multiple words supported)')
     .option('--check', 'Check if cached result exists without executing')
     .option('--force', 'Force execution and update cache (bypass cache read)')
-    .option('--cwd <directory>', 'Working directory relative to git root (default: git root)')
-    .option('--head <lines>', 'Display first N lines of output after YAML (on stderr)', Number.parseInt)
-    .option('--tail <lines>', 'Display last N lines of output after YAML (on stderr)', Number.parseInt)
+    .option('--cwd <directory>', 'Run in this folder, given relative to the git root (default: the current folder)')
+    .option('--head <lines>', 'Display first N lines of output after YAML (on stderr)', parseWholeNumber)
+    .option('--tail <lines>', 'Display last N lines of output after YAML (on stderr)', parseWholeNumber)
     .option('--verbose', 'Display all output after YAML (on stderr)')
-    .helpOption(false) // Disable automatic help to avoid conflicts with commands that use --help
-    .allowUnknownOption() // Allow unknown options in the command
+    .passThroughOptions() // Options after the command belong to the command
+    .addHelpText('after', () => runExamples())
     // eslint-disable-next-line sonarjs/cognitive-complexity -- Complex command handling logic, refactoring would reduce readability
-    .action(async (commandParts: string[], options: { check?: boolean; force?: boolean; cwd?: string; head?: number; tail?: number; verbose?: boolean }) => {
-      // WORKAROUND: Commander.js with allowUnknownOption() strips ALL options from commandParts
-      // Parse directly from process.argv to get the actual command with our options parsed correctly
-      const argv = process.argv;
-      const runIndex = argv.findIndex(arg => arg === 'run' || arg.endsWith('/vv') || arg.endsWith('/vibe-validate'));
-
-      let actualOptions: typeof options;
-      let commandString: string;
-
-      if (runIndex === -1) {
-        // Test environment or non-standard invocation - fallback to Commander's parsing
-        actualOptions = options;
-        commandString = commandParts.join(' ');
-      } else {
-        // Real CLI environment - manually parse argv to get correct options
-        actualOptions = {};
-        const actualCommand: string[] = [];
-
-        let i = runIndex + 1;
-        while (i < argv.length) {
-          const arg = argv[i];
-
-          if (arg === '--verbose') {
-            actualOptions.verbose = true;
-            i++;
-          } else if (arg === '--check') {
-            actualOptions.check = true;
-            i++;
-          } else if (arg === '--force') {
-            actualOptions.force = true;
-            i++;
-          } else if (arg === '--cwd' && i + 1 < argv.length) {
-            actualOptions.cwd = argv[i + 1];
-            i += 2;
-          } else if (arg === '--head' && i + 1 < argv.length) {
-            actualOptions.head = Number.parseInt(argv[i + 1], 10);
-            i += 2;
-          } else if (arg === '--tail' && i + 1 < argv.length) {
-            actualOptions.tail = Number.parseInt(argv[i + 1], 10);
-            i += 2;
-          } else {
-            // Not a known option - rest is the command
-            actualCommand.push(...argv.slice(i));
-            break;
-          }
-        }
-
-        commandString = actualCommand.join(' ');
-      }
-
-      // If command is empty or starts with a flag (like --help), show help for run command
-      // This handles cases like: vv run --help, vv run --verbose --help, vv run --help bob
-      const trimmedCommand = commandString.trim();
-      if (!trimmedCommand || trimmedCommand.startsWith('-')) {
-        // No command or command starts with a flag - show run command help
-        showRunHelp();
-        process.exit(0);
-      }
+    .action(async (commandParts: string[], options: { check?: boolean; force?: boolean; cwd?: string; head?: number; tail?: number; verbose?: boolean }, command: Command) => inRepository(async () => {
+      const commandString = commandParts.join(' ');
+      if (!commandString.trim()) command.error('error: the command is empty');
 
       // Pass-through mode: when running inside another vibe-validate command
       // (parent set VV_PARENT_CONTEXT with capturing=true), we just exec the
@@ -121,7 +79,7 @@ export function runCommand(program: Command): void {
       if (parent?.capturing) {
         let passThroughExitCode: number;
         try {
-          passThroughExitCode = await executePassThrough(commandString, parent, actualOptions.cwd);
+          passThroughExitCode = await stoppingOnSignals(() => executePassThrough(commandString, parent, options.cwd));
         } catch (error) {
           console.error(error instanceof Error ? error.message : String(error));
           process.exit(1);
@@ -138,13 +96,13 @@ export function runCommand(program: Command): void {
 
         // Set VV_FORCE_EXECUTION environment variable when --force flag is present
         // This propagates the force flag to nested vv run commands naturally
-        if (actualOptions.force) {
+        if (options.force) {
           process.env.VV_FORCE_EXECUTION = '1';
         }
 
         // Handle --check flag (cache status check only)
-        if (actualOptions.check) {
-          const cachedResult = await tryGetCachedResult(commandString, actualOptions.cwd);
+        if (options.check) {
+          const cachedResult = await tryGetCachedResult(findCacheSlot(await hashTree(), commandString, options.cwd));
           if (cachedResult) {
             // Cache hit - output cached result and exit with code 0
             process.stdout.write('---\n');
@@ -161,32 +119,24 @@ export function runCommand(program: Command): void {
 
         // Try to get cached result (unless --force or VV_FORCE_EXECUTION is set)
         let result: RunResult;
-        let context = { preamble: '', stderr: '' };
+        let context: RunContext = { preamble: '', stderr: '' };
 
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || is correct here: force flag can be explicitly false, and we need to check env var as fallback
-        const shouldForce = actualOptions.force || process.env.VV_FORCE_EXECUTION === '1';
-        if (shouldForce) {
-          // Force execution - skip cache
-          const executeResult = await executeAndExtract(commandString, actualOptions.cwd);
+        const shouldForce = options.force || process.env.VV_FORCE_EXECUTION === '1';
+        // Hashed before the command runs: the lookup, the store, the removal and the result all name this tree
+        const tree = await hashTree();
+        const slot = findCacheSlot(tree, commandString, options.cwd);
+        // Try cache first (a forced run skips it)
+        const cachedResult = shouldForce ? null : await tryGetCachedResult(slot);
+        if (cachedResult) {
+          result = cachedResult;
+        } else {
+          const executeResult = await stoppingOnSignals(() => executeAndExtract(commandString, tree?.hash ?? `nogit-${Date.now()}`, options.cwd));
           result = executeResult.result;
           context = executeResult.context;
 
-          // Update cache with fresh result
-          await storeCacheResult(commandString, result, actualOptions.cwd);
-        } else {
-          // Try cache first
-          const cachedResult = await tryGetCachedResult(commandString, actualOptions.cwd);
-          if (cachedResult) {
-            result = cachedResult;
-          } else {
-            // Cache miss - execute command
-            const executeResult = await executeAndExtract(commandString, actualOptions.cwd);
-            result = executeResult.result;
-            context = executeResult.context;
-
-            // Store result in cache
-            await storeCacheResult(commandString, result, actualOptions.cwd);
-          }
+          // Store a pass in the cache; a failure removes the stored pass
+          await storeCacheResult(slot, commandString, result, context.isNested);
         }
 
         // CRITICAL: Write complete YAML to stdout and flush BEFORE any stderr
@@ -210,7 +160,7 @@ export function runCommand(program: Command): void {
 
         // Check if additional output will be displayed (for displayCommandOutput)
         // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- Using || to check truthy values (0 is falsy, which is correct)
-        const willDisplayOutput = !!(actualOptions.head || actualOptions.tail || actualOptions.verbose);
+        const willDisplayOutput = !!(options.head || options.tail || options.verbose);
 
         // Flush stdout to guarantee all YAML is written before any stderr
         // This prevents interleaving when streams are combined with 2>&1
@@ -232,7 +182,12 @@ export function runCommand(program: Command): void {
 
         // Display output based on --head, --tail, or --verbose flags
         if (willDisplayOutput) {
-          await displayCommandOutput(result, actualOptions);
+          const outputLines = context.combinedLines ?? await readSavedOutput(result);
+          if (outputLines) {
+            displayCommandOutput(outputLines, options);
+          } else if (cachedResult) {
+            process.stderr.write('No saved output to show for this cached result. Use --force to run the command again.\n');
+          }
         }
 
         // Exit with same code as the command
@@ -250,7 +205,7 @@ export function runCommand(program: Command): void {
         console.error('Failed to execute command:', error);
         process.exit(1);
       }
-    });
+    }));
 }
 
 /**
@@ -261,91 +216,91 @@ export function runCommand(program: Command): void {
  * is invoked from (process.cwd()), not where it runs. This ensures cache keys are
  * accurate - running "npm test" from packages/cli is different than from git root.
  *
+ * @param gitRoot - The top level of the hashed tree
  * @param explicitCwd - Optional explicit cwd from --cwd flag (relative to git root)
  * @returns Working directory path relative to git root (empty string for root)
  */
-function getWorkingDirectory(explicitCwd?: string): string {
+function getWorkingDirectory(gitRoot: string | undefined, explicitCwd?: string): string {
+  if (!gitRoot) return '';
+  return relative(normalizePath(gitRoot), explicitCwd ? resolveCwdWithinGitRoot(explicitCwd) : normalizePath(process.cwd()));
+}
+
+/** Where a command's result is cached: the tree it runs on, and the note for its key */
+interface CacheSlot {
+  treeHashResult: TreeHashResult;
+  workdir: string;
+  refPath: NotesRef;
+}
+
+/** Hash the working tree; null when git cannot, and the command then runs without the cache */
+async function hashTree(): Promise<TreeHashResult | null> {
   try {
-    const gitRoot = getGitRoot();
-
-    if (!gitRoot) {
-      throw new Error(NOT_IN_GIT_REPO_ERROR);
-    }
-
-    // Use explicit --cwd if provided
-    if (explicitCwd) {
-      // Resolve path relative to git root
-      const resolved = resolve(gitRoot, explicitCwd);
-
-      // Security: Prevent directory traversal outside git root
-      // Normalize both paths for cross-platform comparison (Windows uses backslashes, git root may use forward slashes)
-      const normalizedResolved = normalizePath(resolved);
-      const normalizedGitRoot = normalizePath(gitRoot);
-      if (!toForwardSlash(normalizedResolved).startsWith(toForwardSlash(normalizedGitRoot))) {
-        throw new Error(`Invalid --cwd: "${explicitCwd}" - must be within git repository`);
-      }
-
-      // Return normalized relative path
-      const relativePath = relative(gitRoot, resolved);
-      return relativePath || ''; // Empty string if resolved to git root
-    }
-
-    // Use actual current directory for cache key (process.cwd() relative to git root)
-    // This ensures cache keys reflect WHERE the command was invoked from, not where it runs
-    const cwd = process.cwd();
-    const relativePath = relative(gitRoot, cwd);
-
-    // If outside git repo or at git root, return empty string
-    if (toForwardSlash(relativePath).startsWith('..') || !relativePath) {
-      return '';
-    }
-
-    return relativePath;
+    return await getGitTreeHash();
   } catch (error) {
-    // Re-throw validation errors
-    if (error instanceof Error && error.message.includes('Invalid --cwd')) {
-      throw error;
+    logWarning('cache', 'Tree hash failed - proceeding without the cache', error as Error);
+    return null;
+  }
+}
+
+/** The notes ref of a result, under refs/notes/; its key covers the submodule hashes, which the tree hash does not */
+function refPathFor(commandString: string, workdir: string, tree: TreeHashResult): NotesRef {
+  return `vibe-validate/run/${tree.hash}/${runCacheKeyFor(commandString, workdir, tree)}` as NotesRef;
+}
+
+/**
+ * Find the cache slot for a command on a tree
+ * Returns null outside a git repository, when the tree or its submodules cannot be hashed, and for a command that starts vv
+ */
+function findCacheSlot(treeHashResult: TreeHashResult | null, commandString: string, explicitCwd?: string): CacheSlot | null {
+  if (!treeHashResult) return null;
+  if (startsVibeValidate(commandString)) {
+    logDebug('cache', 'Caching skipped: the command starts vibe-validate');
+    return null;
+  }
+  try {
+    const treeHash = treeHashResult.hash;
+
+    // Skip caching if not in git repository
+    if (treeHash === 'unknown') {
+      logDebug('cache', 'Caching skipped: not in git repository');
+      return null;
     }
-    // Not in a git repository - return empty string
-    return '';
+    // No key can say what the submodules hold
+    if (treeHashResult.submodules === 'unknown') {
+      logDebug('cache', `Caching skipped: submodule state unknown: ${treeHashResult.submoduleUnknownCause ?? 'no cause given'}`);
+      return null;
+    }
+
+    // Get working directory
+    const workdir = getWorkingDirectory(treeHashResult.topLevel, explicitCwd);
+
+    return { treeHashResult, workdir, refPath: refPathFor(commandString, workdir, treeHashResult) };
+  } catch (error) {
+    logWarning('cache', 'Cache key failed - proceeding without the cache', error as Error);
+    return null;
   }
 }
 
 /**
  * Try to get cached result for a command
- * Returns null if no cache hit or if not in a git repository
+ * Returns null if no cache hit or if there is no cache slot
  */
-async function tryGetCachedResult(commandString: string, explicitCwd?: string): Promise<RunResult | null> {
+async function tryGetCachedResult(slot: CacheSlot | null): Promise<RunResult | null> {
   try {
     // Skip cache lookup if VV_FORCE_EXECUTION is set (propagated from parent)
     if (process.env.VV_FORCE_EXECUTION === '1') {
       logDebug('cache', 'Cache lookup skipped: VV_FORCE_EXECUTION=1');
       return null;
     }
-
-    // Get tree hash
-    const treeHashResult = await getGitTreeHash();
-    const treeHash = treeHashResult.hash;
-
-    // Skip caching if not in git repository
-    if (treeHash === 'unknown') {
-      logDebug('cache', 'Cache lookup skipped: not in git repository');
+    if (!slot) {
       return null;
     }
 
-    // Get working directory
-    const workdir = getWorkingDirectory(explicitCwd);
-
-    // Encode cache key
-    const cacheKey = encodeRunCacheKey(commandString, workdir);
-
-    // Construct git notes ref path: refs/notes/vibe-validate/run/{treeHash}/{cacheKey}
-    const refPath = `vibe-validate/run/${treeHash}/${cacheKey}` as NotesRef;
-
-    logDebug('cache', 'Cache lookup', { treeHash, cacheKey, refPath });
+    const treeHash = slot.treeHashResult.hash;
+    logDebug('cache', 'Cache lookup', { treeHash, refPath: slot.refPath });
 
     // Try to read git note using secure readNote function
-    const noteContent = readNote(refPath, treeHash);
+    const noteContent = readNote(slot.refPath, treeHash);
 
     if (!noteContent) {
       // Cache miss
@@ -353,26 +308,9 @@ async function tryGetCachedResult(commandString: string, explicitCwd?: string): 
       return null;
     }
 
-    logDebug('cache', 'Cache hit');
-
-    // Parse cached note
-    const cachedNote = yaml.parse(noteContent) as RunCacheNote;
-
-    // Migration: v0.14.x cached notes used 'duration' (ms), v0.15.0+ uses 'durationSecs' (s)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const durationSecs = cachedNote.durationSecs ?? ((cachedNote as any).duration ? (cachedNote as any).duration / 1000 : 0);
-
-    // Convert to RunResult format (mark as cached)
-    const result: RunResult = {
-      command: cachedNote.command, // Use command from cache (may be unwrapped)
-      exitCode: cachedNote.exitCode,
-      durationSecs,
-      timestamp: cachedNote.timestamp,
-      treeHash: cachedNote.treeHash,
-      extraction: cachedNote.extraction,
-      ...(cachedNote.outputFiles ? { outputFiles: cachedNote.outputFiles } : {}),
-      isCachedResult: true, // Mark as cache hit
-    };
+    // Only a pass is a hit; a note holding a failure is refused
+    const result = parseRunCacheNote(noteContent);
+    logDebug('cache', result ? 'Cache hit' : 'Cache miss: the note holds a failure');
 
     return result;
   } catch (error) {
@@ -382,50 +320,47 @@ async function tryGetCachedResult(commandString: string, explicitCwd?: string): 
 }
 
 /**
- * Store result in cache (only successful runs - exitCode === 0)
+ * Store a pass in the cache; a failure removes the pass stored for its key
+ *
+ * A failure is never stored (it may be transient), but it must overturn the
+ * green it re-checked: `vv run --force` going red would otherwise leave the old
+ * green to answer the next run. Both act on the key hashed before the command
+ * ran (the slot). A pass is stored only when that key still holds afterwards:
+ * otherwise nobody knows which content the command saw.
  */
-async function storeCacheResult(commandString: string, result: RunResult, explicitCwd?: string): Promise<void> {
+async function storeCacheResult(slot: CacheSlot | null, commandString: string, result: RunResult, isNested = false): Promise<void> {
   try {
-    // Only cache successful runs (v0.15.0+)
-    // Failed runs may be transient or environment-specific
-    if (result.exitCode !== 0) {
-      logDebug('cache', 'Skipping cache storage: command failed', { exitCode: result.exitCode });
+    if (!slot) {
       return;
     }
 
-    // CRITICAL FIX (Issue #73 expanded): Skip caching if nested vibe-validate command was detected
-    // When result.command differs from commandString, it means we detected YAML output from a nested
-    // vibe-validate invocation and unwrapped to the actual command. The inner command already cached
-    // its result, so we don't need to (and shouldn't) cache again at the outer level.
-    // This prevents duplicate cache entries and ensures only the innermost command caches.
-    if (result.command !== commandString) {
-      logDebug('cache', 'Skipping cache storage: nested vibe-validate command already cached by inner execution', {
+    const { treeHashResult, workdir, refPath } = slot;
+    const treeHash = treeHashResult.hash;
+
+    if (result.exitCode !== 0) {
+      // Deletes the ref itself: `git notes remove` would leave an empty notes ref behind
+      logDebug('cache', 'Command failed: removing any stored pass', { exitCode: result.exitCode, refPath });
+      removeNotesRefs(refPath);
+      return;
+    }
+
+    // The nested command keeps its own record: `run` its cache, `validate` the ledger, where a pass may be withheld
+    if (isNested || result.command !== commandString) {
+      logDebug('cache', 'Skipping cache storage: the result is that of a nested vibe-validate command', {
         requestedCommand: commandString,
         actualCommand: result.command,
       });
       return;
     }
 
-    // Get tree hash
-    const treeHashResult = await getGitTreeHash();
-    const treeHash = treeHashResult.hash;
-
-    // Skip caching if not in git repository
-    if (treeHash === 'unknown') {
-      logDebug('cache', 'Cache storage skipped: not in git repository');
+    // The key covers the tree and its submodules
+    const after = await hashTree();
+    if (after?.hash !== treeHash || after.submodules === 'unknown' || refPath !== refPathFor(commandString, workdir, after)) {
+      logDebug('cache', 'Skipping cache storage: the tree changed while the command ran', { treeHash });
       return;
     }
 
-    // Get working directory
-    const workdir = getWorkingDirectory(explicitCwd);
-
-    // Encode cache key (using commandString since we verified it equals result.command above)
-    const cacheKey = encodeRunCacheKey(commandString, workdir);
-
-    // Construct git notes ref path
-    const refPath = `vibe-validate/run/${treeHash}/${cacheKey}` as NotesRef;
-
-    logDebug('cache', 'Storing cache result', { treeHash, cacheKey, refPath });
+    logDebug('cache', 'Storing cache result', { treeHash, refPath });
 
     // Build cache note (extraction already cleaned in runner)
     // Token optimization: Only include extraction when exitCode !== 0 OR there are actual errors
@@ -470,9 +405,7 @@ function stripAnsiCodes(text: string): string {
  * Resolve an explicit --cwd argument to an absolute path, ensuring it stays
  * within the git repository root.
  *
- * Both sides of the comparison are normalized AND converted to forward slashes
- * to guarantee byte-identical comparison on Windows (where path separators may
- * mix `\` and `/` after `path.resolve`).
+ * Links are resolved: one in the repository can lead outside.
  *
  * @throws if not in a git repo, or if `explicitCwd` resolves outside the git root
  */
@@ -481,14 +414,16 @@ function resolveCwdWithinGitRoot(explicitCwd: string): string {
   if (!gitRoot) {
     throw new Error(NOT_IN_GIT_REPO_ERROR);
   }
-  const resolvedCwd = resolve(gitRoot, explicitCwd);
-  // toForwardSlash + normalizePath ensures byte-identical comparison on Windows
-  const normalizedCwd = toForwardSlash(normalizePath(resolvedCwd));
-  const normalizedRoot = toForwardSlash(normalizePath(gitRoot));
-  if (!normalizedCwd.startsWith(normalizedRoot)) {
+  const resolvedCwd = normalizePath(resolve(gitRoot, explicitCwd));
+  if (!isWithin(normalizePath(gitRoot), resolvedCwd)) {
     throw new Error(`Invalid --cwd: "${explicitCwd}" - must be within git repository`);
   }
   return resolvedCwd;
+}
+
+/** The exit code a shell would give; Node gives none for a command that a signal killed */
+function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number {
+  return code ?? (signal ? 128 + constants.signals[signal] : 1);
 }
 
 /**
@@ -526,17 +461,65 @@ async function executePassThrough(
   });
 
   return new Promise<number>((resolvePromise, rejectPromise) => {
-    child.on('close', code => resolvePromise(code ?? 1));
+    child.on('close', (code, signal) => resolvePromise(exitCodeOf(code, signal)));
     child.on('error', err => rejectPromise(err));
   });
 }
 
 /**
- * Execute a command and extract errors from its output
+ * Write a command's captured output to the organized temp directory
+ *
+ * @returns The files written, or undefined when they could not be: the run goes on without them
  */
-async function executeAndExtract(commandString: string, explicitCwd?: string): Promise<{
+async function writeRunOutputFiles(
+  treeHash: string,
+  stdout: string,
+  stderr: string,
+  combinedLines: OutputLine[]
+): Promise<RunResult['outputFiles']> {
+  try {
+    const outputDir = getRunOutputDir();
+    await ensureDir(outputDir);
+
+    // stdout and stderr only if non-empty; combined.jsonl always
+    const stdoutLog = createLogFileWrite(stdout, outputDir, getTempFilename(treeHash, 'log', 'stdout'));
+    const stderrLog = createLogFileWrite(stderr, outputDir, getTempFilename(treeHash, 'log', 'stderr'));
+    const combined = join(outputDir, getTempFilename(treeHash, 'jsonl', 'combined'));
+    await Promise.all([
+      stdoutLog.promise,
+      stderrLog.promise,
+      writeFile(combined, createCombinedJsonl(combinedLines), 'utf-8'),
+    ]);
+
+    return {
+      ...(stdoutLog.file ? { stdout: stdoutLog.file } : {}),
+      ...(stderrLog.file ? { stderr: stderrLog.file } : {}),
+      combined,
+    };
+  } catch (error) {
+    warnOutputSkipped(error);
+    return undefined;
+  }
+}
+
+/** What an executed command printed, beyond its result */
+interface RunContext {
+  preamble: string;
+  stderr: string;
+  /** Its output lines; absent for a nested vibe-validate command, whose own result names its output */
+  combinedLines?: OutputLine[];
+  /** The command ran another vv, which printed its own document or verdict line */
+  isNested?: boolean;
+}
+
+/**
+ * Execute a command and extract errors from its output
+ *
+ * @param treeHash - The tree the command runs on
+ */
+async function executeAndExtract(commandString: string, treeHash: string, explicitCwd?: string): Promise<{
   result: RunResult;
-  context: { preamble: string; stderr: string };
+  context: RunContext;
 }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const startTime = Date.now();
@@ -599,19 +582,23 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
     }
 
     // Handle process exit
-    child.on('close', (exitCode: number = 1) => {
+    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      const exitCode = exitCodeOf(code, signal);
       const durationSecs = (Date.now() - startTime) / 1000;
+      const isNested = [stdout, stderr].some((output) => hasVerdictLine(stripAnsiCodes(output)));
 
       // CRITICAL: Check ONLY stdout for YAML (not stderr)
       // This prevents stderr warnings from corrupting nested YAML output
       const yamlResult = extractYamlWithPreamble(stdout);
-      if (yamlResult) {
+      // A document that says "passed" is not the result of a command that failed after printing it
+      if (yamlResult && (exitCode === 0 || !saysPassed(yamlResult.yaml))) {
         const mergedResult = mergeNestedYaml(commandString, yamlResult.yaml, exitCode, durationSecs);
 
         // Include preamble and stderr for context
         const contextOutput = {
           preamble: yamlResult.preamble,
           stderr: stderr.trim(),
+          isNested: isNested || parseVibeValidateOutput(yamlResult.yaml) !== null,
         };
 
         resolvePromise({ result: mergedResult, context: contextOutput });
@@ -628,48 +615,12 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
         stderr,
         combined: combinedOutput,
       }, exitCode);
-      const extraction = (exitCode !== 0 || rawExtraction.totalErrors > 0) ? rawExtraction : undefined;
+      // A failure without error lines, for example of a command that a signal ended, says how it ended
+      const exit = classifyStepExit({ exitCode: code, signal, stoppedBy: null, hasOutput: combinedOutput.trim() !== '', platform: process.platform });
+      const extraction = exitCode !== 0 || rawExtraction.totalErrors > 0 ? explainStepExit(exit, rawExtraction) : undefined;
 
-      // Get tree hash for result (async operation needs to be awaited)
-      getGitTreeHash()
-        .then(async treeHashResult => {
-          const treeHash = treeHashResult.hash;
-          // Write output files to organized temp directory
-          const outputDir = getRunOutputDir();
-          await ensureDir(outputDir);
-
-          const writePromises: Promise<void>[] = [];
-
-          // Generate unique filenames with tree hash and timestamp
-          const stdoutFilename = getTempFilename(treeHash, 'log', 'stdout');
-          const stderrFilename = getTempFilename(treeHash, 'log', 'stderr');
-          const combinedFilename = getTempFilename(treeHash, 'jsonl', 'combined');
-
-          // Write stdout.log (only if non-empty)
-          let stdoutFile: string | undefined;
-          if (stdout.trim()) {
-            stdoutFile = join(outputDir, stdoutFilename);
-            writePromises.push(writeFile(stdoutFile, stdout, 'utf-8'));
-          }
-
-          // Write stderr.log (only if non-empty)
-          let stderrFile: string | undefined;
-          if (stderr.trim()) {
-            stderrFile = join(outputDir, stderrFilename);
-            writePromises.push(writeFile(stderrFile, stderr, 'utf-8'));
-          }
-
-          // Write combined.jsonl (always)
-          const combinedFile = join(outputDir, combinedFilename);
-          const combinedContent = combinedLines
-            // eslint-disable-next-line sonarjs/no-nested-functions -- Array.map callback is standard functional programming pattern
-            .map(line => JSON.stringify(line))
-            .join('\n');
-          writePromises.push(writeFile(combinedFile, combinedContent, 'utf-8'));
-
-          // Wait for all writes to complete
-          await Promise.all(writePromises);
-
+      writeRunOutputFiles(treeHash, stdout, stderr, combinedLines)
+        .then((outputFiles) => {
           const result: RunResult = {
             command: commandString,
             exitCode,
@@ -677,72 +628,12 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
             timestamp: new Date().toISOString(),
             treeHash,
             ...(extraction ? { extraction } : {}), // Only include extraction if needed
-            outputFiles: {
-              ...(stdoutFile ? { stdout: stdoutFile } : {}),
-              ...(stderrFile ? { stderr: stderrFile } : {}),
-              combined: combinedFile,
-            },
+            ...(outputFiles ? { outputFiles } : {}),
           };
 
-          resolvePromise({ result, context: { preamble: '', stderr: '' } });
+          resolvePromise({ result, context: { preamble: '', stderr: '', combinedLines, isNested } });
         })
-        .catch(async () => {
-          // If tree hash fails, use timestamp-based fallback
-          const timestamp = new Date().toISOString();
-          const fallbackHash = `nogit-${Date.now()}`;
-
-          // Write output files even without git
-          const outputDir = getRunOutputDir();
-          await ensureDir(outputDir);
-
-          const writePromises: Promise<void>[] = [];
-
-          // Generate unique filenames with fallback hash and timestamp
-          const stdoutFilename = getTempFilename(fallbackHash, 'log', 'stdout');
-          const stderrFilename = getTempFilename(fallbackHash, 'log', 'stderr');
-          const combinedFilename = getTempFilename(fallbackHash, 'jsonl', 'combined');
-
-          // Write stdout.log (only if non-empty)
-          let stdoutFile: string | undefined;
-          if (stdout.trim()) {
-            stdoutFile = join(outputDir, stdoutFilename);
-            writePromises.push(writeFile(stdoutFile, stdout, 'utf-8'));
-          }
-
-          // Write stderr.log (only if non-empty)
-          let stderrFile: string | undefined;
-          if (stderr.trim()) {
-            stderrFile = join(outputDir, stderrFilename);
-            writePromises.push(writeFile(stderrFile, stderr, 'utf-8'));
-          }
-
-          // Write combined.jsonl (always)
-          const combinedFile = join(outputDir, combinedFilename);
-          const combinedContent = combinedLines
-            // eslint-disable-next-line sonarjs/no-nested-functions -- Array.map callback is standard functional programming pattern
-            .map(line => JSON.stringify(line))
-            .join('\n');
-          writePromises.push(writeFile(combinedFile, combinedContent, 'utf-8'));
-
-          // Wait for all writes to complete
-          await Promise.all(writePromises);
-
-          const result: RunResult = {
-            command: commandString,
-            exitCode,
-            durationSecs,
-            timestamp,
-            treeHash: fallbackHash,
-            ...(extraction ? { extraction } : {}), // Only include extraction if needed
-            outputFiles: {
-              ...(stdoutFile ? { stdout: stdoutFile } : {}),
-              ...(stderrFile ? { stderr: stderrFile } : {}),
-              combined: combinedFile,
-            },
-          };
-
-          resolvePromise({ result, context: { preamble: '', stderr: '' } });
-        });
+        .catch(rejectPromise);
     });
 
     // Handle spawn errors (e.g., command not found)
@@ -752,15 +643,16 @@ async function executeAndExtract(commandString: string, explicitCwd?: string): P
   });
 }
 
-/**
- * Infer a step name from the command for smart extraction
- *
- * Examples:
- * - "npx vitest" → "test"
- * - "npx tsc --noEmit" → "typecheck"
- * - "pnpm lint" → "lint"
- * - "pnpm --filter @pkg test" → "test"
- */
+/** Whether a document, printed by a nested command, reports a pass */
+function saysPassed(yamlOutput: string): boolean {
+  try {
+    const document = yaml.parse(yamlOutput) as { passed?: unknown; exitCode?: unknown } | null;
+    return document?.passed === true || document?.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Merge nested YAML output with outer run metadata
  *
@@ -862,7 +754,7 @@ The \`run\` command executes any shell command and extracts errors using vibe-va
 3. **Captures output** (stdout + stderr)
 4. **Auto-detects format** (vitest, jest, tsc, eslint, etc.)
 5. **Extracts errors** using appropriate extractor
-6. **Stores in cache** - Future runs with same tree hash are instant
+6. **Stores a pass in cache** - Future runs with same tree hash are instant (not when files changed while the command ran)
 7. **Outputs YAML** with structured error information
 8. **Passes through exit code** from original command
 
@@ -920,7 +812,7 @@ $ vibe-validate run --cwd packages/cli "npm test"
 # Cache keys include working directory for correct cache hits
 \`\`\`
 
-**NEW in v0.17.0**: The \`--cwd\` flag allows running commands in subdirectories while maintaining consistent cache behavior. Paths are relative to git root, ensuring cache hits regardless of where you invoke the command.
+The path is relative to the git root, wherever you start vibe-validate. Without \`--cwd\` the command runs in the current folder.
 
 ### Cache Storage
 
@@ -1058,7 +950,8 @@ The \`command\` field shows the innermost command that actually executed, helpin
 
 The \`run\` command passes through the exit code from the executed command:
 - \`0\` - Command succeeded
-- \`1+\` - Command failed (same code as original command)
+- \`1+\` - Command failed (same code as original command, or 128 plus the signal's number when a signal ended it)
+- \`129\`, \`130\`, \`131\`, \`143\` - Terminal closed, Ctrl-C, Ctrl-\\\\ or SIGTERM: the command was stopped, and no result was printed or cached
 
 ## Examples
 
@@ -1145,28 +1038,9 @@ extraction:
 `);
 }
 
-/**
- * Show help for the run command
- */
-function showRunHelp(): void {
+function runExamples(): string {
   const cmd = getCommandName();
-  console.log(`
-Usage: ${cmd} run [options] <command...>
-
-Run a command and extract LLM-friendly errors (with smart caching)
-
-Arguments:
-  command...  Command to execute (multiple words supported)
-
-Options:
-  --check             Check if cached result exists without executing
-  --force             Force execution and update cache (bypass cache read)
-  --cwd <directory>   Working directory relative to git root (default: git root)
-  --head <lines>      Display first N lines of output after YAML (on stderr)
-  --tail <lines>      Display last N lines of output after YAML (on stderr)
-  --verbose           Display all output after YAML (on stderr)
-  -h, --help          Display this help message
-
+  return `
 Examples:
   ${cmd} run pytest tests/ --cov=src          # Python
   ${cmd} run cargo test --all-features         # Rust
@@ -1175,48 +1049,46 @@ Examples:
   ${cmd} run --cwd packages/cli npm test      # Run in subdirectory
   ${cmd} run --verbose npm test                # With output display
 
-For detailed documentation, use: ${cmd} run --help --verbose
-  `.trim());
+For detailed documentation, use: ${cmd} run --help --verbose`;
+}
+
+/**
+ * Read back the output saved with a result, or null when there is none to read
+ */
+async function readSavedOutput(result: RunResult): Promise<OutputLine[] | null> {
+  if (!result.outputFiles?.combined) {
+    return null;
+  }
+
+  try {
+    const content = await readFile(result.outputFiles.combined, 'utf-8');
+    return content
+      .split('\n')
+      .filter(line => line.trim())
+      .map(line => JSON.parse(line) as OutputLine);
+  } catch {
+    // Deleted since, or cut short
+    return null;
+  }
 }
 
 /**
  * Display command output based on --head, --tail, or --verbose flags
  */
-async function displayCommandOutput(
-  result: RunResult,
+function displayCommandOutput(
+  outputLines: OutputLine[],
   options: { head?: number; tail?: number; verbose?: boolean }
-): Promise<void> {
-  if (!result.outputFiles?.combined) {
-    return;
+): void {
+  let linesToDisplay = outputLines;
+  if (!options.verbose) {
+    linesToDisplay = options.head ? outputLines.slice(0, options.head) : outputLines.slice(-(options.tail ?? 0));
   }
 
-  try {
-    const combinedContent = await readFile(result.outputFiles.combined, 'utf-8');
-    const lines = combinedContent.trim().split('\n');
-    const outputLines: OutputLine[] = lines
-      .filter(line => line.trim())
-      .map(line => JSON.parse(line));
-
-    let linesToDisplay: OutputLine[];
-
-    if (options.verbose) {
-      linesToDisplay = outputLines;
-    } else if (options.head) {
-      linesToDisplay = outputLines.slice(0, options.head);
-    } else if (options.tail) {
-      linesToDisplay = outputLines.slice(-options.tail);
-    } else {
-      return;
-    }
-
-    // Display lines with formatting (no timestamp - available in JSONL if needed)
-    // No header - YAML front matter delimiter serves as separator
-    for (const line of linesToDisplay) {
-      const streamColor = line.stream === 'stdout' ? chalk.gray : chalk.yellow;
-      const stream = streamColor(`[${line.stream}]`);
-      process.stderr.write(`${stream} ${line.line}\n`);
-    }
-  } catch {
-    // Silently ignore errors in display - YAML output is already written
+  // Display lines with formatting (no timestamp - available in JSONL if needed)
+  // No header - YAML front matter delimiter serves as separator
+  for (const line of linesToDisplay) {
+    const streamColor = line.stream === 'stdout' ? chalk.gray : chalk.yellow;
+    const stream = streamColor(`[${line.stream}]`);
+    process.stderr.write(`${stream} ${line.line}\n`);
   }
 }

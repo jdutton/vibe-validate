@@ -15,6 +15,12 @@ import {
   writeTestConfig,
 } from '../helpers/test-fixtures.js';
 
+/** The bulleted lines between two headings. */
+function errorBullets(output: string, from: string, to: string): string[] {
+  const section = output.slice(output.indexOf(from), output.indexOf(to));
+  return section.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('•'));
+}
+
 describe('config command error reporting (regression tests)', () => {
   // Note: Previously skipped on Windows due to command parser bug (Issue #86)
   // Fixed: Command parser now preserves Windows paths correctly
@@ -147,44 +153,29 @@ validation:
     });
   });
 
-  describe('error message limits', () => {
-    it('should show max 5 errors with "and X more" message', () => {
-      // Create config with many validation errors
-      const invalidConfig = `
+  describe('many errors', () => {
+    it('should show every error, as doctor does', () => {
+      writeTestConfig(testDir, `
 validation:
   phases:
-    - name: 123  # Wrong type
-      parallel: "yes"  # Wrong type
-      steps: "not-array"  # Wrong type
+    - name: 123
+      parallel: "yes"
+      steps: "not-array"
 git:
-  mainBranch: 456  # Wrong type
-  autoSync: "no"  # Wrong type
+  mainBranch: 456
+  autoSync: "no"
   unknownField1: val
-  unknownField2: val
-  unknownField3: val
-`;
-      writeTestConfig(testDir, invalidConfig);
+ci:
+  suite: missing
+`);
 
-      const result = executeCommand(`node "${cliPath}" config --validate`, { cwd: testDir });
+      const config = executeCommand(`node "${cliPath}" config --validate`, { cwd: testDir });
+      const doctor = executeCommand(`node "${cliPath}" doctor`, { cwd: testDir });
+      expect(config.exitCode).toBe(1);
 
-      // Count actual error bullet lines (not suggestions which also use bullets)
-      const lines = result.output.split('\n');
-      const validationErrorsIndex = lines.findIndex(l => l.includes('Validation errors:'));
-      const suggestionsIndex = lines.findIndex(l => l.includes('Suggestions:'));
-
-      // Only count bullets between "Validation errors:" and "Suggestions:"
-      const errorSection = lines.slice(validationErrorsIndex + 1, suggestionsIndex > 0 ? suggestionsIndex : lines.length);
-      const errorLines = errorSection.filter((line: string) => line.includes('•'));
-
-      expect(errorLines.length).toBeLessThanOrEqual(6); // 5 errors + "and X more" line
-
-      // May show "and X more" if there are more than 5 errors
-      if (errorLines.length === 6) {
-        expect(result.output).toContain('and');
-        expect(result.output).toContain('more');
-      }
-
-      expect(result.exitCode).toBe(1);
+      const errors = errorBullets(config.output, 'Validation errors:', 'Suggestions:');
+      expect(errors.length).toBeGreaterThan(5);
+      expect(errorBullets(doctor.output, 'validation errors:', 'Fix validation errors')).toEqual(errors);
     });
   });
 });

@@ -2,14 +2,7 @@
 
 ## Supported Versions
 
-We release patches for security vulnerabilities in the following versions:
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.9.x   | :white_check_mark: |
-| < 0.9   | :x:                |
-
-**Note**: vibe-validate is currently in beta (0.9.x releases). We recommend always using the latest version for the most up-to-date security fixes.
+Security fixes go into the latest release. Please update to it before you report a problem.
 
 ## Reporting a Vulnerability
 
@@ -102,12 +95,13 @@ vibe-validate interacts with git repositories. Security features:
 
 ### File System Access
 
-vibe-validate stores validation state in git notes:
+Results of validations are stored in the git repository, under `refs/vibe-validate/ledger`, and results of `vv run` under `refs/notes/vibe-validate/run/`:
 
-- Validation history is stored in git notes under `refs/notes/vibe-validate/runs`
-- No user credentials or secrets should be stored in validation state
-- Git notes may contain error output from validation commands
-- Git notes are not pushed by default (requires explicit `git push origin refs/notes/*`)
+- They contain the output of failed commands, shortened. If your commands print secrets, those can be stored.
+- They stay on your machine. `git push` does not send them unless you push these refs yourself or use `--mirror`.
+- Each run also stores a copy of the files that git does not ignore, including untracked ones, as git objects. Keep secrets in ignored files.
+
+Output of commands is also written to a folder in the temp directory that only your user can read. If you set `VV_TEMP_DIR`, you are responsible for who can read that folder. See [Temporary files](../docs/vv-temp-dir-env-var.md).
 
 ### Environment Variables
 
@@ -115,7 +109,7 @@ vibe-validate respects standard environment variables but does not:
 
 - Execute code from environment variables
 - Store secrets in environment variables
-- Log environment variables to state files or logs
+- Log environment variables; of the variables that a pass depends on (`cacheEnv`), it records the names and one hash
 
 ## Security Best Practices for Users
 
@@ -128,7 +122,7 @@ vibe-validate respects standard environment variables but does not:
 ## Known Security Limitations
 
 - **User-Provided Commands**: vibe-validate executes commands defined in user configuration files. Users are responsible for ensuring these commands are safe.
-- **Error Output**: Validation error output is embedded in state files. Ensure error messages don't contain sensitive information.
+- **Error Output**: Error output is stored in the git repository and in temporary files. Ensure error messages don't contain sensitive information.
 - **Git Repository Access**: vibe-validate requires read/write access to the git repository for tree hash calculations.
 
 ## Security Development Practices

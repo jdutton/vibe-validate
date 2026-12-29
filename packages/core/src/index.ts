@@ -1,14 +1,14 @@
 /**
  * @vibe-validate/core
  *
- * Core validation engine with git tree hash caching, parallel execution, and fail-fast support.
+ * Core validation engine: phases, parallel steps, fail-fast, and steps answered from the caller's cache.
  *
  * ## Features
  *
- * - **Git Tree Hash Caching**: Skip validation if code unchanged
+ * - **Plan**: The caller names the steps it already has an answer for; they are not run
  * - **Parallel Execution**: Run validation steps concurrently for speed
  * - **Fail-Fast**: Stop on first failure with proper process cleanup
- * - **Signal Handling**: Graceful cleanup on SIGTERM/SIGINT
+ * - **Signal Handling**: Ctrl-C and SIGTERM stop the running steps, with their children, before vv exits
  * - **Language Agnostic**: Works with any command-line tool
  *
  * ## Example Usage
@@ -32,7 +32,8 @@
  *       ],
  *     },
  *   ],
- *   enableFailFast: true,
+ *   failFast: true,
+ *   needs: new Map(),
  * });
  *
  * if (result.passed) {
@@ -55,8 +56,11 @@ export type {
 export type {
   ValidationResult,
   StepResult,
+  StepOutcome,
+  StepProvenance,
   PhaseResult,
   OutputFiles,
+  OwnFailureFields,
 } from './result-schema.js';
 
 // Export runtime types (from runner.ts - non-serializable)
@@ -64,32 +68,33 @@ export type {
   ValidationConfig,
   StepsOutcome,
 } from './runner.js';
+export type { RunPlan, RunnerTimers } from './step-guards.js';
 
 // Export core runner functions
 export {
   runValidation,
   runStepsInParallel,
   parseFailures,
-  setupSignalHandlers,
-  findPreviousStepResult,
-  shouldUseCachedResult,
-  shouldSkipByRunScope,
 } from './runner.js';
 
 // Export process utilities
 export {
   stopProcessGroup,
+  stoppingOnSignals,
   spawnCommand,
-  captureCommandOutput,
   getGitRoot,
   resolveGitRelativePath,
   stripGitEnv,
-  type CaptureCommandOptions,
 } from './process-utils.js';
+
+// How a finished process ended, in words
+export { classifyStepExit, explainStepExit } from './step-exit.js';
 
 // Export filesystem utilities
 export {
   ensureDir,
+  ensureDirSync,
+  warnOutputSkipped,
   getTempDir,
   getTempFilename,
   createLogFileWrite,
@@ -100,6 +105,9 @@ export {
 export {
   ValidationResultSchema,
   StepResultSchema,
+  StepOutcomeSchema,
+  StepProvenanceSchema,
+  RuntimeSchema,
   PhaseResultSchema,
   CommandExecutionSchema,
   OperationMetadataSchema,

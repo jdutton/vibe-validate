@@ -6,7 +6,6 @@
 
 import type { VibeValidateConfig } from '@vibe-validate/config';
 import type { ValidationConfig, ValidationPhase, ValidationStep, PhaseResult, StepResult } from '@vibe-validate/core';
-import { stripGitEnv } from '@vibe-validate/core';
 import chalk from 'chalk';
 
 import type { AgentContext } from './context-detector.js';
@@ -22,6 +21,10 @@ export interface RunnerOptions {
 /**
  * Create a runner configuration from loaded config
  *
+ * No `env`: spawnCommand gives every step this process's environment, minus the
+ * git variables a hook exports. A copy here would only be one more object that
+ * holds secrets.
+ *
  * @param config Loaded vibe-validate configuration
  * @param options Runner options (force, format, context)
  * @returns ValidationConfig ready for the runner
@@ -30,30 +33,37 @@ export function createRunnerConfig(
   config: VibeValidateConfig,
   options: RunnerOptions
 ): ValidationConfig {
-  // Convert process.env to Record<string, string> for the runner's `env`.
-  // Strip dangerous GIT_* vars (GIT_DIR, GIT_INDEX_FILE, …) here so they
-  // never enter the runner pipeline. Without this scrub, the runner would
-  // pass them as `options.env` to spawnCommand, where they'd be re-injected
-  // on top of the spawn-boundary scrub. spawnCommand also re-scrubs the
-  // merged env defensively (belt + suspenders).
-  const envVars = stripGitEnv(process.env);
-
   // Choose callbacks based on verbosity
   const callbacks = options.verbose
     ? createVerboseCallbacks(options.yaml)
     : createMinimalCallbacks(options.yaml);
 
+  const phases = (config.validation?.phases ?? []) as ValidationPhase[];
   return {
-    phases: (config.validation?.phases ?? []) as ValidationPhase[],
-    enableFailFast: true, // Default to fail-fast (individual phases can override)
+    phases,
+    // The schema defaults validation.failFast to true; a phase's own failFast overrides it
+    failFast: config.validation?.failFast ?? true,
+    needs: collectNeeds(phases),
     verbose: options.verbose, // Pass verbose flag to runner for output streaming
     yaml: options.yaml, // Pass yaml flag to runner for stdout/stderr routing
     debug: options.debug ?? false, // Enable debug mode to create output files for all steps
     developerFeedback: config.developerFeedback ?? false, // Enable extraction quality alerts for dogfooding
     extractors: config.extractors, // Pass extractor configuration for plugin loading
-    env: envVars,
     ...callbacks,
   };
+}
+
+/**
+ * Each step's `needs`, keyed by step name (names are unique, spec 2.16)
+ */
+function collectNeeds(phases: readonly ValidationPhase[]): ReadonlyMap<string, readonly string[]> {
+  const needs = new Map<string, readonly string[]>();
+  for (const step of phases.flatMap(phase => phase.steps)) {
+    if (step.needs && step.needs.length > 0) {
+      needs.set(step.name, step.needs);
+    }
+  }
+  return needs;
 }
 
 /**

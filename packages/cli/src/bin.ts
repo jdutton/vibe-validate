@@ -5,10 +5,6 @@
  * Main executable for the vibe-validate command-line tool.
  */
 
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { Command } from 'commander';
 
 import {
@@ -16,38 +12,19 @@ import {
   loadAndRegisterCommand,
   selectCommandsToLoad,
 } from './command-registry.js';
+import { readCliVersion } from './utils/cli-version.js';
 
 // Constants for error guidance (extracted to avoid duplication warnings)
 const RETRY_PRE_COMMIT = 'vibe-validate pre-commit  # Retry';
-
-// Read version from package.json at runtime
-// This approach works with ESM and survives TypeScript compilation
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const packageJsonPath = join(__dirname, '../package.json');
-
-let version = '0.9.2'; // Fallback version
-try {
-  const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
-  version = packageJson.version;
-
-  // Append "-dev" suffix if running in dev context
-  if (process.env.VV_CONTEXT === 'dev') {
-    version = `${version}-dev`;
-  }
-} catch (error) {
-  // If package.json can't be read (shouldn't happen in production), use fallback
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  console.warn(`Warning: Could not read package.json version (${errorMessage}), using fallback`);
-}
 
 const program = new Command();
 
 program
   .name('vibe-validate')
   .description('Agent-friendly validation framework with git tree hash caching')
-  .version(version)
-  .option('--verbose', 'Show detailed output (use with --help for comprehensive help)');
+  .version(readCliVersion());
+// No root --verbose option: Commander would hand it the flag ahead of every
+// subcommand's own --verbose. `--help --verbose` is read from argv (handleVerboseHelp).
 
 // Lazy-load command modules according to the dispatch plan.
 const plan = selectCommandsToLoad(process.argv.slice(2));
@@ -177,6 +154,11 @@ async function handleVerboseHelp(args: string[], program: Command): Promise<bool
   return false;
 }
 
+/** The exit codes of a command that a signal ends. */
+function signalExitCodes(effect: string): Record<number, string> {
+  return { 129: `Terminal closed: ${effect}`, 130: 'Ctrl-C: the same', 131: String.raw`Ctrl-\: the same`, 143: 'SIGTERM: the same' };
+}
+
 /**
  * Show comprehensive help with all subcommand options
  * For AI assistants: Use `vibe-validate --help --verbose`
@@ -205,17 +187,19 @@ function showComprehensiveHelp(program: Command): void {
     validate: {
       whatItDoes: [
         '1. Calculates git tree hash of working directory',
-        '2. Checks if hash matches cached state',
-        '3. If match: exits immediately (sub-second)',
-        '4. If no match: runs validation pipeline (~60-90s)',
-        '5. Caches result for next run'
+        '2. Asks the ledger which steps of the suite already passed on it',
+        '3. If all did: exits immediately (sub-second)',
+        '4. Otherwise: runs the steps that are not covered, the steps those depend on, and the steps that depend on them',
+        '5. Records what ran for the next run'
       ],
       exitCodes: {
         0: 'Validation passed (or cached pass)',
-        1: 'Validation failed',
-        2: 'Configuration error'
+        1: 'Validation failed, a configuration or usage error, or nobody reads the output any more: then the running steps were stopped, and nothing was recorded',
+        2: 'With --check only: no recorded result for this tree',
+        3: 'With --no-wait only: nothing ran, because another run holds the lock and this tree is not covered',
+        ...signalExitCodes('the running steps were stopped, and nothing was recorded')
       },
-      creates: ['Git notes under refs/notes/vibe-validate/validate'],
+      creates: ['The ledger, under refs/vibe-validate/ledger'],
       examples: [
         'vibe-validate validate              # Use cache if available',
         'vibe-validate validate --force      # Always run validation',
@@ -226,18 +210,16 @@ function showComprehensiveHelp(program: Command): void {
       whatItDoes: [
         'Creates vibe-validate.config.yaml in project root',
         'Optionally sets up pre-commit hooks',
-        'Optionally creates GitHub Actions workflow',
-        'Optionally updates .gitignore'
+        'Optionally creates GitHub Actions workflow'
       ],
       exitCodes: {
         0: 'Configuration created successfully',
         1: 'Failed (config exists without --force, or invalid template)'
       },
       creates: [
-        'vibe-validate.config.yaml (always)',
+        'vibe-validate.config.yaml (unless only --setup-hooks or --setup-workflow is given)',
         '.husky/pre-commit (with --setup-hooks)',
-        '.github/workflows/validate.yml (with --setup-workflow)',
-        'Updates .gitignore (with --fix-gitignore)'
+        '.github/workflows/validate.yml (with --setup-workflow)'
       ],
       examples: [
         'vibe-validate init  # Uses minimal template',
@@ -248,16 +230,17 @@ function showComprehensiveHelp(program: Command): void {
     },
     'pre-commit': {
       whatItDoes: [
-        '1. Checks for partially staged files (fails if detected)',
+        '1. Checks for partially staged files in the repository being committed (fails if there are any, or if git cannot tell)',
         '2. Fetches only the refs the enabled sync guards need (skipped when both are off)',
         '3. Checks if the branch is behind its remote tracking branch (warns by default)',
         '4. Checks if the branch is behind the base branch, e.g. origin/main (warns by default)',
         '5. Runs secret scanning (if enabled in config)',
-        '6. Runs validate (with caching); a cache miss first runs the dependency lock check (a frozen-lockfile install). VV_DEBUG=1 prints how long each step took'
+        '6. Validates the suite in hooks.preCommit.suite (default when no suites are declared); unless this tree is covered, the dependency lock check (a frozen-lockfile install) runs first. VV_DEBUG=1 prints how long each step took'
       ],
       exitCodes: {
-        0: 'Validation passed (and no sync guard set to `block` was violated)',
-        1: 'Validation failed, secrets detected, files partially staged, or a `block` sync guard was violated'
+        0: 'The suite passed (and no sync guard set to `block` was violated). The last lines say whether the commit is safe',
+        1: 'The suite failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, `--suite` was given after `--`, or nobody reads the output any more while steps run: then they were stopped, and nothing was recorded',
+        ...signalExitCodes('the running steps were stopped, and nothing was recorded')
       },
       whenToUse: 'Run before every commit to ensure code is validated and in sync',
       errorGuidance: {
@@ -274,17 +257,18 @@ function showComprehensiveHelp(program: Command): void {
       whatItDoes: [
         'Shows validation pass/fail status',
         'Shows git tree hash (cache key)',
-        'Shows timestamp of last validation',
-        'Shows error summary (if failed)'
+        'Shows when the newest recorded run finished',
+        'Shows the recorded errors of a failed step',
+        'Shows for every declared suite whether it is covered'
       ],
       exitCodes: {
-        0: 'State file found and read successfully',
-        1: 'State file not found or invalid'
+        0: 'It reported, whatever the verdict, also when nothing is recorded. When the config or the ledger could not be used, `error` in the document says so',
+        1: 'It could not report: a usage or git error, or --suite with a config that cannot be used'
       },
       whenToUse: 'Debug why validation is cached/not cached, or see errors without re-running',
       examples: [
         'vibe-validate state           # Show current state',
-        'vibe-validate state --verbose # Show full error output'
+        'vibe-validate state --verbose # Add a readable summary'
       ]
     },
     'sync-check': {
@@ -308,20 +292,20 @@ function showComprehensiveHelp(program: Command): void {
     },
     cleanup: {
       whatItDoes: [
-        '1. Switches to main branch',
-        '2. Pulls latest from origin/main',
-        '3. Identifies merged branches (via git log)',
-        '4. Deletes confirmed-merged branches',
-        '5. Reports cleanup summary'
+        '1. Finds the default branch (from origin/HEAD)',
+        '2. Switches to it if the current branch is merged or needs review',
+        '3. Deletes, without asking, every local branch merged into it that has no unpushed commits',
+        '4. Lists old unmerged branches that this clone has no remote copy of, for review; it does not delete those',
+        '5. Reports what it did. With --dry-run it only reports: it switches and deletes nothing'
       ],
       exitCodes: {
         0: 'Cleanup successful',
-        1: 'Failed (not on deletable branch, git errors)'
+        1: 'Failed (gh CLI missing, default branch unknown, git errors)'
       },
       whenToUse: 'After PR merge to clean up local branches',
       examples: [
         'vibe-validate cleanup --dry-run  # Preview',
-        'vibe-validate cleanup            # Execute'
+        'vibe-validate cleanup            # Delete'
       ]
     },
     config: {
@@ -427,7 +411,8 @@ function showComprehensiveHelp(program: Command): void {
       ],
       exitCodes: {
         0: 'Command succeeded',
-        1: 'Command failed (same code as original command)'
+        1: 'Command failed (same code as original command)',
+        ...signalExitCodes('the command was stopped, and no result was printed or cached')
       },
       whenToUse: 'Run individual tests or validation steps with LLM-friendly error extraction',
       examples: [
@@ -474,8 +459,10 @@ function showComprehensiveHelp(program: Command): void {
     const options = cmd.options.filter(opt => !opt.flags.includes('--help'));
     if (options.length > 0) {
       console.log('**Options:**\n');
-      for (const opt of options) {
-        console.log(`- \`${opt.flags}\` - ${opt.description}`);
+      for (const { flags, description, defaultValue } of options) {
+        // As Commander's own help does; it gives a --no-x option the default true
+        const suffix = defaultValue === undefined || typeof defaultValue === 'boolean' ? '' : ` (default: ${String(defaultValue)})`;
+        console.log(`- \`${flags}\` - ${description}${suffix}`);
       }
       console.log('');
     }
@@ -509,7 +496,7 @@ function showComprehensiveHelp(program: Command): void {
   console.log('| File | Purpose |');
   console.log('|------|---------|');
   console.log('| `vibe-validate.config.yaml` | Configuration (required) |');
-  console.log('| `refs/notes/vibe-validate/validate` | Validation state (git notes, auto-created) |');
+  console.log('| `refs/vibe-validate/ledger` | What each validation run recorded (local, auto-created) |');
   console.log('| `.github/workflows/validate.yml` | CI workflow (optional, generated) |');
   console.log('| `.husky/pre-commit` | Pre-commit hook (optional, setup via init) |\n');
 
@@ -529,8 +516,8 @@ function showComprehensiveHelp(program: Command): void {
 
   console.log('### After PR merge\n');
   console.log('```bash');
-  console.log('vibe-validate cleanup');
-  console.log('# Cleans up merged branches');
+  console.log('vibe-validate cleanup --dry-run  # Preview');
+  console.log('vibe-validate cleanup            # Delete merged local branches, without asking');
   console.log('```\n');
 
   console.log('### Check validation state\n');

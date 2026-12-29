@@ -5,10 +5,12 @@
  * --detection-pattern flag for non-interactive plugin generation.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
+import { discoverPlugins } from '@vibe-validate/extractors';
 import { mkdirSyncReal, normalizedTmpdir, toForwardSlash } from '@vibe-validate/utils';
+import ts from 'typescript';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import yaml from 'yaml';
 
@@ -218,7 +220,7 @@ describe('create-extractor command', () => {
       const readmeContent = readFileSync(readmePath, 'utf-8');
       expect(readmeContent).toContain('Test Extractor');
       expect(readmeContent).toContain('Test extractor');
-      expect(readmeContent).toContain('extractors:');
+      expect(readmeContent).toContain('vibe-validate-local-plugins/test-extractor.mjs');
     });
 
     it('should generate index.test.ts with proper test structure', async () => {
@@ -551,7 +553,6 @@ describe('create-extractor command', () => {
       expect(output).toContain('## Development Workflow');
       expect(output).toContain('## Plugin Structure');
       expect(output).toContain('## Next Steps After Creation');
-      expect(output).toContain('## Related Commands');
 
       // Verify critical content
       expect(output).toContain('--detection-pattern');
@@ -886,6 +887,37 @@ describe('create-extractor (in-process unit tests)', () => {
       for (const { relPath } of expected) {
         expect(existsSync(join(pluginDir, relPath)), `missing ${relPath}`).toBe(true);
       }
+    });
+
+    it('writes a plugin that vv loads once it is built and the file that the README names is added', async () => {
+      await expect(runCreateExtractor('my-tool', baseOpts)).rejects.toThrow('process.exit(0)');
+      const pluginDir = join(testDir, 'vibe-validate-plugin-my-tool');
+
+      // What `npm run build` does, without an install
+      mkdirSyncReal(join(pluginDir, 'dist'));
+      const { outputText } = ts.transpileModule(readFileSync(join(pluginDir, 'index.ts'), 'utf8'), {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+      });
+      writeFileSync(join(pluginDir, 'dist', 'index.js'), outputText);
+      expect(await discoverPlugins({ baseDir: testDir })).toEqual([]);
+
+      const readme = readFileSync(join(pluginDir, 'README.md'), 'utf8');
+      const { file = '', content = '' } = /`(?<file>vibe-validate-local-plugins\/\S+\.mjs)`[^`]*```javascript\n(?<content>[^`]+)```/.exec(readme)?.groups ?? {};
+      mkdirSyncReal(join(testDir, 'vibe-validate-local-plugins'));
+      writeFileSync(join(testDir, file), content);
+
+      const [plugin] = await discoverPlugins({ baseDir: testDir });
+      expect(plugin?.metadata.name).toBe('my-tool');
+      // The generic extractor answers 50 to everything, and wins a tie
+      expect(plugin?.detect('ERROR: broken').confidence).toBeGreaterThan(50);
+      expect(consoleLogSpy.mock.calls.map(([line]) => String(line)).join('\n')).toContain(file);
+    });
+
+    it('promises neither a sandbox nor settings that the config rejects or ignores', () => {
+      showCreateExtractorVerboseHelp();
+      const help = consoleLogSpy.mock.calls.map(([line]) => String(line)).join('\n');
+      const files = getPluginFileList(makeContext()).map(({ content }) => content);
+      for (const text of [help, ...files]) expect(text).not.toMatch(/sandbox|trust:|extractors:|fork-extractor/);
     });
   });
 });

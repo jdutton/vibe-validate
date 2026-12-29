@@ -197,6 +197,16 @@ describe('package-manager-commands', () => {
         bun: 'bun run validate',
       });
     });
+
+    it('passes a suite in the form each package manager forwards, and leaves the default out', () => {
+      testAllPackageManagers((pm) => getValidateCommand(pm, 'full'), {
+        npm: 'npm run validate -- --suite full',
+        pnpm: 'pnpm validate --suite full',
+        yarn: 'yarn run validate --suite full',
+        bun: 'bun run validate --suite full',
+      });
+      expect(getValidateCommand('npm', 'default')).toBe('npm run validate');
+    });
   });
 
   describe('getCoverageCommand', () => {

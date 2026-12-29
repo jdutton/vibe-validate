@@ -16,7 +16,7 @@
  * ```typescript
  * import { autoDetectAndExtract } from '@vibe-validate/extractors';
  *
- * const result = autoDetectAndExtract('TypeScript Type Checking', tscOutput);
+ * const result = autoDetectAndExtract(tscOutput, exitCode);
  * console.log(result.summary); // "3 type error(s), 0 warning(s)"
  * console.log(result.guidance); // "Type mismatch - check variable/parameter types"
  * console.log(result.errorSummary); // Clean, formatted error list

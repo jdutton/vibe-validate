@@ -1,19 +1,18 @@
 /**
- * Advisory locking for single-instance validation execution
+ * One lock per project directory or project id, for this user on this machine.
  *
- * Uses proper-lockfile for cross-platform advisory locking with automatic
- * stale lock detection. Works reliably on Windows, macOS, and Linux.
- *
- * Note: Migrated from manual PID-based locking to proper-lockfile for
- * true advisory locking (99.9% reliability vs ~40% with manual approach).
+ * `proper-lockfile` makes the lock, a directory its holder keeps refreshing; a
+ * lock not refreshed for a minute may be taken over. A details file beside it
+ * says who holds it, and proves to the holder that the lock is still its own.
  */
 
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdir, readFileSync, renameSync, rmdir, rmdirSync, stat, unlinkSync, utimes, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import { ensurePrivateTempDir } from '@vibe-validate/utils';
 import lockfile from 'proper-lockfile';
-
 
 /**
  * Lock file information
@@ -29,19 +28,28 @@ export interface LockInfo {
   startTime: string;
 }
 
+/** What the details file holds. */
+interface LockDetails extends LockInfo {
+  /** Random per acquisition: a pid can come back, and one process can take a lock twice */
+  token: string;
+}
+
 /**
  * Result of lock acquisition attempt
  */
-export interface LockResult {
-  /** Whether lock was successfully acquired */
-  acquired: boolean;
-  /** Path to lock file */
-  lockFile: string;
-  /** Information about existing lock (if acquisition failed) */
-  existingLock?: LockInfo;
-  /** Release function (only present when acquired=true) */
-  release?: () => Promise<void>;
-}
+export type LockResult =
+  | {
+      acquired: true;
+      /** Whether the lock still belongs to this acquisition. Without details that say so, it does not. */
+      isMine: () => boolean;
+      /** Free the lock, unless it is no longer this acquisition's */
+      release: () => Promise<void>;
+    }
+  | {
+      acquired: false;
+      /** Who holds it, when that can be read */
+      existingLock?: LockInfo;
+    };
 
 /**
  * Lock scope options
@@ -81,6 +89,35 @@ function encodeDirectoryPath(directory: string): string {
 }
 
 /**
+ * Get the current user's lock directory, creating it if needed
+ *
+ * @returns Lock directory path, checked to be private to this user
+ * @throws PrivateDirectoryError if it cannot be created or is not private
+ */
+export function getLockDirectory(): string {
+  return ensurePrivateTempDir('locks');
+}
+
+/** What most file systems allow, in bytes */
+const MAX_FILE_NAME = 255;
+const METADATA_SUFFIX = '.meta.json';
+
+/**
+ * Get the lock file name for a scope; a hash stands in for an id that would make it too long
+ *
+ * @param scope - Lock scope
+ * @param id - Project directory for 'directory', project identifier for 'project'
+ * @returns A single file name, never a path
+ */
+export function lockNameFor(scope: 'directory' | 'project', id: string): string {
+  const prefix = scope === 'project' ? 'project' : 'dir';
+  const readable = scope === 'project' ? id.replaceAll(/[^A-Za-z0-9._-]/g, '_') : encodeDirectoryPath(id);
+  const name = `${prefix}-${readable}.lock`;
+  if (Buffer.byteLength(name + METADATA_SUFFIX) <= MAX_FILE_NAME) return name;
+  return `${prefix}-${createHash('sha256').update(id).digest('hex')}.lock`;
+}
+
+/**
  * Get lock file path based on scope
  *
  * @param directory - Project directory
@@ -88,25 +125,13 @@ function encodeDirectoryPath(directory: string): string {
  * @returns Lock file path
  */
 function getLockFilePath(directory: string, options: LockOptions = {}): string {
-  const scope = options.scope ?? 'directory';
-  const lockDir = join(normalizedTmpdir(), '.vibe-validate', 'locks');
-
-  // Ensure lock directory exists
-  if (!existsSync(lockDir)) {
-    mkdirSyncReal(lockDir, { recursive: true, mode: 0o755 });
-  }
-
-  if (scope === 'project') {
+  if (options.scope === 'project') {
     if (!options.projectId) {
       throw new Error('projectId is required when scope is "project"');
     }
-    // Project-scoped: /tmp/.vibe-validate/locks/project-{projectId}.lock
-    return join(lockDir, `project-${options.projectId}.lock`);
+    return join(getLockDirectory(), lockNameFor('project', options.projectId));
   }
-
-  // Directory-scoped (default): /tmp/.vibe-validate/locks/dir-{encoded}.lock
-  const encoded = encodeDirectoryPath(directory);
-  return join(lockDir, `dir-${encoded}.lock`);
+  return join(getLockDirectory(), lockNameFor('directory', directory));
 }
 
 /**
@@ -116,62 +141,89 @@ function getLockFilePath(directory: string, options: LockOptions = {}): string {
  * @returns Metadata file path
  */
 function getMetadataFilePath(lockFile: string): string {
-  return `${lockFile}.meta.json`;
+  return `${lockFile}${METADATA_SUFFIX}`;
+}
+
+/**
+ * Rename over a file, waiting out other processes that have it open
+ *
+ * Windows refuses such a rename with EPERM or EBUSY, so retry there for up to a second.
+ */
+async function renameOver(source: string, target: string): Promise<void> {
+  const deadline = Date.now() + 1000;
+  for (let wait = 10; ; wait *= 2) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      const heldOpen = process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY');
+      const remaining = deadline - Date.now();
+      if (!heldOpen || remaining <= 0) throw error;
+      await delay(Math.min(wait, remaining));
+    }
+  }
 }
 
 /**
  * Write lock metadata to companion file
  *
+ * Written to a new file, then renamed into place, so a symlink planted at
+ * either path is never followed.
+ *
  * @param lockFile - Lock file path
  * @param metadata - Lock metadata to write
+ * @throws If it cannot be written
  */
-function writeMetadata(lockFile: string, metadata: LockInfo): void {
+async function writeMetadata(lockFile: string, metadata: LockDetails): Promise<void> {
   const metaFile = getMetadataFilePath(lockFile);
-  writeFileSync(metaFile, JSON.stringify(metadata), 'utf8');
+  // Not derived from metaFile, whose name can already be near the length limit
+  const tempFile = join(dirname(metaFile), `${randomBytes(8).toString('hex')}.tmp`);
+  try {
+    // wx fails on any existing path, symlinks included
+    writeFileSync(tempFile, JSON.stringify(metadata), { encoding: 'utf8', flag: 'wx' });
+    await renameOver(tempFile, metaFile);
+  } catch (error) {
+    removeIfPresent(tempFile);
+    throw new Error(`could not write who holds it: ${(error as Error).message}`);
+  }
 }
 
 /**
  * Read lock metadata from companion file
  *
  * @param lockFile - Lock file path
- * @returns Lock metadata or null if file doesn't exist
+ * @returns Lock metadata, or undefined if there is none to read
  */
-function readMetadata(lockFile: string): LockInfo | null {
+function readMetadata(lockFile: string): LockDetails | undefined {
   const metaFile = getMetadataFilePath(lockFile);
   try {
     const content = readFileSync(metaFile, 'utf8');
-    return JSON.parse(content) as LockInfo;
+    return JSON.parse(content) as LockDetails;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
 /**
- * Delete lock metadata file
- *
- * @param lockFile - Lock file path
+ * Delete a file, ignoring errors (it might not exist)
  */
-function deleteMetadata(lockFile: string): void {
-  const metaFile = getMetadataFilePath(lockFile);
+function removeIfPresent(path: string): void {
   try {
-    unlinkSync(metaFile);
+    unlinkSync(path);
   } catch {
     // Ignore errors - file might not exist
   }
-
 }
 
 /**
  * Acquire validation lock using proper-lockfile
  *
- * Uses advisory locking with automatic stale lock detection.
- * If a lock already exists and is held by a running process, returns acquired=false.
- * Stale locks (from crashed processes) are automatically cleaned up.
- *
  * @param directory - Project directory to lock
  * @param treeHash - Current git tree hash
- * @param options - Lock scope options
- * @returns Lock acquisition result with release function
+ * @param options - Lock scope
+ * @returns The lock, or who holds it
+ * @throws PrivateDirectoryError if the lock directory is not private to this user
  */
 export async function acquireLock(
   directory: string,
@@ -179,172 +231,68 @@ export async function acquireLock(
   options: LockOptions = {},
 ): Promise<LockResult> {
   const lockFile = getLockFilePath(directory, options);
+  const metaFile = getMetadataFilePath(lockFile);
+  const token = randomUUID();
+  const isMine = (): boolean => existsSync(`${lockFile}.lock`) && readMetadata(lockFile)?.token === token;
+  let detailsWritten = false;
 
   try {
-    // Try to acquire lock with proper-lockfile
-    // proper-lockfile handles lock metadata internally (PID, timestamp, etc.)
     const release = await lockfile.lock(lockFile, {
-      // Stale lock timeout: 60 seconds (consider lock stale if not updated)
       stale: 60000,
-      // Update lock every 10 seconds to prove liveness
       update: 10000,
-      // Don't retry - we'll handle retries at a higher level
+      // The caller waits and tries again
       retries: 0,
-      // Don't resolve symlinks (faster, and we control the lock directory)
+      // The lock file itself never exists, so it has no real path
       realpath: false,
+      // Its default throws from a timer; the holder finds out from isMine
+      onCompromised: () => {},
+      fs: {
+        mkdir,
+        stat,
+        utimes,
+        // Also how a stale lock is taken over: its details go first, so its former holder never finds them beside a lock that is not its own
+        rmdir: (path: string, callback: (error: NodeJS.ErrnoException | null) => void) => {
+          removeIfPresent(metaFile);
+          rmdir(path, callback);
+        },
+        // Called when the process exits, for a lost lock too
+        rmdirSync: (path: string) => {
+          if (detailsWritten && !isMine()) return;
+          removeIfPresent(metaFile);
+          rmdirSync(path);
+        },
+      },
     });
 
-    // Write metadata for API compatibility
-    const metadata: LockInfo = {
-      pid: process.pid,
-      directory,
-      treeHash,
-      startTime: new Date().toISOString(),
-    };
-    writeMetadata(lockFile, metadata);
+    try {
+      await writeMetadata(lockFile, { pid: process.pid, directory, treeHash, startTime: new Date().toISOString(), token });
+      detailsWritten = true;
+    } catch (error) {
+      // A lock that cannot be shown to be ours later is no use
+      await release();
+      throw error;
+    }
 
-    // Lock acquired! Return with release function
     return {
       acquired: true,
-      lockFile,
+      isMine,
       release: async () => {
+        if (!isMine()) return;
         try {
-          deleteMetadata(lockFile);
           await release();
         } catch (error) {
-          // Ignore release errors (lock file might already be removed)
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-            console.warn(`Warning: Failed to release lock: ${(error as Error).message}`);
-          }
+          console.warn(`Warning: Failed to release lock: ${(error as Error).message}`);
         }
       },
     };
   } catch (error: unknown) {
-    const err = error as Error & { code?: string; file?: string };
+    const err = error as NodeJS.ErrnoException;
 
     // Lock is held by another process
     if (err.code === 'ELOCKED') {
-      // Read metadata from companion file
-      const existingLock = readMetadata(lockFile) ?? {
-        pid: 0,
-        directory,
-        treeHash: 'unknown',
-        startTime: new Date().toISOString(),
-      };
-
-      return {
-        acquired: false,
-        lockFile,
-        existingLock,
-      };
+      return { acquired: false, existingLock: readMetadata(lockFile) };
     }
 
-    // Unexpected error
     throw new Error(`Failed to acquire lock: ${err.message}`);
-  }
-}
-
-/**
- * Release validation lock
- *
- * Calls the release function returned by acquireLock.
- * Safe to call even if lock was already released.
- *
- * @param _lockFile - Path to lock file (for backwards compatibility, not used)
- * @param releaseFunc - Release function from acquireLock (preferred)
- */
-export async function releaseLock(
-  _lockFile: string,
-  releaseFunc?: () => Promise<void>
-): Promise<void> {
-  if (releaseFunc) {
-    await releaseFunc();
-  }
-  // If no release function provided, lockfile is likely already released
-  // (backwards compatibility with old code that just passed lockFile path)
-}
-
-/**
- * Check if a lock exists and is held by a running process
- *
- * @param directory - Project directory
- * @param options - Lock scope options
- * @returns Lock info if lock exists and is valid, null otherwise
- */
-export async function checkLock(
-  directory: string,
-  options: LockOptions = {},
-): Promise<LockInfo | null> {
-  const lockFile = getLockFilePath(directory, options);
-
-  try {
-    // Try to check if lock is held
-    const isLocked = await lockfile.check(lockFile, {
-      stale: 60000,
-      realpath: false,
-    });
-
-    if (isLocked) {
-      // Lock exists and is valid - read metadata
-      return readMetadata(lockFile) ?? {
-        pid: 0,
-        directory,
-        treeHash: 'unknown',
-        startTime: new Date().toISOString(),
-      };
-    }
-
-    return null;
-  } catch {
-    // Lock doesn't exist or error checking
-    return null;
-  }
-}
-
-/**
- * Wait for an existing lock to be released
- *
- * Polls the lock file until it's released or timeout is reached.
- *
- * @param directory - Project directory
- * @param timeoutSeconds - Maximum time to wait in seconds
- * @param pollInterval - How often to check in milliseconds
- * @param options - Lock scope options
- * @returns Object indicating if wait timed out
- */
-export async function waitForLock(
-  directory: string,
-  timeoutSeconds: number,
-  pollInterval: number = 1000,
-  options: LockOptions = {},
-): Promise<{ timedOut: boolean }> {
-  const lockFile = getLockFilePath(directory, options);
-  const startTime = Date.now();
-  const timeoutMs = timeoutSeconds * 1000;
-
-  while (true) {
-    try {
-      const isLocked = await lockfile.check(lockFile, {
-        stale: 60000,
-        realpath: false,
-      });
-
-      if (!isLocked) {
-        // Lock released!
-        return { timedOut: false };
-      }
-    } catch {
-      // Lock doesn't exist (released)
-      return { timedOut: false };
-    }
-
-    // Check timeout
-    const elapsed = Date.now() - startTime;
-    if (elapsed >= timeoutMs) {
-      return { timedOut: true };
-    }
-
-    // Wait before next check
-    await new Promise(resolve => setTimeout(resolve, pollInterval));
   }
 }

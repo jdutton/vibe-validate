@@ -1,279 +1,83 @@
-# run Command Reference
+# The `run` command
 
-> Run a command and extract LLM-friendly errors
+`vibe-validate run` runs any command and replaces its output with a short YAML summary: the exit code, the errors with file and line, and the paths of the complete output. That saves a coding assistant from reading hundreds of lines. A pass is cached, so running the same command on unchanged files answers at once.
 
-## Overview
+It needs no configuration, only a git repository for the cache:
 
-The `run` command executes any shell command and extracts errors using vibe-validate's smart extractors. This provides concise, structured error information to save AI agent context windows.
-
-## How It Works
-
-1. **Executes command** in a shell subprocess
-2. **Captures output** (stdout + stderr)
-3. **Auto-detects format** (vitest, jest, tsc, eslint, etc.)
-4. **Extracts errors** using appropriate extractor
-5. **Outputs YAML** with structured error information
-6. **Passes through exit code** from original command
-
-## Use Cases
-
-### Python Testing
 ```bash
-# Run pytest with coverage
+npx vibe-validate run npm test
 vv run pytest tests/ --cov=src
-
-# Run specific test
-vv run pytest -k test_authentication --verbose
-
-# Run unittest discovery
-vv run python -m unittest discover
-```
-
-### Rust Testing
-```bash
-# Run all cargo tests
-vv run cargo test
-
-# Run with all features
 vv run cargo test --all-features
-
-# Run clippy for linting
-vv run cargo clippy -- -D warnings
-```
-
-### Go Testing
-```bash
-# Run all tests
 vv run go test ./...
-
-# Run with race detection
-vv run go test -v -race ./pkg/...
-
-# Run go vet
-vv run go vet ./...
-```
-
-### Node.js/TypeScript
-```bash
-# Run tests
-vv run npm test
-vv run npx vitest packages/cli/test/commands/run.test.ts
-
-# Type checking
 vv run npx tsc --noEmit
-
-# Linting
-vv run pnpm lint
 ```
 
-## Output Format
+Do not use it for commands that ask for input or never end, such as watch modes.
 
-YAML structure:
+## Options
+
+Options of `run` come before the command. Everything after the first word of the command belongs to the command.
+
+```bash
+vv run --force npm test             # run even when a pass is cached
+vv run --check npm test             # ask the cache only: exit 0 with the result, or 1
+vv run --cwd packages/cli npm test  # another folder inside the repository
+vv run --tail 20 npm test           # also show the last lines of the output, on stderr
+vv run --head 20 npm test
+vv run --verbose npm test           # also show the complete output, on stderr
+```
+
+## Output
+
 ```yaml
 ---
-command: "npx vitest test.ts"
+command: npx vitest run test.ts
 exitCode: 1
+durationSecs: 2.5
+timestamp: 2026-02-05T14:31:10.000Z
+treeHash: 8255ab0bd5bbd672d151c70b2c00dc920ed3cd20
 extraction:
+  summary: 1 test failed
+  totalErrors: 1
   errors:
-    - file: "test.ts"
+    - file: test.ts
       line: 42
       message: "expected 5 to equal 3"
-  summary: "1 test failed"
-  guidance: "Review test assertions and expected values"
-  cleanOutput: |
-    test.ts:42 - expected 5 to equal 3
-rawOutput: "... (truncated)"
-```
-
-## Stream Output Behavior
-
-**IMPORTANT**: The `run` command separates structured data from context noise:
-
-- **stdout**: Pure YAML (clean, parseable, pipeable)
-- **stderr**: Package manager preamble + warnings (human context)
-
-### Examples
-
-**Terminal usage (both streams visible):**
-```bash
-$ vv run pnpm test
----                           # ← stdout (YAML)
-command: pnpm test
-exitCode: 0
-extraction: {...}
-
-> pkg@1.0.0 test             # ← stderr (preamble)
-> vitest run
-```
-
-**Piped usage (only YAML):**
-```bash
-$ vv run pnpm test > results.yaml
-# results.yaml contains ONLY pure YAML (no preamble)
-```
-
-**Suppress context:**
-```bash
-$ vv run pnpm test 2>/dev/null
-# Shows only YAML (stderr suppressed)
-```
-
-## Package Manager Support
-
-The `run` command automatically detects and handles package manager preambles:
-
-- **pnpm**: `> package@1.0.0 script` → routed to stderr
-- **npm**: `> package@1.0.0 script` → routed to stderr
-- **yarn**: `$ command` → routed to stderr
-
-This means you can safely use:
-```bash
-vv run pnpm validate --yaml  # Works!
-vv run npm test              # Works!
-vv run yarn build            # Works!
-```
-
-The YAML output on stdout remains clean and parseable, while the preamble is preserved on stderr for debugging.
-
-## Nested Run Detection
-
-When `run` wraps another vibe-validate command that outputs YAML, it automatically unwraps to show the actual command:
-
-```bash
-# 2-level nesting
-$ vv run vv run npm test
+  guidance: Fix the failing assertion
+  metadata:
+    detection:
+      extractor: vitest
+      confidence: 95
+outputFiles:
+  combined: /tmp/vibe-validate-1000/runs/2026-02-05/8255ab-14-31-10-combined.jsonl
 ---
-command: npm test  # ← Automatically unwrapped!
-exitCode: 0
-extraction: {...}
 ```
 
-The `command` field shows the innermost command that actually executed, helping you avoid unnecessary nesting.
+- `extraction` is present when the command failed or printed errors. `metadata.detection.extractor` names the extractor; `generic` means that none knows the tool. See [Error extractors](../error-extractors-guide.md) for the supported tools and [Extending extraction](../extending-extraction.md) to add one.
+- `isCachedResult: true` marks an answer from the cache.
+- `outputFiles` has the complete output. See [Output files](../vv-temp-dir-env-var.md).
 
-## Caching (v0.15.0+)
+stdout holds only the YAML. What a package manager prints before the command (`> pkg@1.0.0 test`) and the output you ask for with `--head`, `--tail` or `--verbose` go to stderr.
 
-The `run` command automatically caches successful command executions to avoid re-running expensive operations:
+## Exit codes
 
-### How It Works
+The exit code is that of the command. When a signal ended the command, for example because the machine ran out of memory, it is 128 plus the number of the signal. A mistake in the arguments of `run` itself, such as an unknown option before the command or no command, gives an error on stderr and `1`; nothing runs.
 
-1. **First run**: Command executes, result stored in git notes
-2. **Subsequent runs**: If code unchanged (same tree hash), returns cached result instantly
+## Caching
 
-### Cache Hit Example
+A pass is reused when the same command runs in the same folder on the same content. The content is everything git does not ignore, in the whole repository; see [Caching](../caching-internals.md) for what that includes.
 
-```bash
-# First run - executes command
-$ vv run pnpm lint
----
-exitCode: 0
-durationSecs: 5.42    # ← Actual execution time
+A failure is never cached: the command runs again. A pass is not cached either
 
-# Second run - cache hit!
-$ vv run pnpm lint
----
-exitCode: 0
-durationSecs: 0       # ← Instant (cached)
-isCachedResult: true  # ← Cache indicator
-```
+- when files changed while the command ran, because then it is not clear which content passed,
+- when the command starts vibe-validate itself, for example `vv run npm run validate`. `validate` keeps its own results,
+- when the state of a submodule cannot be determined.
 
-### Cache Invalidation
+Unlike `validate`, `run` does not look at the Node.js version or environment variables. Use `--force` after such a change.
 
-Cache automatically invalidates when:
-- **Code changes**: Different tree hash = different cache key
-- **Command changes**: Different command = different cache key
-- **Working directory changes**: Different workdir = different cache key
+The cache is local to your clone. `vibe-validate history list --run` lists it, and `vibe-validate history prune --run` empties it.
 
-### Force Re-execution
+## Related documentation
 
-Bypass cache with `--force` flag:
-```bash
-vv run --force npm test
-```
-
-### Implementation Details
-
-For technical details on cache key generation and storage structure, see:
-- [Git-Based Validation Tracking: Run Command Caching](../git-validation-tracking.md#4-run-command-caching-v0150)
-
-## Exit Codes
-
-The `run` command passes through the exit code from the executed command:
-- `0` - Command succeeded
-- `1+` - Command failed (same code as original command)
-
-## Examples
-
-### Python Testing
-```bash
-vv run pytest tests/ --cov=src
-vv run pytest -k test_auth --verbose
-vv run python -m unittest discover
-```
-
-### Rust Testing
-```bash
-vv run cargo test
-vv run cargo test --all-features
-vv run cargo clippy -- -D warnings
-```
-
-### Go Testing
-```bash
-vv run go test ./...
-vv run go test -v -race ./pkg/...
-vv run go vet ./...
-```
-
-### Node.js/TypeScript
-```bash
-vv run npm test
-vv run npx vitest packages/cli/test/commands/run.test.ts
-vv run npx tsc --noEmit
-vv run pnpm lint
-```
-
-## Supported Extractors
-
-The command auto-detects and uses appropriate extractors:
-- **TypeScript** (tsc) - Type errors with file/line/message
-- **ESLint** - Lint errors with rules and suggestions
-- **Vitest** - Test failures with assertion details
-- **Jest** - Test failures with stack traces
-- **Mocha** - Test failures with hooks
-- **Jasmine** - Test failures with specs
-- **JUnit XML** - CI test results
-- **Generic** - Fallback for unknown formats
-
-## Integration with AI Agents
-
-This command is designed specifically for AI agents (Claude Code, Cursor, etc.):
-
-1. **Context Window Savings**: Extracts only essential error info (90% reduction)
-2. **Structured Output**: YAML format is easily parseable
-3. **Actionable Guidance**: Provides fix suggestions
-4. **Exit Code Handling**: Proper error propagation
-
-## Comparison
-
-### Without `run` command:
-```bash
-$ npx vitest test.ts
-[200+ lines of verbose output with stack traces, timing info, etc.]
-```
-
-### With `run` command:
-```bash
-$ vv run npx vitest test.ts
----
-command: npx vitest test.ts
-exitCode: 1
-extraction:
-  errors:
-    - file: "test.ts"
-      line: 42
-      message: "expected 5 to equal 3"
-  summary: "1 test failed"
-```
-
-**Result**: Same information, 90% smaller!
-
+- [CLI reference](../skills/vibe-validate/cli-reference.md)
+- [Getting started](../getting-started.md) to check a whole project with `validate`

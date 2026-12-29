@@ -35,7 +35,7 @@ import {
   readdirSync,
   statSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { isProcessRunning } from '@vibe-validate/utils';
 
@@ -454,8 +454,18 @@ export interface StagedIndexOptions {
   scrubGitEnv?: boolean;
 }
 
+type Discovery = { timeout: number; cwd: string | undefined; scrubGitEnv: boolean };
+
+const ABSOLUTE_GIT_DIR = '--absolute-git-dir';
+
+/** Git before 2.13 does not know the option: `rev-parse` prints it back, and succeeds. */
+function absoluteGitDir(answer: string, discovery: Discovery): string {
+  if (answer !== ABSOLUTE_GIT_DIR) return answer;
+  return resolve(discovery.cwd ?? process.cwd(), executeGitCommand(['rev-parse', '--git-dir'], discovery).stdout.trim());
+}
+
 /** Where the repository lives, as git itself spells it. */
-interface RepositoryLocation {
+export interface RepositoryLocation {
   /** Absolute path to the git directory (`--absolute-git-dir`). */
   gitDir: string;
   /** Absolute path to the working tree's top level (`--show-toplevel`). */
@@ -494,21 +504,21 @@ interface RepositoryLocation {
  * @returns The git directory and working-tree root
  * @throws When git cannot answer — not a repository, or not a work tree
  */
-function discoverRepository(
-  discovery: { timeout: number; cwd: string | undefined; scrubGitEnv: boolean },
+export function discoverRepository(
+  discovery: Discovery,
 ): RepositoryLocation {
   // CRITICAL: `--absolute-git-dir`, never plain `--git-dir`, which returns a
   // path relative to the cwd (`.git` vs `../.git`) and so differs between a
   // repository root and a subdirectory of it (Issue #127).
   const combined = executeGitCommand(
-    ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'],
+    ['rev-parse', '--is-inside-work-tree', ABSOLUTE_GIT_DIR, '--show-toplevel'],
     discovery,
   );
 
   const lines = combined.stdout.split('\n').map((line) => line.trim());
   if (lines.length === 3) {
     // Index 0 is the `--is-inside-work-tree` answer, deliberately unread.
-    return { gitDir: lines[1] ?? '', repoRoot: lines[2] ?? '' };
+    return { gitDir: absoluteGitDir(lines[1] ?? '', discovery), repoRoot: lines[2] ?? '' };
   }
 
   // Ambiguous output (see above). Re-ask one question at a time, which is what
@@ -522,7 +532,7 @@ function discoverRepository(
   // split named rather than rediscovering it: two paths answering "is this a
   // repo" can drift in error semantics if only one changes.
   return {
-    gitDir: executeGitCommand(['rev-parse', '--absolute-git-dir'], discovery).stdout.trim(),
+    gitDir: absoluteGitDir(executeGitCommand(['rev-parse', ABSOLUTE_GIT_DIR], discovery).stdout.trim(), discovery),
     repoRoot: executeGitCommand(['rev-parse', '--show-toplevel'], discovery).stdout.trim(),
   };
 }
@@ -592,6 +602,61 @@ function stageAll(runGit: StagedIndexContext['runGit']): GitExecutionResult {
   return runGit(['add', '--all'], { ignoreErrors: true });
 }
 
+/** Where this process keeps its throwaway index; {@link cleanupStaleIndexes} knows the name. */
+function tempIndexPath(gitDir: string): string {
+  return `${gitDir}/vibe-validate-temp-index-${process.pid}`;
+}
+
+/**
+ * Copy an index so that git trusts no more of the copy than of the original.
+ *
+ * @param change - Rewrites the copy before it is stamped, since a rewrite gives it a fresh mtime again
+ */
+function copyIndex(index: string, copy: string, change?: () => void): void {
+  // SECURITY: Use Node.js fs.copyFileSync instead of shell cp command
+  // Prevents potential command injection if gitDir contains malicious characters
+  //
+  // `copyFileSync` FOLLOWS a symlink at the destination, writing index bytes
+  // through it into whatever it points at, and the caller's cleanup would
+  // then unlink the link and leave the damage. The temp name carries our own
+  // PID, so a symlink sitting there was placed deliberately. Refuse rather
+  // than clear it: this path has no legitimate reason to encounter one, and
+  // a tool that quietly repairs a planted file teaches nobody anything.
+  refuseSymlinkDestination(copy);
+  const indexTimestamp = readIndexTimestamp(index);
+  copyFileSync(index, copy);
+  change?.();
+  keepRacyTimestamp(copy, indexTimestamp);
+}
+
+function removeTempIndex(tempIndexFile: string): void {
+  try {
+    // SECURITY: Use Node.js fs.unlinkSync instead of shell rm command
+    // Prevents potential command injection if tempIndexFile contains malicious characters
+    unlinkSync(tempIndexFile);
+  } catch {
+    // Ignore cleanup errors - temp file cleanup is best effort
+    // unlinkSync throws if file doesn't exist (same as rm -f behavior)
+  }
+}
+
+/**
+ * Run `fn` on a copy of an index as it is, for git commands that would write to the index they read.
+ *
+ * @param gitDir - Absolute path of the git directory; a split index is completed from there
+ * @param index - The index, which need not exist: git takes that for an empty one
+ * @param fn - Receives the path of the copy, for `GIT_INDEX_FILE`
+ */
+export function withIndexCopy<T>(gitDir: string, index: string, fn: (copy: string) => T): T {
+  const copy = tempIndexPath(gitDir);
+  try {
+    if (existsSync(index)) copyIndex(index, copy);
+    return fn(copy);
+  } finally {
+    removeTempIndex(copy);
+  }
+}
+
 /**
  * Stage the whole working tree into a throwaway index, then run `fn` against it.
  *
@@ -631,7 +696,7 @@ export function withStagedTempIndex<T>(
   const { gitDir, repoRoot } = discoverRepository(discovery);
 
   cleanupStaleIndexes(gitDir);
-  const tempIndexFile = `${gitDir}/vibe-validate-temp-index-${process.pid}`;
+  const tempIndexFile = tempIndexPath(gitDir);
 
   try {
     // Step 1: Copy current index to temp index (if it exists)
@@ -660,22 +725,7 @@ export function withStagedTempIndex<T>(
       });
 
     if (hadRealIndex) {
-      // SECURITY: Use Node.js fs.copyFileSync instead of shell cp command
-      // Prevents potential command injection if gitDir contains malicious characters
-      //
-      // `copyFileSync` FOLLOWS a symlink at the destination, writing index bytes
-      // through it into whatever it points at, and the `finally` below would
-      // then unlink the link and leave the damage. The temp name carries our own
-      // PID, so a symlink sitting there was placed deliberately. Refuse rather
-      // than clear it: this path has no legitimate reason to encounter one, and
-      // a tool that quietly repairs a planted file teaches nobody anything.
-      refuseSymlinkDestination(tempIndexFile);
-      const indexTimestamp = readIndexTimestamp(currentIndex);
-      copyFileSync(currentIndex, tempIndexFile);
-      // Before the stamp: re-adding flagged entries rewrites the copy, and a
-      // rewrite gives it a fresh mtime again.
-      clearTrustFlags(tempIndexFile, repoRoot, runGit);
-      keepRacyTimestamp(tempIndexFile, indexTimestamp);
+      copyIndex(currentIndex, tempIndexFile, () => clearTrustFlags(tempIndexFile, repoRoot, runGit));
     }
 
     // Step 2: Stage all changes (tracked + untracked) in temp index
@@ -733,14 +783,6 @@ export function withStagedTempIndex<T>(
 
     return fn({ gitDir, repoRoot, runGit });
   } finally {
-    // Always clean up temp index file
-    try {
-      // SECURITY: Use Node.js fs.unlinkSync instead of shell rm command
-      // Prevents potential command injection if tempIndexFile contains malicious characters
-      unlinkSync(tempIndexFile);
-    } catch {
-      // Ignore cleanup errors - temp file cleanup is best effort
-      // unlinkSync throws if file doesn't exist (same as rm -f behavior)
-    }
+    removeTempIndex(tempIndexFile);
   }
 }

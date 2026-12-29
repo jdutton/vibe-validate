@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { generateWorkflow, type GenerateWorkflowOptions } from '../../commands/generate-workflow.js';
+import { ciConfigToWorkflowOptions, generateWorkflow } from '../../commands/generate-workflow.js';
 import { loadConfig } from '../config-loader.js';
 import type {
   SetupCheck,
@@ -22,7 +22,7 @@ import type {
   FixOptions,
 } from '../setup-engine.js';
 
-const WORKFLOW_FILE_PATH = '.github/workflows/validate.yml';
+export const WORKFLOW_FILE_PATH = '.github/workflows/validate.yml';
 
 export class WorkflowSetupCheck implements SetupCheck {
   readonly id = 'workflow';
@@ -85,7 +85,7 @@ export class WorkflowSetupCheck implements SetupCheck {
     const config = await loadConfig(cwd);
     if (!config) {
       return {
-        description: 'Cannot generate workflow: No vibe-validate config found',
+        description: 'Cannot generate workflow: no valid vibe-validate config (run `vibe-validate config --validate` to see why)',
         filesAffected: [],
         changes: [],
       };
@@ -166,16 +166,10 @@ export class WorkflowSetupCheck implements SetupCheck {
     // Load config
     const config = await loadConfig(cwd);
     if (!config) {
-      throw new Error('No vibe-validate configuration found. Run `vibe-validate init` first.');
+      throw new Error('No valid vibe-validate configuration. Run `vibe-validate config --validate` to see why, or add `--template minimal` to create one.');
     }
 
-    // Generate workflow with default options
-    const options: GenerateWorkflowOptions = {
-      nodeVersions: ['20'],  // Single version (no matrix) for simplicity
-      os: ['ubuntu-latest'],
-      packageManager: undefined,  // Auto-detect
-    };
-
-    return generateWorkflow(config, options);
+    // As generate-workflow and doctor do, so that doctor finds the file in sync
+    return generateWorkflow(config, { ...ciConfigToWorkflowOptions(config), projectRoot: cwd });
   }
 }

@@ -23,11 +23,12 @@ Never commit or push code with test failures, lint violations, or leaked secrets
 ---
 
 ### 2. **Fast Validation With Smart Caching**
-Test validation completes in under 1 second when code hasn't changed. Git worktree checksums provide deterministic caching - same code = same hash = instant results.
+Validation completes in about a second when nothing changed. vibe-validate records which steps passed for exactly which content, and runs only the others. A failure is never replayed, and a step that did not run is never reported as passed.
 
 **How it works:**
 - ⚡ **Instant** pass on unchanged code (< 1s vs 90s)
-- 🔐 Content-based caching using git tree hashes
+- 🔐 Passes are recorded per step, for the content (git tree hash) and the runtime
+- 🎚️ Suites: a small set of checks for each commit, all of them in CI, and no step runs twice
 - 📊 Parallel phase execution runs checks simultaneously
 - 📜 Validation history tracked against git worktree checksums
 
@@ -39,7 +40,7 @@ Test validation completes in under 1 second when code hasn't changed. Git worktr
 Extract actionable failures from verbose test logs. AI agents get structured YAML with file:line:message - not 200 lines of test runner boilerplate.
 
 **How it works:**
-- 🤖 Auto-detects Claude Code, Cursor, Aider, Continue
+- 🤖 Works with every assistant that can run a shell command
 - 📋 Structured extraction: file, line number, error message, guidance
 - 💰 **95% reduction** in context window usage (1500 tokens → 75 tokens)
 - 🎯 Strips ANSI codes, progress bars, and noise
@@ -56,8 +57,7 @@ Built-in tools for AI agents and developers: health diagnostics, PR monitoring, 
 - 👀 `vv watch-pr` - monitor PR checks with error extraction (matrix + non-matrix modes), history analysis, and auto-YAML on failure
 - 🔄 Automatic branch sync notices during pre-commit (warn by default, `block` or `off` on request)
 - 🎯 `vv history` - view validation timeline and debug trends
-- 🛡️ Automatic git snapshots of your worktree with every validation
-- ⏱️ Recover lost work or compare state when tests passed vs. failed
+- 🛡️ Each run keeps a copy of your uncommitted files in git's object database, so lost work can often be restored
 
 **Impact:** Spend less time on tooling and environment issues. Recover from bad refactoring, accidental reverts, or editor crashes. More time shipping features.
 
@@ -194,6 +194,7 @@ vv generate-workflow
 
 Run `vv init` to create `vibe-validate.config.yaml`:
 
+<!-- config:example -->
 ```yaml
 # vibe-validate.config.yaml
 $schema: https://unpkg.com/@vibe-validate/config/config.schema.json
@@ -226,15 +227,9 @@ validation:
 
 ## Troubleshooting
 
-**Cache not working?** Run `vv doctor` to diagnose issues.
+Run `vv doctor` first; it finds most problems. See [Troubleshooting](docs/troubleshooting.md) for steps that run every time, checks that pass here and fail in CI, and the verdict `NOT VERIFIED`.
 
-**Validation passes locally but fails in CI?** Run `vv validate --force` locally to reproduce CI environment.
-
-**Branch sync issues?** Run `git fetch origin` and verify with `git branch -vv`.
-
-**Config not found?** Run `vv init` to create `vibe-validate.config.yaml` in project root.
-
-**📖 Full troubleshooting guide:** [docs/](docs/)
+**Updating from 0.20 or older?** See [Migrating to vibe-validate 0.21](docs/migration-0.21.md).
 
 ---
 
@@ -242,6 +237,7 @@ validation:
 
 **📖 Documentation:**
 - [Getting Started Guide](docs/getting-started.md)
+- [Caching](docs/caching-internals.md) and [locking](docs/locking-configuration.md)
 - [Secret Scanning](docs/secret-scanning.md)
 - [Dependency Lock Check](docs/dependency-lock-check.md)
 - [Work Protection & Recovery](docs/work-protection.md)
@@ -293,13 +289,7 @@ Or from within a Claude Code session:
 claude plugin marketplace add jdutton/vibe-validate#claude-marketplace --scope project
 ```
 
-### Install via npm (automatic)
-
-```bash
-npm install -g vibe-validate
-```
-
-The npm package includes a postinstall hook that registers the plugin automatically.
+The npm package installs the command only, not the plugin.
 
 ---
 

@@ -58,7 +58,7 @@ const resultWithPhases = createValidationResult({
 
 **Real examples from codebase:**
 - `createMockConfig()` - [`packages/cli/test/commands/pre-commit.test.ts`](../../packages/cli/test/commands/pre-commit.test.ts)
-- `createValidationRun()` - [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts)
+- `createLedgerConfig()` - [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts)
 - `createPRData()` - [`packages/cli/test/services/github-fetcher.test.ts`](../../packages/cli/test/services/github-fetcher.test.ts)
 
 ### 2. Setup Functions - `setup*()`
@@ -88,7 +88,7 @@ const { mockConfig } = setupTestEnvironment({ phases: [] });
 
 **Real examples from codebase:**
 - `setupSuccessfulPreCommit()` - [`packages/cli/test/commands/pre-commit.test.ts`](../../packages/cli/test/commands/pre-commit.test.ts)
-- `setupPostMergeTest()` - [`packages/git/test/post-merge-cleanup.test.ts`](../../packages/git/test/post-merge-cleanup.test.ts)
+- `setupLedgerRepo()` - [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts)
 - `setupRunnerTest()` - [`packages/cli/test/runner-adapter.test.ts`](../../packages/cli/test/runner-adapter.test.ts)
 
 ### 3. Assertion Helpers - `expect*()`
@@ -119,8 +119,8 @@ expectValidationResult(result, { passed: false, errorCount: 2 });
 ```
 
 **Real examples from codebase:**
-- `expectCleanupBehavior()` - [`packages/git/test/post-merge-cleanup.test.ts`](../../packages/git/test/post-merge-cleanup.test.ts)
-- `expectConsoleOutput()` - [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts)
+- `expectUncovered()` - [`packages/history/test/decide.test.ts`](../../packages/history/test/decide.test.ts)
+- `expectYamlOutput()` - [`packages/cli/test/commands/validate-test-helpers.ts`](../../packages/cli/test/commands/validate-test-helpers.ts)
 - `expectSingleError()` - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts)
 
 ### 4. Execution Helpers - `run*()` / `execute*()`
@@ -203,7 +203,7 @@ Create `test/helpers/*.ts` when helpers are used across multiple test files.
 packages/cli/
 ├── test/
 │   ├── helpers/
-│   │   ├── validation-test-helpers.ts    # Validation-related helpers
+│   │   ├── ledger-repo.ts                # Real repository with recorded results
 │   │   └── commander-test-setup.ts       # Commander setup utilities
 │   ├── commands/
 │   │   ├── validate.test.ts
@@ -216,7 +216,7 @@ packages/cli/
 - Utilities that don't belong in inline helpers
 
 **Examples from codebase:**
-- [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts) - Used across multiple validation tests
+- [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts) - Used across multiple validation tests
 - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts) - Complex sandbox test utilities
 
 ### What NOT to Create
@@ -382,7 +382,7 @@ it('should run validation on commit', async () => {
     },
   };
   vi.mocked(configLoader.loadConfig).mockResolvedValue(config);
-  vi.mocked(git.getCurrentBranch).mockResolvedValue('feature-branch');
+  vi.mocked(git.getCurrentBranch).mockReturnValue('feature-branch');
   vi.mocked(git.checkBranchBehind).mockResolvedValue(false);
   vi.mocked(validation.validate).mockResolvedValue({ passed: true });
 
@@ -505,8 +505,9 @@ reporter had been blocked by the cost of a full revalidation, so the hint named
 the expensive escape. Unit tests, an adversarial review, and a four-reviewer
 panel all passed — none of them ran the advice.
 
-**Assert the property the advice must have, by executing it.** See
-[`packages/cli/test/integration/cached-failure-escape.integration.test.ts`](../../packages/cli/test/integration/cached-failure-escape.integration.test.ts):
+**Assert the property the advice must have, by executing it.** The guard that
+did this for #169 was retired once failures stopped being replayed (there is no
+stuck state left to escape), but its shape is the pattern:
 
 ```typescript
 // Read the advice out of real output, so the guard follows the text if it moves.
@@ -556,5 +557,5 @@ Following these patterns ensures:
 
 **See actual implementations in:**
 - [`packages/cli/test/commands/pre-commit.test.ts`](../../packages/cli/test/commands/pre-commit.test.ts) (25 helpers)
-- [`packages/cli/test/helpers/validation-test-helpers.ts`](../../packages/cli/test/helpers/validation-test-helpers.ts) (shared helpers)
+- [`packages/cli/test/helpers/ledger-repo.ts`](../../packages/cli/test/helpers/ledger-repo.ts) (shared helpers)
 - [`packages/extractors/test/helpers/sandboxed-extractor-helpers.ts`](../../packages/extractors/test/helpers/sandboxed-extractor-helpers.ts) (complex helpers)

@@ -34,7 +34,7 @@ function setupMockExecutor(responses: Array<{ stdout: string; stderr: string } |
  */
 function createSyncCheckResponses(branchName = 'feature/test', behindBy = 0) {
   return [
-    { stdout: `${branchName}\n`, stderr: '' },  // rev-parse --abbrev-ref HEAD
+    { stdout: `refs/heads/${branchName}\n`, stderr: '' },  // rev-parse --symbolic-full-name HEAD
     { stdout: 'abc123\n', stderr: '' },          // rev-parse --verify origin/main
     { stdout: '', stderr: '' },                  // fetch --quiet origin main
     { stdout: `${behindBy}\n`, stderr: '' },     // rev-list --count HEAD..origin/main
@@ -137,7 +137,7 @@ describe('BranchSyncChecker', () => {
       // pre-commit does one combined fetch for both of its sync guards, so a
       // second fetch here would be a wasted network round-trip on every commit.
       const executor = setupMockExecutor([
-        { stdout: 'feature/test\n', stderr: '' },  // rev-parse --abbrev-ref HEAD
+        { stdout: 'feature/test\n', stderr: '' },  // rev-parse --symbolic-full-name HEAD
         { stdout: 'abc123\n', stderr: '' },        // rev-parse --verify origin/main
         { stdout: '2\n', stderr: '' },             // rev-list --count HEAD..origin/main
       ]);

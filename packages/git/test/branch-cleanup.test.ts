@@ -25,7 +25,6 @@ import {
   gatherBranchGitFacts,
   shouldShowBranch,
   generateAssessment,
-  generateDeletedRemoteAssessment,
   tryDeleteBranch,
   categorizeBranches,
   type BranchGitFacts,
@@ -73,6 +72,7 @@ function createBranchFacts(overrides: Partial<BranchGitFacts> = {}): BranchGitFa
     mergedToMain: false,
     remoteStatus: 'exists',
     unpushedCommitCount: 0,
+    lastCommit: 'abc123',
     lastCommitDate: DEFAULT_COMMIT_DATE,
     lastCommitAuthor: DEFAULT_AUTHOR,
     daysSinceActivity: 30,
@@ -110,12 +110,13 @@ function mockGitHubAvailable(mockPRs: BranchGitHubFacts[]) {
   vi.mocked(ghCommands.listPullRequests).mockReturnValue(mockPRs);
 }
 
+function mockCurrentBranchMain(): void {
+  vi.mocked(gitExecutor.executeGitCommand).mockReturnValue({ success: true, exitCode: 0, stdout: 'refs/heads/main', stderr: '' });
+}
+
 // Helper to mock git commands for setup tests
 function mockGitForSetup(remoteUrl: string) {
   vi.mocked(gitExecutor.execGitCommand).mockImplementation((args: string[]) => {
-    if (args[0] === 'branch' && args[1] === '--show-current') {
-      return 'main';
-    }
     if (args[0] === 'remote' && args[1] === 'get-url') {
       return remoteUrl;
     }
@@ -142,6 +143,8 @@ function mockGitForNeverPushedBranch(commitDate: string, author: string) {
 describe('Branch Cleanup - Default Branch Detection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Every branch asked about exists
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -149,7 +152,7 @@ describe('Branch Cleanup - Default Branch Detection', () => {
   });
 
   it('should detect default branch from remote HEAD symbolic ref', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('ref: refs/heads/main');
+    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('refs/remotes/origin/main');
 
     const result = detectDefaultBranch();
     expect(result).toBe('main');
@@ -160,14 +163,14 @@ describe('Branch Cleanup - Default Branch Detection', () => {
   });
 
   it('should handle non-standard default branch (master)', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('ref: refs/heads/master');
+    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('refs/remotes/origin/master');
 
     const result = detectDefaultBranch();
     expect(result).toBe('master');
   });
 
   it('should handle non-standard default branch (develop)', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('ref: refs/heads/develop');
+    vi.mocked(gitExecutor.execGitCommand).mockReturnValueOnce('refs/remotes/origin/develop');
 
     const result = detectDefaultBranch();
     expect(result).toBe('develop');
@@ -178,15 +181,26 @@ describe('Branch Cleanup - Default Branch Detection', () => {
       .mockImplementationOnce(() => {
         throw new Error('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref');
       })
-      .mockReturnValueOnce('refs/heads/main');
+      .mockReturnValueOnce('refs/heads/trunk');
 
     const result = detectDefaultBranch();
-    expect(result).toBe('main');
+    expect(result).toBe('trunk');
     expect(gitExecutor.execGitCommand).toHaveBeenNthCalledWith(2, [
       'config',
       '--get',
       'init.defaultBranch',
     ]);
+  });
+
+  it('ignores a configured name for new repositories that is no branch of this one', () => {
+    vi.mocked(gitExecutor.execGitCommand)
+      .mockImplementationOnce(() => {
+        throw new Error('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref');
+      })
+      .mockReturnValueOnce('master');
+    vi.mocked(gitExecutor.tryGitCommand).mockImplementation((args) => args.at(-1) !== 'refs/heads/master');
+
+    expect(detectDefaultBranch()).toBe('main');
   });
 
   it('should use "main" as last resort when all detection methods fail', () => {
@@ -196,17 +210,6 @@ describe('Branch Cleanup - Default Branch Detection', () => {
 
     const result = detectDefaultBranch();
     expect(result).toBe('main');
-  });
-
-  it('should throw error if default branch cannot be detected (per requirements)', () => {
-    vi.mocked(gitExecutor.execGitCommand).mockImplementation(() => {
-      throw new Error('Not found');
-    });
-    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-    expect(() => detectDefaultBranch({ throwOnError: true })).toThrow(
-      /Unable to detect default branch/
-    );
   });
 });
 
@@ -365,7 +368,8 @@ describe('Branch Cleanup - Unpushed Commit Counting', () => {
     expect(gitExecutor.execGitCommand).toHaveBeenCalledWith([
       'rev-list',
       '--count',
-      'origin/feature/test..feature/test',
+      'refs/remotes/origin/feature/test..refs/heads/feature/test',
+      '--',
     ]);
   });
 
@@ -774,6 +778,8 @@ describe('Branch Cleanup - GitHub Enrichment', () => {
 describe('Branch Cleanup - Setup Context', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCurrentBranchMain();
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
   describe('Repository name extraction', () => {
@@ -806,64 +812,36 @@ describe('Branch Cleanup - Setup Context', () => {
 });
 
 describe('Branch Cleanup - Assessment Generation', () => {
-  it('should generate assessment for deleted remote with PR info', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'deleted',
-      daysSinceActivity: 2,
-    });
-
-    const githubFacts = createGitHubFacts({
-      prNumber: 42,
-      prState: 'merged',
-      mergeMethod: 'squash',
-      mergedBy: 'test-user',
-    });
-
-    const assessment = generateDeletedRemoteAssessment(gitFacts, githubFacts);
-
-    expect(assessment).toContain('Remote deleted by GitHub');
-    expect(assessment).toContain('PR #42');
-    expect(assessment).toContain('merged');
-    expect(assessment).toContain('by test-user');
-    expect(assessment).toContain('squash merge explains why git branch --merged returned false');
-    expect(assessment).toContain('No unpushed commits (safe to delete)');
+  it('names the merged PR of a branch whose remote is gone, and by when it was merged', () => {
+    const gitFacts = createBranchFacts({ remoteStatus: 'deleted', commitsNotInDefault: 1 });
+    const assessment = generateAssessment(gitFacts, createGitHubFacts({ mergedAt: '2023-02-03T10:00:00Z' }));
+    expect(assessment).toBe([
+      'This clone has no copy of its remote branch, so git cannot tell which commits were never pushed',
+      'PR #42 merged on 2023-02-03 by test-user',
+      'A squash or rebase merge would explain why git does not count the branch as merged',
+      'The default branch lacks 1 commit of it: check that they were merged before you delete it',
+    ].join('\n'));
   });
 
-  it('should generate assessment for deleted remote without PR info', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'deleted',
-      daysSinceActivity: 5,
-    });
-
-    const assessment = generateDeletedRemoteAssessment(gitFacts);
-
-    expect(assessment).toContain('Remote deleted by GitHub');
-    expect(assessment).toContain('No unpushed commits (safe to delete)');
-    expect(assessment).not.toContain('PR #');
+  it('names no PR when there is none', () => {
+    const assessment = generateAssessment(createBranchFacts({ remoteStatus: 'deleted', commitsNotInDefault: 3 }));
+    expect(assessment).not.toMatch(/PR #|squash/);
+    expect(assessment).toContain('lacks 3 commits');
   });
 
-  it('should generate assessment for old never-pushed branch', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'never_pushed',
-      daysSinceActivity: 95,
-    });
-
-    const assessment = generateAssessment(gitFacts);
-
-    expect(assessment).toContain('Old abandoned branch');
-    expect(assessment).toContain('95 days');
-    expect(assessment).toContain('Never pushed to remote');
-    expect(assessment).toContain('No unpushed commits (safe to delete)');
+  it('warns of no lost commits when the default branch has them all', () => {
+    const assessment = generateAssessment(createBranchFacts({ remoteStatus: 'never_pushed', commitsNotInDefault: 0 }));
+    expect(assessment).toContain('The default branch has every commit of it');
+    expect(assessment).not.toContain('can lose');
   });
 
-  it('should delegate to generateDeletedRemoteAssessment for deleted remote', () => {
-    const gitFacts = createBranchFacts({
-      remoteStatus: 'deleted',
-    });
-
-    const assessment = generateAssessment(gitFacts);
-
-    expect(assessment).toContain('Remote deleted by GitHub');
+  it('says that a never-pushed branch can be the only copy', () => {
+    const assessment = generateAssessment(createBranchFacts({ remoteStatus: 'never_pushed', daysSinceActivity: 95, commitsNotInDefault: 2 }));
+    expect(assessment).toBe([
+      'No commit for 95 days',
+      'It has no upstream: unless it was pushed without one, it exists only in this clone',
+      'The default branch lacks 2 commits of it: deleting it can lose them',
+    ].join('\n'));
   });
 });
 
@@ -880,7 +858,7 @@ describe('Branch Cleanup - tryDeleteBranch', () => {
 
     expect(result.deleted).toBe(true);
     expect(result.error).toBeUndefined();
-    expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['branch', '-d', 'feature/test']);
+    expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['branch', '-d', '--', 'feature/test']);
   });
 
   it('should handle deletion failure', () => {
@@ -914,7 +892,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/merged',
-          recoveryCommand: 'git reflog | grep feature/merged',
+          recoveryCommand: 'git branch feature/merged abc123',
         },
       },
     ];
@@ -942,7 +920,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/current',
-          recoveryCommand: 'git reflog | grep feature/current',
+          recoveryCommand: 'git branch feature/current abc123',
         },
       },
     ];
@@ -973,7 +951,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Needs review',
           deleteCommand: 'git branch -D feature/squashed',
-          recoveryCommand: 'git reflog | grep feature/squashed',
+          recoveryCommand: 'git branch feature/squashed abc123',
         },
       },
     ];
@@ -1004,7 +982,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/safe',
-          recoveryCommand: 'git reflog | grep feature/safe',
+          recoveryCommand: 'git branch feature/safe abc123',
         },
       },
       {
@@ -1018,7 +996,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Needs review',
           deleteCommand: 'git branch -D feature/review',
-          recoveryCommand: 'git reflog | grep feature/review',
+          recoveryCommand: 'git branch feature/review abc123',
         },
       },
     ];
@@ -1044,7 +1022,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Auto-delete safe',
           deleteCommand: 'git branch -D feature/safe',
-          recoveryCommand: 'git reflog | grep feature/safe',
+          recoveryCommand: 'git branch feature/safe abc123',
         },
       },
     ];
@@ -1077,7 +1055,7 @@ describe('Branch Cleanup - categorizeBranches', () => {
         assessment: {
           summary: 'Needs review',
           deleteCommand: 'git branch -D feature/squashed',
-          recoveryCommand: 'git reflog | grep feature/squashed',
+          recoveryCommand: 'git branch feature/squashed abc123',
         },
       },
     ];
@@ -1098,17 +1076,13 @@ describe('Branch Cleanup - categorizeBranches', () => {
 function resolveOrchestrationGitCommand(args: string[], branches: string[]): string {
   // Default-branch detection + repo setup
   if (args[0] === 'symbolic-ref' && args[1] === 'refs/remotes/origin/HEAD') {
-    return 'refs/heads/main';
+    return 'refs/remotes/origin/main';
   }
   if (args[0] === 'remote' && args[1] === 'get-url') {
     return 'https://github.com/owner/repo.git';
   }
-  // setupCleanupContext → getCurrentBranch
-  if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref' && args[2] === 'HEAD') {
-    return 'main';
-  }
   // Branch listings (merged + all)
-  if (args[0] === 'branch' && (args[1] === '--merged' || args.includes('--format=%(refname:short)'))) {
+  if (args[0] === 'for-each-ref' || (args[0] === 'branch' && args[1] === '--merged')) {
     return branches.join('\n');
   }
   // Per-branch fact gathering: pretend each branch tracks origin/<name>.
@@ -1131,6 +1105,7 @@ function mockGitForOrchestration(branches: string[]): void {
   vi.mocked(gitExecutor.execGitCommand).mockImplementation((args: string[]) =>
     resolveOrchestrationGitCommand(args, branches)
   );
+  mockCurrentBranchMain();
 }
 
 describe('Branch Cleanup - cleanupBranches (orchestration)', () => {
@@ -1140,6 +1115,7 @@ describe('Branch Cleanup - cleanupBranches (orchestration)', () => {
     // hard-requirement check; we mock the actual PR fetch below.
     vi.mocked(utils.isToolAvailable).mockReturnValue(true);
     vi.mocked(ghCommands.listPullRequests).mockReturnValue([]);
+    vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
   });
 
   it('emits dryRun fields and zero counts when there are no local branches', async () => {

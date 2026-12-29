@@ -42,8 +42,6 @@ $schema: https://unpkg.com/@vibe-validate/config/config.schema.json
 # Git settings
 git:
   mainBranch: main
-  autoSync: false
-  warnIfBehind: true
 
 # Validation configuration
 validation:
@@ -65,7 +63,7 @@ validation:
           command: npm test
           description: Run test suite
 
-  failFast: true  # Stop all validation on first phase failure
+  failFast: true  # Stop at the first failure
 ```
 
 ### YAML Schema Support
@@ -75,7 +73,7 @@ The `$schema` property enables IDE autocomplete and validation:
 <!-- config:partial -->
 ```yaml
 # Version-pinned (recommended for production)
-$schema: https://unpkg.com/@vibe-validate/config@0.15.0/config.schema.json
+$schema: https://unpkg.com/@vibe-validate/config@<version>/config.schema.json
 
 # Latest version (auto-updates to newest)
 $schema: https://unpkg.com/@vibe-validate/config/config.schema.json
@@ -95,16 +93,6 @@ This gives you:
 See [Schema Documentation](../../docs/skills/setting-up-projects/schemas.md) for complete details on versioning and all published schemas.
 
 ## API (Programmatic Usage)
-
-### `loadConfig(cwd?)`
-
-Load configuration from current directory:
-
-```typescript
-import { loadConfig } from '@vibe-validate/config';
-
-const config = await loadConfig(); // Searches for vibe-validate.config.yaml
-```
 
 ### `loadConfigFromFile(path)`
 
@@ -143,6 +131,9 @@ if (!result.success) {
 }
 ```
 
+Use `safeValidateConfig` to show the errors to a user: it returns all of them at once, and says what
+replaces a step's `runScope`. For that setting `validateConfig` has only Zod's "Unrecognized key".
+
 ## Configuration File Discovery
 
 The loader searches for the config file:
@@ -156,11 +147,14 @@ See the complete configuration reference: https://github.com/jdutton/vibe-valida
 
 ### Key Sections
 
-- **`git`** - Git repository settings (mainBranch, autoSync, etc.)
+- **`git`** - Main branch and remote
 - **`validation`** - Validation phases and steps configuration
 - **`validation.phases`** - Array of validation phases to execute
 - **`validation.phases[].steps`** - Array of commands to run in each phase
-- **`validation.failFast`** - Stop all validation on first phase failure (default: true)
+- **`validation.failFast`** - Stop at the first failure (default: true)
+- **`validation.suites`** - Named selections of steps, for example a quick one for commits
+- **`validation.cacheEnv`** - Environment variables that count when vv decides whether a step already passed
+- **`hooks.preCommit`**, **`ci`**, **`locking`** - Pre-commit checks, workflow generation, concurrent runs
 
 ### Strict Validation
 

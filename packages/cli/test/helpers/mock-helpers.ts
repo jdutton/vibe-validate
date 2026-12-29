@@ -7,8 +7,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
-import { getGitTreeHash } from '@vibe-validate/git';
-import { hasHistoryForTree, readHistoryNote } from '@vibe-validate/history';
 import type { Command } from 'commander';
 import { vi } from 'vitest';
 
@@ -23,12 +21,14 @@ import { vi } from 'vitest';
  * @param stdoutData - Standard output data
  * @param stderrData - Standard error data
  * @param exitCode - Process exit code
+ * @param signal - The signal that killed it; its exit code is then null
  * @returns Mock ChildProcess instance
  */
 export function createMockChildProcess(
   stdoutData: string,
   stderrData: string,
-  exitCode: number
+  exitCode: number,
+  signal: NodeJS.Signals | null = null
 ): ChildProcess {
   const mockProcess = new EventEmitter() as unknown as ChildProcess;
   mockProcess.stdout = new EventEmitter() as unknown as ChildProcess['stdout'];
@@ -44,7 +44,7 @@ export function createMockChildProcess(
     }
     mockProcess.stdout.emit('end');
     mockProcess.stderr.emit('end');
-    mockProcess.emit('close', exitCode);
+    mockProcess.emit('close', signal ? null : exitCode, signal);
   });
 
   return mockProcess;
@@ -98,17 +98,4 @@ export async function executeCommandAndCaptureOutput(
   return vi.mocked(process.stdout.write).mock.calls
     .map(call => call[0])
     .join('');
-}
-
-/**
- * Set up common history mocks for snapshot/state tests
- * Reduces duplication of mock setup patterns
- *
- * @param treeHash - Mock tree hash value
- */
-export function setupHistoryMocks(treeHash: string): void {
-  const mockTreeHashResult = { hash: treeHash };
-  vi.mocked(getGitTreeHash).mockResolvedValue(mockTreeHashResult);
-  vi.mocked(hasHistoryForTree).mockResolvedValue(false);
-  vi.mocked(readHistoryNote).mockResolvedValue(null);
 }

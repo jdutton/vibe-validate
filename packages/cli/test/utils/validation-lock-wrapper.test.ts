@@ -1,394 +1,135 @@
 /**
- * Tests for validation lock wrapper utility
- *
- * Ensures proper lock management for validation workflows
+ * Taking the lock of a run, and every way to end up without it. What a run then
+ * does and records is tested in validate-workflow.test.ts.
  */
 
-import { rmSync, existsSync, writeFileSync, readdirSync } from 'node:fs';
-import os from 'node:os';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { existsSync, rmSync } from 'node:fs';
 
-import { mkdirSyncReal } from '@vibe-validate/utils';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { withValidationLock } from '../../src/utils/validation-lock-wrapper.js';
+import * as projectId from '../../src/utils/project-id.js';
+import { acquireForRun, type RunLockOptions } from '../../src/utils/validation-lock-wrapper.js';
+import { setupTempDirTest, type TempDirTestEnv } from '../helpers/commander-test-setup.js';
+import { ageLock, lockPathsOf, waitUntil } from '../helpers/marker-fixture.js';
 
-// Mock os.tmpdir before importing validation-lock-wrapper
-// eslint-disable-next-line local/no-os-tmpdir -- Required for mock setup
-const testDir = join(os.tmpdir(), 'vibe-validate-lock-wrapper-test');
-vi.mock('os', async () => {
-  const actual = await vi.importActual<typeof os>('os');
-  return {
-    ...actual,
-    tmpdir: () => testDir,
-  };
-});
+vi.mock('../../src/utils/project-id.js', () => ({ detectProjectId: vi.fn() }));
 
-// Helper: Find lock file in directory (reduces nesting for max-nested-callbacks)
-function findLockFile(files: string[]): string | undefined {
-  return files.find((f: string) => f.endsWith('.lock'));
+type Locking = Parameters<typeof acquireForRun>[2];
+type ReadyLock = Extract<Awaited<ReturnType<typeof acquireForRun>>, { kind: 'ready' }>;
+
+const TREE = 'a'.repeat(40);
+const DIRECTORY: Locking = { enabled: true, concurrencyScope: 'directory' };
+const PROJECT: Locking = { enabled: true, concurrencyScope: 'project' };
+
+/** The config directory of the test, and what its runs took. */
+let configDir: string;
+let taken: ReadyLock[];
+
+/** Ask for the lock with leave expected; released after the test. */
+async function take(options: Partial<RunLockOptions> = {}, locking: Locking = DIRECTORY, dir = configDir): Promise<ReadyLock> {
+  const lock = await acquireForRun(dir, TREE, locking, { waitSecs: 0, ...options });
+  if (lock.kind !== 'ready') throw new Error('another run holds the lock');
+  taken.push(lock);
+  return lock;
 }
 
-// Create a test fixture directory
-const fixtureDir = join(testDir, 'project-fixture');
-const configContent = `
-validation:
-  phases:
-    - name: Test Phase
-      parallel: false
-      steps:
-        - name: Test Step
-          command: echo "test"
-`;
-
-/**
- * Helper to test process.exit behavior when config loading fails
- */
-async function expectProcessExitOnConfigError(): Promise<void> {
-  const mockExit = vi.spyOn(process, 'exit').mockImplementation((() => {
-    throw new Error('process.exit(1)');
-  }) as never);
-
-  await expect(
-    withValidationLock(
-      { lockEnabled: false },
-      async () => {}
-    )
-  ).rejects.toThrow('process.exit(1)');
-
-  expect(mockExit).toHaveBeenCalledWith(1);
-  mockExit.mockRestore();
+function attempt(locking: Locking = DIRECTORY, dir = configDir): ReturnType<typeof acquireForRun> {
+  return acquireForRun(dir, TREE, locking, { noWait: true, waitSecs: 0 });
 }
 
-/**
- * Helper to check if a lock file exists in testDir
- */
-function checkLockExists(): boolean {
-  const locksDir = join(testDir, '.vibe-validate', 'locks');
-  if (!existsSync(locksDir)) return false;
-  const files = readdirSync(locksDir);
-  return files.some((f: string) => f.endsWith('.lock') || f.endsWith('.meta.json'));
-}
+describe('acquireForRun', () => {
+  let env: TempDirTestEnv;
 
-/**
- * Create test config file
- */
-async function createTestConfig(): Promise<void> {
-  mkdirSyncReal(fixtureDir, { recursive: true });
-  writeFileSync(join(fixtureDir, 'vibe-validate.config.yaml'), configContent);
-
-  // Initialize as git repo
-  const { executeGitCommand } = await import('@vibe-validate/git');
-  executeGitCommand(['init'], { cwd: fixtureDir });
-  executeGitCommand(['config', 'user.email', 'test@example.com'], { cwd: fixtureDir });
-  executeGitCommand(['config', 'user.name', 'Test User'], { cwd: fixtureDir });
-  executeGitCommand(['add', '.'], { cwd: fixtureDir });
-  executeGitCommand(['commit', '-m', 'Initial commit'], { cwd: fixtureDir });
-}
-
-/**
- * Cleanup test directories
- */
-function cleanupTestDirs(): void {
-  if (existsSync(testDir)) {
-    rmSync(testDir, { recursive: true, force: true });
-  }
-}
-
-describe('withValidationLock', () => {
-  const originalCwd = process.cwd();
-
-  beforeEach(async () => {
-    cleanupTestDirs();
-    mkdirSyncReal(testDir, { recursive: true });
-    await createTestConfig();
-    process.chdir(fixtureDir);
+  beforeEach(() => {
+    env = setupTempDirTest('vv-run-lock');
+    configDir = env.testDir;
+    taken = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  afterEach(() => {
-    process.chdir(originalCwd);
-    cleanupTestDirs();
+  afterEach(async () => {
+    for (const lock of taken) await lock.release();
+    for (const path of Object.values(lockPathsOf(configDir))) rmSync(path, { recursive: true, force: true });
+    vi.restoreAllMocks();
+    env.cleanup();
   });
 
-  describe('basic functionality', () => {
-    it('should load config and pass to callback', async () => {
-      let capturedConfig: unknown = null;
-      let capturedConfigDir: unknown = null;
-      let capturedContext: unknown = null;
+  it('takes a free lock without waiting, and frees it on release', async () => {
+    const lock = await take();
+    expect(lock.waited).toBe(false);
+    expect(lock.whyNoPasses()).toBeUndefined();
+    expect(await attempt()).toMatchObject({ kind: 'lock-held', holder: { pid: process.pid, treeHash: TREE } });
 
-      await withValidationLock(
-        { lockEnabled: false },
-        async ({ config, configDir, context }) => {
-          capturedConfig = config;
-          capturedConfigDir = configDir;
-          capturedContext = context;
-        }
-      );
-
-      expect(capturedConfig).toBeDefined();
-      expect(capturedConfig).toHaveProperty('validation');
-      // Use endsWith to handle /private/var vs /var symlink on macOS
-      expect(capturedConfigDir).toMatch(/project-fixture$/);
-      expect(capturedContext).toBeDefined();
-      expect(capturedContext).toHaveProperty('isAgent');
-    });
-
-    it('should return callback result', async () => {
-      const result = await withValidationLock(
-        { lockEnabled: false },
-        async () => ({ success: true, value: 42 })
-      );
-
-      expect(result).toEqual({ success: true, value: 42 });
-    });
-
-    it('should propagate callback errors', async () => {
-      await expect(
-        withValidationLock(
-          { lockEnabled: false },
-          async () => {
-            throw new Error('Callback error');
-          }
-        )
-      ).rejects.toThrow('Callback error');
-    });
+    await lock.release();
+    expect((await take()).whyNoPasses()).toBeUndefined();
   });
 
-  describe('config loading errors', () => {
-    it('should exit with error when config not found', async () => {
-      // Change to directory without config
-      const emptyDir = join(testDir, 'empty');
-      mkdirSyncReal(emptyDir, { recursive: true });
-      process.chdir(emptyDir);
+  it('waits for the holder, then has the lock and says that it waited', async () => {
+    const first = await take();
+    const pending = take({ waitSecs: 60 });
+    await waitUntil(() => vi.mocked(console.error).mock.calls.length > 0, 'the second run to wait');
+    await first.release();
 
-      await expectProcessExitOnConfigError();
-    });
-
-    it('should exit with error when config has validation errors', async () => {
-      // Write invalid config
-      writeFileSync(
-        join(fixtureDir, 'vibe-validate.config.yaml'),
-        'validation:\n  invalid_field: true\n'
-      );
-
-      await expectProcessExitOnConfigError();
-    });
+    const second = await pending;
+    expect(second.waited).toBe(true);
+    expect(second.whyNoPasses()).toBeUndefined();
+    expect((await attempt()).kind).toBe('lock-held');
   });
 
-  describe('locking behavior', () => {
-    it('should not acquire lock when lockEnabled is false', async () => {
-      let lockAcquired = false;
-
-      await withValidationLock(
-        { lockEnabled: false },
-        async () => {
-          lockAcquired = checkLockExists();
-        }
-      );
-
-      expect(lockAcquired).toBe(false);
-    });
-
-    it('should acquire and release lock when lockEnabled is true', async () => {
-      let lockExistsDuringCallback = false;
-
-      await withValidationLock(
-        { lockEnabled: true },
-        async () => {
-          lockExistsDuringCallback = checkLockExists();
-        }
-      );
-
-      expect(lockExistsDuringCallback).toBe(true);
-
-      // Check if lock was released after callback
-      expect(checkLockExists()).toBe(false);
-    });
-
-    it('should release lock even if callback throws', async () => {
-      await expect(
-        withValidationLock(
-          { lockEnabled: true },
-          async () => {
-            throw new Error('Callback failed');
-          }
-        )
-      ).rejects.toThrow('Callback failed');
-
-      // Check if lock was released
-      const { readdirSync } = await import('node:fs');
-      const files = readdirSync(testDir);
-      const lockExists = files.some((f: string) => f.includes('vibe-validate') && f.endsWith('.lock'));
-      expect(lockExists).toBe(false);
-    });
-
-    it('should respect config.locking.enabled setting', async () => {
-      // Update config to disable locking
-      const configWithLockingDisabled = `
-locking:
-  enabled: false
-
-validation:
-  phases:
-    - name: Test Phase
-      parallel: false
-      steps:
-        - name: Test Step
-          command: echo "test"
-`;
-      writeFileSync(join(fixtureDir, 'vibe-validate.config.yaml'), configWithLockingDisabled);
-
-      let lockAcquired = false;
-
-      // Even with lockEnabled: true in options, config should override
-      await withValidationLock(
-        { lockEnabled: true },
-        async () => {
-          lockAcquired = checkLockExists();
-        }
-      );
-
-      expect(lockAcquired).toBe(false);
-    });
+  it('gives leave without the lock when the wait runs out', async () => {
+    await take();
+    const second = await take({ waitSecs: 1 });
+    expect(second.waited).toBe(true);
+    expect(second.whyNoPasses()).toEqual({ reason: 'unlocked', why: `another run (pid ${process.pid}) still held it after 1s`, heldByAnother: true });
   });
 
-  describe('wait behavior', () => {
-    it('should wait for existing lock when waitEnabled is true', async () => {
-      // This test verifies that waitForLock is called when a lock exists
-      // The actual wait behavior is tested in pid-lock.test.ts
-      let callbackExecuted = false;
+  it('says that the holder is unknown when nothing readable names it', async () => {
+    await take();
+    rmSync(lockPathsOf(configDir).holder);
 
-      await withValidationLock(
-        { lockEnabled: true, waitEnabled: true, waitTimeout: 1 },
-        async () => {
-          callbackExecuted = true;
-        }
-      );
-
-      // Callback should execute after wait completes (or no lock exists)
-      expect(callbackExecuted).toBe(true);
-    });
-
-    it('should timeout when wait exceeds waitTimeout', async () => {
-      // Create existing lock that won't be released
-      const { acquireLock } = await import('../../src/utils/pid-lock.js');
-      const { getGitTreeHash } = await import('@vibe-validate/git');
-      const treeHash = await getGitTreeHash();
-      const lockResult = await acquireLock(fixtureDir, treeHash.hash);
-
-      try {
-        // Should timeout and continue (not throw)
-        await withValidationLock(
-          { lockEnabled: true, waitEnabled: true, waitTimeout: 1 },
-          async () => {}
-        );
-        // If we get here, the timeout worked correctly
-        expect(true).toBe(true);
-      } finally {
-        // Cleanup lock — must pass release function to stop proper-lockfile's background interval
-        await lockResult.release?.();
-      }
-    });
-
-    it('should not wait when waitEnabled is false', async () => {
-      // This test verifies that waitEnabled: false skips the wait logic
-      // The actual exit behavior is tested in validate.test.ts integration tests
-      let callbackExecuted = false;
-
-      await withValidationLock(
-        { lockEnabled: true, waitEnabled: false },
-        async () => {
-          callbackExecuted = true;
-        }
-      );
-
-      // Callback should execute immediately (no wait)
-      expect(callbackExecuted).toBe(true);
-    });
+    expect(await attempt()).toEqual({ kind: 'lock-held', holder: undefined });
+    const second = await take({ waitSecs: 1 });
+    expect(second.whyNoPasses()).toEqual({ reason: 'unlocked', why: 'another run (holder unknown) still held it after 1s', heldByAnother: true });
+    const shown = vi.mocked(console.error).mock.calls.join('\n');
+    expect(shown).toContain('Holder: unknown');
+    expect(shown).not.toMatch(/PID|Started/);
   });
 
-  describe('project-scoped locking', () => {
-    it('should use project-scoped lock when config specifies it', async () => {
-      // Update config for project-scoped locking
-      const configWithProjectLocking = `
-locking:
-  enabled: true
-  concurrencyScope: project
-  projectId: test-project
+  it('leaves a lock that went stale to the run that took it over', async () => {
+    const first = await take();
+    ageLock(lockPathsOf(configDir).lock);
+    const second = await take();
+    expect(first.whyNoPasses()).toEqual({ reason: 'lock-lost' });
 
-validation:
-  phases:
-    - name: Test Phase
-      parallel: false
-      steps:
-        - name: Test Step
-          command: echo "test"
-`;
-      writeFileSync(join(fixtureDir, 'vibe-validate.config.yaml'), configWithProjectLocking);
-
-      let lockFileName: string | null = null;
-
-      await withValidationLock(
-        { lockEnabled: true },
-        async () => {
-          const { readdirSync } = await import('node:fs');
-          const locksDir = join(testDir, '.vibe-validate', 'locks');
-          const files = readdirSync(locksDir);
-          const lockFile = findLockFile(files);
-          lockFileName = lockFile ?? null;
-        }
-      );
-
-      // Should use project-scoped lock filename
-      expect(lockFileName).toContain('project-test-project.lock');
-    });
-
-    it('should exit with error when project scope specified but projectId cannot be detected', async () => {
-      // Update config for project-scoped locking without projectId
-      const configWithoutProjectId = `
-locking:
-  enabled: true
-  concurrencyScope: project
-
-validation:
-  phases:
-    - name: Test Phase
-      parallel: false
-      steps:
-        - name: Test Step
-          command: echo "test"
-`;
-      writeFileSync(join(fixtureDir, 'vibe-validate.config.yaml'), configWithoutProjectId);
-
-      const mockExit = vi.spyOn(process, 'exit').mockImplementation((() => {
-        throw new Error('process.exit(1)');
-      }) as never);
-
-      await expect(
-        withValidationLock(
-          { lockEnabled: true },
-          async () => {}
-        )
-      ).rejects.toThrow('process.exit(1)');
-
-      expect(mockExit).toHaveBeenCalledWith(1);
-      mockExit.mockRestore();
-    });
+    await first.release();
+    expect(second.whyNoPasses()).toBeUndefined();
+    expect((await attempt()).kind).toBe('lock-held');
+    await second.release();
+    expect((await take()).whyNoPasses()).toBeUndefined();
   });
 
-  describe('yaml mode', () => {
-    it('should suppress output when yaml is true', async () => {
-      const consoleLogSpy = vi.spyOn(console, 'log');
+  it.each(['lock', 'holder'] as const)('counts the lock as lost, and removes nothing, when its %s file is gone', async (file) => {
+    const { [file]: gone, ...others } = lockPathsOf(configDir);
+    const lock = await take();
+    rmSync(gone, { recursive: true });
+    expect(lock.whyNoPasses()).toEqual({ reason: 'lock-lost' });
+    await lock.release();
+    expect(Object.values(others).map((path) => existsSync(path))).toEqual([true]);
+  });
 
-      await withValidationLock(
-        { lockEnabled: false, yaml: true },
-        async () => {}
-      );
+  it.each([['project-from-config', { ...PROJECT, projectId: randomUUID() }], ['project-detected', PROJECT]])('shares one lock between directories: %s', async (_name, locking) => {
+    vi.mocked(projectId.detectProjectId).mockReturnValue(randomUUID());
+    expect((await take({}, locking, '/worktree-1')).whyNoPasses()).toBeUndefined();
+    expect((await attempt(locking, '/worktree-2')).kind).toBe('lock-held');
+  });
 
-      // Should not have any console output
-      expect(consoleLogSpy).not.toHaveBeenCalled();
-
-      consoleLogSpy.mockRestore();
+  it('exits when the lock is per project and nothing names the project', async () => {
+    vi.mocked(projectId.detectProjectId).mockReturnValue(null);
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${String(code)})`);
     });
+    await expect(attempt(PROJECT)).rejects.toThrow('process.exit(1)');
+    expect(vi.mocked(console.error).mock.calls.join('\n')).toContain('projectId cannot be detected');
   });
 });

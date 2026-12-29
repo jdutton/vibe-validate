@@ -25,6 +25,7 @@
  * `<ahead>\t<behind>` in a single deterministic call.
  */
 
+import { getCurrentBranch } from './git-commands.js';
 import { executeGitCommand } from './git-executor.js';
 
 const GIT_TIMEOUT = 30000;
@@ -63,46 +64,24 @@ export interface TrackingDivergence {
  * ```
  */
 export function getTrackingDivergence(): TrackingDivergence | null {
-  try {
-    // Confirm an upstream exists first. Without this, the rev-list call
-    // below would fail with the same "no upstream" error and we'd have to
-    // pattern-match on stderr to distinguish it from real errors.
-    const upstreamResult = executeGitCommand(
-      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-      { timeout: GIT_TIMEOUT, ignoreErrors: true }
-    );
+  // The triple-dot (...) means "symmetric difference": commits reachable
+  // from exactly one side. --left-right tags each commit with < (left
+  // side = HEAD) or > (right side = @{u}); --count collapses to counts.
+  const { success, stdout } = executeGitCommand(
+    ['rev-list', '--left-right', '--count', 'HEAD...@{u}'],
+    { timeout: GIT_TIMEOUT, ignoreErrors: true }
+  );
+  // Without an upstream `@{u}` does not resolve
+  if (!success) return null;
 
-    if (!upstreamResult.success || !upstreamResult.stdout.trim()) {
-      return null;
-    }
+  const [aheadRaw, behindRaw] = stdout.trim().split(/\s+/);
+  const ahead = Number.parseInt(aheadRaw ?? '', 10);
+  const behind = Number.parseInt(behindRaw ?? '', 10);
 
-    // `--left-right --count HEAD...@{u}` returns `<ahead>\t<behind>`.
-    // The triple-dot (...) means "symmetric difference": commits reachable
-    // from exactly one side. --left-right tags each commit with < (left
-    // side = HEAD) or > (right side = @{u}); --count collapses to counts.
-    const divergenceResult = executeGitCommand(
-      ['rev-list', '--left-right', '--count', 'HEAD...@{u}'],
-      { timeout: GIT_TIMEOUT, ignoreErrors: true }
-    );
-
-    if (!divergenceResult.success) {
-      return null;
-    }
-
-    const [aheadRaw, behindRaw] = divergenceResult.stdout.trim().split(/\s+/);
-    const ahead = Number.parseInt(aheadRaw ?? '', 10);
-    const behind = Number.parseInt(behindRaw ?? '', 10);
-
-    return {
-      ahead: Number.isNaN(ahead) ? 0 : ahead,
-      behind: Number.isNaN(behind) ? 0 : behind,
-    };
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('no upstream')) {
-      return null;
-    }
-    return null;
-  }
+  return {
+    ahead: Number.isNaN(ahead) ? 0 : ahead,
+    behind: Number.isNaN(behind) ? 0 : behind,
+  };
 }
 
 /**
@@ -115,8 +94,6 @@ export interface UpstreamRef {
   remote: string;
   branch: string;
 }
-
-const REFS_HEADS_PREFIX = 'refs/heads/';
 
 /**
  * Resolve which remote ref the current branch tracks, so a caller can fetch it.
@@ -135,47 +112,29 @@ const REFS_HEADS_PREFIX = 'refs/heads/';
  *          that tracks another local branch (`branch.<name>.remote = .`).
  */
 export function getUpstreamRef(): UpstreamRef | null {
+  let currentBranch: string;
   try {
-    const branchResult = executeGitCommand(
-      ['rev-parse', '--abbrev-ref', 'HEAD'],
-      { timeout: GIT_TIMEOUT, ignoreErrors: true }
-    );
-
-    const currentBranch = branchResult.stdout.trim();
-    // 'HEAD' means detached — there is no branch config to read.
-    if (!branchResult.success || !currentBranch || currentBranch === 'HEAD') {
-      return null;
-    }
-
-    const remoteResult = executeGitCommand(
-      ['config', '--get', `branch.${currentBranch}.remote`],
-      { timeout: GIT_TIMEOUT, ignoreErrors: true }
-    );
-    const mergeResult = executeGitCommand(
-      ['config', '--get', `branch.${currentBranch}.merge`],
-      { timeout: GIT_TIMEOUT, ignoreErrors: true }
-    );
-
-    const remote = remoteResult.stdout.trim();
-    const mergeRef = mergeResult.stdout.trim();
-    if (!remoteResult.success || !mergeResult.success || !remote || !mergeRef) {
-      return null;
-    }
-
-    // '.' is git's notation for "tracks a branch in this same repository".
-    // Nothing to fetch, and `git fetch .` would be meaningless here.
-    if (remote === '.') {
-      return null;
-    }
-
-    const branch = mergeRef.startsWith(REFS_HEADS_PREFIX)
-      ? mergeRef.slice(REFS_HEADS_PREFIX.length)
-      : mergeRef;
-
-    return branch ? { remote, branch } : null;
+    currentBranch = getCurrentBranch();
   } catch {
     return null;
   }
+  if (!currentBranch) return null;
+
+  const remote = readBranchConfig(currentBranch, 'remote');
+  // '.' is git's notation for "tracks a branch in this same repository".
+  // Nothing to fetch, and `git fetch .` would be meaningless here.
+  if (!remote || remote === '.') return null;
+
+  const branch = readBranchConfig(currentBranch, 'merge').replace(/^refs\/heads\//, '');
+  return branch ? { remote, branch } : null;
+}
+
+/** `branch.<name>.<key>`, empty when it is not set. */
+function readBranchConfig(branch: string, key: 'remote' | 'merge'): string {
+  return executeGitCommand(
+    ['config', '--get', `branch.${branch}.${key}`],
+    { timeout: GIT_TIMEOUT, ignoreErrors: true }
+  ).stdout.trim();
 }
 
 /**

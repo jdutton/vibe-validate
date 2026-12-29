@@ -16,6 +16,7 @@ import {
   type LoadPlan,
 } from '../src/command-registry.js';
 import { configCommand } from '../src/commands/config.js';
+import { doctorCommand } from '../src/commands/doctor.js';
 import { stateCommand } from '../src/commands/state.js';
 import { syncCheckCommand } from '../src/commands/sync-check.js';
 import { validateCommand } from '../src/commands/validate.js';
@@ -238,16 +239,17 @@ describe('bin.ts - CLI entry point', () => {
       // sliding-match repeated `{ name:, needles: [...] }` object shapes.
       const sections: Record<string, readonly string[]> = {
         'Markdown headers': ['# vibe-validate CLI Reference', '> Agent-friendly validation framework', '## Usage', '## Commands'],
-        'exit codes for all commands': ['**Exit codes:**', '- `0` - Validation passed (or cached pass)', '- `1` - Validation failed', '- `2` - Configuration error', '- `0` - Configuration created successfully', '- `0` - Up to date or no remote tracking', '- `1` - Branch is behind (needs merge)'],
-        '"What it does" sections': ['What it does:', 'Calculates git tree hash of working directory', 'Checks if hash matches cached state', 'Creates vibe-validate.config.yaml in project root', 'Checks for partially staged files (fails if detected)', 'Runs validate'],
-        'file locations created/modified': ['Creates/modifies:', 'Git notes under refs/notes/vibe-validate/validate', 'vibe-validate.config.yaml (always)', '.husky/pre-commit (with --setup-hooks)', '.github/workflows/validate.yml'],
+        'exit codes for all commands': ['**Exit codes:**', '- `0` - Validation passed (or cached pass)', '- `1` - Validation failed, a configuration or usage error, or nobody reads the output any more', '- `2` - With --check only: no recorded result for this tree','- `0` - Configuration created successfully', '- `0` - Up to date or no remote tracking', '- `1` - Branch is behind (needs merge)'],
+        '"What it does" sections': ['What it does:', 'Calculates git tree hash of working directory', 'Asks the ledger which steps of the suite already passed on it', 'Creates vibe-validate.config.yaml in project root', 'Checks for partially staged files in the repository being committed', 'Validates the suite in hooks.preCommit.suite'],
+        'file locations created/modified': ['Creates/modifies:', 'The ledger, under refs/vibe-validate/ledger', 'vibe-validate.config.yaml (unless only --setup-hooks or --setup-workflow is given)', '.husky/pre-commit (with --setup-hooks)', '.github/workflows/validate.yml'],
         'examples for commands': ['Examples:', 'vibe-validate validate              # Use cache if available', 'vibe-validate validate --force      # Always run validation', 'vibe-validate init --template typescript-nodejs', 'vibe-validate doctor         # Run diagnostics'],
         'error recovery guidance': ['**Error recovery:**', 'If **branch behind**:', 'git merge origin/main', 'If **validation failed**:', 'Fix errors shown in output'],
         '"When to use" guidance': ['When to use:', 'Run before every commit to ensure code is validated and in sync', 'Debug why validation is cached/not cached', 'Diagnose setup issues or verify environment'],
-        'FILES section': ['## Files', 'vibe-validate.config.yaml', 'refs/notes/vibe-validate/validate', '.github/workflows/validate.yml', '.husky/pre-commit'],
+        'FILES section': ['## Files', 'vibe-validate.config.yaml', 'refs/vibe-validate/ledger', '.github/workflows/validate.yml', '.husky/pre-commit'],
         'COMMON WORKFLOWS section': ['## Common Workflows', '### First-time setup', 'vibe-validate init --template typescript-nodejs --setup-workflow', '### Before every commit (recommended)', 'vibe-validate pre-commit', '### After PR merge', 'vibe-validate cleanup', '### Check validation state', 'vibe-validate state --verbose', '### Force re-validation', 'vibe-validate validate --force'],
         'EXIT CODES section': ['## Exit Codes', '| `0` | Success |', '| `1` | Failure (validation failed, sync check failed, invalid config) |', '| `2` | Error (git command failed, file system error) |'],
         'CACHING section': ['## Caching', '**Cache key**: Git tree hash of your tracked + untracked files', '**Cache hit**: Validation skipped (sub-second)', '**Cache miss**: Full validation runs (~60-90s)', '**Invalidation**: Any change to a file the key covers', '**Not covered**: ignored paths'],
+        'the default of an option, once': ['record no pass (default: 300)\n', 'Delete output older than N days (default: 7)\n', 'Maximum polling time in seconds (default: 600)\n', '- `--no-lock` - Run without the lock, even while another run holds it; no pass is recorded\n'],
         'repository link': ['For more details: https://github.com/jdutton/vibe-validate'],
       };
 
@@ -347,7 +349,7 @@ describe('bin.ts - CLI entry point', () => {
       // entries don't share an object-literal structure that CPD can slide-match.
       type SubHelpRow = readonly [header: string, contains: readonly string[]];
       const subcommandHelpCases: Record<typeof subcommands[number], SubHelpRow> = {
-        'history': ['# history Command Reference', ['> View and manage validation history stored in git notes', '## Overview', '## Subcommands', '### `list` - List validation history', '### `show` - Show detailed history for a tree hash', '### `prune` - Remove old validation history', '### `health` - Check history health', '## Storage Details', '## Exit Codes', '## Common Workflows', '## Integration with CI']],
+        'history': ['# history Command Reference', ['> View and manage validation history stored in git', '## Overview', '## Subcommands', '### `list` - List validation history', '### `show` - Show detailed history for a tree hash', '### `prune` - Remove old validation history', '### `health` - Check history health', '## Storage Details', '## Exit Codes', '## Common Workflows', '## Integration with CI']],
         'validate': ['# validate Command Reference', ['> Run validation with git tree hash caching', '## Overview', '## How It Works', '## Options', '## Exit Codes', '## Caching Behavior']],
         'init': ['# init Command Reference', ['> Initialize vibe-validate configuration', '## Templates', '## Pre-commit Hook Setup']],
         'state': ['# state Command Reference', ['> View current validation state', '## Overview', '## When to Use']],
@@ -487,6 +489,9 @@ describe('bin.ts - CLI entry point', () => {
       { name: 'version beats help',       args: ['--version', '--help'],  expected: { kind: 'none' } },
       { name: 'help beats command',       args: ['validate', '--help'],   expected: { kind: 'all' } },
       { name: 'version beats command',    args: ['validate', '--version'],expected: { kind: 'none' } },
+      // What follows the command of `run` belongs to that command
+      { name: 'run node --version',       args: ['run', 'node', '--version'], expected: { kind: 'one', name: 'run' } },
+      { name: 'run npm --help',           args: ['run', 'npm', '--help'], expected: { kind: 'one', name: 'run' } },
     ];
 
     it.each(cases)('$name → $expected.kind', ({ args, expected }) => {
@@ -565,6 +570,27 @@ describe('bin.ts - CLI entry point', () => {
     });
   });
 
+  describe("a subcommand's --verbose reaches the subcommand", () => {
+    // A root --verbose option took the flag first, so `config --verbose` printed
+    // what plain `config` prints; only `-v` reached the subcommand
+    it.each([['--verbose'], ['-v']])('config %s prints the verbose summary', async (flag) => {
+      const dir = mkdirSyncReal(join(sharedDir, `verbose-${flag.replaceAll('-', '')}`), { recursive: true });
+      writeFileSync(join(dir, 'vibe-validate.config.yaml'), [
+        'validation:',
+        '  phases:',
+        '    - name: Checks',
+        '      steps:',
+        '        - { name: Lint, command: "true" }',
+        '',
+      ].join('\n'));
+
+      const result = await executeCLI(binPath, dir, ['config', flag]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('Vibe-Validate Configuration');
+    });
+  });
+
   // ────────────────────────────────────────────────────────
   // Command options — in-process, 0 spawns
   // ────────────────────────────────────────────────────────
@@ -587,6 +613,11 @@ describe('bin.ts - CLI entry point', () => {
     it('should have --validate option on config command', () => {
       configCommand(env.program);
       expect(hasOption(env.program, 'config', '--validate')).toBe(true);
+    });
+
+    it('should have its own -v, --verbose option on doctor command', () => {
+      doctorCommand(env.program);
+      expect(hasOption(env.program, 'doctor', '-v, --verbose')).toBe(true);
     });
   });
 
@@ -699,7 +730,7 @@ git:
         logCommandFailure(testDir, ['validate'], cachedRun, 0, 'Cache bypass test - cached run');
       }
       expect(cachedRun.code).toBe(0);
-      expect(cachedRun.stdout).toContain('passed for this code');
+      expect(cachedRun.stdout).toContain('(0 executed, 1 cached)');
       expect(cachedRun.stdout).not.toContain('phase_start');
 
       // 3. Third run with --force - should bypass cache
@@ -709,7 +740,7 @@ git:
       }
       expect(forcedRun.code).toBe(0);
       expect(forcedRun.stdout).toContain('phase_start: Test Phase');
-      expect(forcedRun.stdout).not.toContain('passed for this code');
+      expect(forcedRun.stdout).not.toContain('(0 executed, 1 cached)');
     }, 180000);
 
     it('should set VV_FORCE_EXECUTION=1 when validate --force is used', async () => {
@@ -755,14 +786,14 @@ git:
       // 2. Second run without force - should use cache
       const cachedRun = await executeCLI(binPath, testDir, ['validate'], 60000);
       expect(cachedRun.code).toBe(0);
-      expect(cachedRun.stdout).toContain('passed for this code');
+      expect(cachedRun.stdout).toContain('(0 executed, 1 cached)');
       expect(cachedRun.stdout).not.toContain('phase_start');
 
       // 3. Third run with VV_FORCE_EXECUTION=1 env var - should bypass cache
       const forceRun = await executeCLI(binPath, testDir, ['validate'], 60000, { VV_FORCE_EXECUTION: '1' });
       expect(forceRun.code).toBe(0);
       expect(forceRun.stdout + forceRun.stderr).toContain('phase_start: Test Phase');
-      expect(forceRun.stdout + forceRun.stderr).not.toContain('passed for this code');
+      expect(forceRun.stdout + forceRun.stderr).not.toContain('(0 executed, 1 cached)');
     }, 180000);
 
     it('should propagate VV_FORCE_EXECUTION to nested vv run commands in validation', async () => {
@@ -785,7 +816,7 @@ git:
       // Second run without force - nested command should hit cache
       const cachedRun = await executeCLI(binPath, testDir, ['validate'], 60000);
       expect(cachedRun.code).toBe(0);
-      expect(cachedRun.stdout).toContain('passed for this code');
+      expect(cachedRun.stdout).toContain('(0 executed, 1 cached)');
 
       // Third run with --force - should propagate to nested vv run
       const forcedRun = await executeCLI(binPath, testDir, ['validate', '--force'], 60000);

@@ -21,16 +21,16 @@ import {
   isGitRepository,
   verifyRef
 } from '@vibe-validate/git';
-import { checkHistoryHealth as checkValidationHistoryHealth } from '@vibe-validate/history';
-import { getLatestVersion, getToolVersion } from '@vibe-validate/utils';
+import { getLatestVersion, getToolVersion, nothingToCheck, quoteName } from '@vibe-validate/utils';
 import { type Command } from 'commander';
 import * as semver from 'semver';
-import { stringify as stringifyYaml } from 'yaml';
 
 import { getCommandName } from '../utils/command-name.js';
 import { formatDoctorConfigError } from '../utils/config-error-reporter.js';
-import { loadConfig, findConfigPath, loadConfigWithErrors } from '../utils/config-loader.js';
+import { findConfigPath, loadConfigWithErrors } from '../utils/config-loader.js';
+import { CHECK_CI_SUITE, checkCiSuite, checkLedger, checkOldHistory, checkSubmodules, skipped } from '../utils/doctor-repository-checks.js';
 import { findGitRoot } from '../utils/git-detection.js';
+import { messageOf } from '../utils/ledger-answer.js';
 import {
   detectPackageManager,
   getGlobalInstallCommand,
@@ -39,14 +39,14 @@ import {
 } from '../utils/package-manager-commands.js';
 import { detectSecretScanningTools, selectToolsToRun } from '../utils/secret-scanning.js';
 import { formatTemplateList } from '../utils/template-discovery.js';
+import { SKIP_REASONS } from '../utils/validate-workflow.js';
+import { outputYamlDocument } from '../utils/yaml-output.js';
 
 import { checkSync, ciConfigToWorkflowOptions } from './generate-workflow.js';
 
+type LoadedConfig = Awaited<ReturnType<typeof loadConfigWithErrors>>;
 
-
-
-
-/** @deprecated State file deprecated in v0.12.0 - validation now uses git notes */
+/** @deprecated State file deprecated in v0.12.0 - validations are recorded in git */
 const DEPRECATED_STATE_FILE = '.vibe-validate-state.yaml';
 
 // Check name constants (extracted to avoid duplication warnings)
@@ -59,8 +59,6 @@ const CHECK_GIT_REMOTE_ORIGIN = 'Git remote origin';
 const CHECK_GIT_REMOTE_MAIN_BRANCH = 'Git remote main branch';
 const CHECK_CONFIG_VALID = 'Configuration valid';
 const CHECK_GITIGNORE_STATE_FILE = 'Gitignore state file';
-const CHECK_VALIDATION_HISTORY = 'Validation history';
-const CHECK_VALIDATION_HISTORY_MIGRATION = 'Validation history migration';
 const CHECK_PRE_COMMIT_HOOK = 'Pre-commit hook';
 const CHECK_GITHUB_ACTIONS_WORKFLOW = 'GitHub Actions workflow';
 const CHECK_PRE_COMMIT_SECRET_SCANNING = 'Pre-commit secret scanning';
@@ -69,10 +67,9 @@ const CHECK_DEPENDENCY_LOCK_CHECK = 'Dependency lock check configuration';
 const CHECK_NESTED_INVOCATION = 'Nested invocation';
 
 // Common message constants
-const MSG_SKIPPED_NOT_IN_GIT = 'Skipped (not in git repository)';
-const MSG_SKIPPED_NO_CONFIG = 'Skipped (no config)';
+const NOT_IN_GIT = 'not in git repository';
+const STATE_FILE_UNUSED = 'validations are recorded in git; a state file is no longer used';
 const SUGGESTION_INSTALL_NODE_JS = 'Install Node.js: https://nodejs.org/';
-const GIT_REF_DEPRECATED_RUNS = 'refs/notes/vibe-validate/runs';
 
 /**
  * Result of a single doctor check
@@ -80,8 +77,10 @@ const GIT_REF_DEPRECATED_RUNS = 'refs/notes/vibe-validate/runs';
 export interface DoctorCheckResult {
   /** Name of the check */
   name: string;
-  /** Whether the check passed */
+  /** Whether the check passed; false when it was skipped */
   passed: boolean;
+  /** The check did not run, which is no failure */
+  skipped?: true;
   /** Message describing the result */
   message: string;
   /** Optional suggestion for fixing the issue */
@@ -104,7 +103,7 @@ export interface ProjectContext {
  * Overall doctor diagnostic result
  */
 export interface DoctorResult {
-  /** Whether all checks passed */
+  /** Whether no check failed */
   allPassed: boolean;
   /** Individual check results */
   checks: DoctorCheckResult[];
@@ -116,6 +115,8 @@ export interface DoctorResult {
   totalChecks: number;
   /** Number of checks that passed */
   passedChecks: number;
+  /** Number of checks that did not run */
+  skippedChecks: number;
   /** Project context information */
   projectContext: ProjectContext;
 }
@@ -151,11 +152,7 @@ function checkCliBuildSync(): DoctorCheckResult {
     // Check if we're in the vibe-validate source tree
     const gitRoot = findGitRoot();
     if (!gitRoot) {
-      return {
-        name: CHECK_CLI_BUILD_STATUS,
-        passed: true,
-        message: MSG_SKIPPED_NOT_IN_GIT,
-      };
+      return skipped(CHECK_CLI_BUILD_STATUS, NOT_IN_GIT);
     }
 
     const sourcePackageJsonPath = join(gitRoot, 'packages/cli/package.json');
@@ -163,20 +160,12 @@ function checkCliBuildSync(): DoctorCheckResult {
     // Not in vibe-validate source tree - verify both existence and package name
     // Other monorepos (e.g., vibe-agent-toolkit) may also have packages/cli/
     if (!existsSync(sourcePackageJsonPath)) {
-      return {
-        name: CHECK_CLI_BUILD_STATUS,
-        passed: true,
-        message: 'Skipped (not in vibe-validate source tree)',
-      };
+      return skipped(CHECK_CLI_BUILD_STATUS, 'not in vibe-validate source tree');
     }
 
     const sourcePackageJson = JSON.parse(readFileSync(sourcePackageJsonPath, 'utf8'));
     if (sourcePackageJson.name !== '@vibe-validate/cli') {
-      return {
-        name: CHECK_CLI_BUILD_STATUS,
-        passed: true,
-        message: 'Skipped (not in vibe-validate source tree)',
-      };
+      return skipped(CHECK_CLI_BUILD_STATUS, 'not in vibe-validate source tree');
     }
 
     // Get running version
@@ -205,11 +194,7 @@ function checkCliBuildSync(): DoctorCheckResult {
   // eslint-disable-next-line sonarjs/no-ignored-exceptions -- Non-critical dev-only check, errors safely ignored
   } catch (_error) {
     // Any errors are non-critical - this is a development-only check
-    return {
-      name: CHECK_CLI_BUILD_STATUS,
-      passed: true,
-      message: 'Skipped (could not determine build status)',
-    };
+    return skipped(CHECK_CLI_BUILD_STATUS, 'could not determine build status');
   }
 }
 
@@ -345,135 +330,73 @@ function checkConfigFile(): DoctorCheckResult {
 
 /**
  * Check if configuration is valid
- *
- * @param config - Config from loadConfig() (may be null)
- * @param configWithErrors - Result from loadConfigWithErrors() with detailed error info
  */
-async function checkConfigValid(
-  config?: VibeValidateConfig | null,
-  configWithErrors?: { config: VibeValidateConfig | null; errors: string[] | null; filePath: string | null }
-): Promise<DoctorCheckResult> {
-  try {
-    if (!config) {
-      // Check if we have detailed error information
-      if (configWithErrors?.errors && configWithErrors.filePath) {
-        const fileName = basename(configWithErrors.filePath) || 'vibe-validate.config.yaml';
-        const { message, suggestion } = formatDoctorConfigError({
-          fileName,
-          errors: configWithErrors.errors
-        });
-
-        return {
-          name: CHECK_CONFIG_VALID,
-          passed: false,
-          message,
-          suggestion,
-        };
-      }
-
-      // Fallback: try to find config file path
-      const configPath = findConfigPath();
-      if (configPath) {
-        const fileName = basename(configPath) || 'vibe-validate.config.yaml';
-        return {
-          name: CHECK_CONFIG_VALID,
-          passed: false,
-          message: `Found ${fileName} but it contains validation errors`,
-          suggestion: [
-            `Fix syntax/validation errors in ${fileName}`,
-            'See configuration docs: https://github.com/jdutton/vibe-validate/blob/main/docs/skills/setting-up-projects/configuration-reference.md',
-            'JSON Schema for IDE validation: https://raw.githubusercontent.com/jdutton/vibe-validate/main/packages/config/config.schema.json',
-            'Example YAML configs: https://github.com/jdutton/vibe-validate/tree/main/packages/cli/config-templates'
-          ].join('\n   '),
-        };
-      } else {
-        // No config file found
-        const templateList = formatTemplateList();
-        return {
-          name: CHECK_CONFIG_VALID,
-          passed: false,
-          message: 'No configuration file found',
-          suggestion: [
-            'Copy a config template from GitHub:',
-            'https://github.com/jdutton/vibe-validate/tree/main/packages/cli/config-templates',
-            '',
-            'Available templates:',
-            ...templateList.map(line => line),
-            '',
-            'Quick start:',
-            'curl -o vibe-validate.config.yaml \\',
-            '  https://raw.githubusercontent.com/jdutton/vibe-validate/main/packages/cli/config-templates/typescript-nodejs.yaml',
-            '',
-            'JSON Schema for IDE validation:',
-            'https://raw.githubusercontent.com/jdutton/vibe-validate/main/packages/config/config.schema.json',
-          ].join('\n   '),
-        };
-      }
-    }
-
+function checkConfigValid({ config, errors, filePath }: LoadedConfig): DoctorCheckResult {
+  if (config) {
     return {
       name: CHECK_CONFIG_VALID,
       passed: true,
       message: `Loaded successfully (${config.validation.phases.length} phases)`,
     };
-  } catch (error) {
+  }
+  if (filePath) {
     return {
       name: CHECK_CONFIG_VALID,
       passed: false,
-      message: `Invalid configuration: ${error instanceof Error ? error.message : String(error)}`,
-      suggestion: 'Check syntax in vibe-validate.config.yaml',
+      ...formatDoctorConfigError({ fileName: basename(filePath), errors: errors ?? [] }),
     };
   }
+  return {
+    name: CHECK_CONFIG_VALID,
+    passed: false,
+    message: 'No configuration file found',
+    suggestion: [
+      'Copy a config template from GitHub:',
+      'https://github.com/jdutton/vibe-validate/tree/main/packages/cli/config-templates',
+      '',
+      'Available templates:',
+      ...formatTemplateList(),
+      '',
+      'Quick start:',
+      'curl -o vibe-validate.config.yaml \\',
+      '  https://raw.githubusercontent.com/jdutton/vibe-validate/main/packages/cli/config-templates/typescript-nodejs.yaml',
+      '',
+      'JSON Schema for IDE validation:',
+      'https://raw.githubusercontent.com/jdutton/vibe-validate/main/packages/config/config.schema.json',
+    ].join('\n   '),
+  };
 }
 
 /**
  * Check if package manager is available
  */
-async function checkPackageManager(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
-  try {
-    if (!config) {
-      // Config check will catch this
-      return {
-        name: CHECK_PACKAGE_MANAGER,
-        passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
-      };
-    }
+function checkPackageManager(config: VibeValidateConfig): DoctorCheckResult {
+  // Detect package manager from config commands
+  const firstCommand = config.validation.phases[0]?.steps[0]?.command ?? '';
+  const pm = firstCommand.startsWith('pnpm ') ? 'pnpm' : 'npm';
 
-    // Detect package manager from config commands
-    const firstCommand = config.validation.phases[0]?.steps[0]?.command ?? '';
-    const pm = firstCommand.startsWith('pnpm ') ? 'pnpm' : 'npm';
+  const version = getToolVersion(pm);
 
-    const version = getToolVersion(pm);
-
-    if (version) {
-      return {
-        name: CHECK_PACKAGE_MANAGER,
-        passed: true,
-        message: `${pm} ${version} is available`,
-      };
-    }
-
-    // Generate install suggestion based on current project's package manager
-    const currentPm = detectPackageManager(process.cwd());
-    const installCmd = getGlobalInstallCommand(currentPm, pm);
-
-    return {
-      name: CHECK_PACKAGE_MANAGER,
-      passed: false,
-      message: `${pm} not found (required by config commands)`,
-      suggestion: pm === 'npm'
-        ? 'npm should be installed with Node.js'
-        : `Install ${pm}: ${installCmd}`,
-    };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  if (version) {
     return {
       name: CHECK_PACKAGE_MANAGER,
       passed: true,
-      message: `Skipped (config check failed): ${errorMessage}`,
+      message: `${pm} ${version} is available`,
     };
   }
+
+  // Generate install suggestion based on current project's package manager
+  const currentPm = detectPackageManager(process.cwd());
+  const installCmd = getGlobalInstallCommand(currentPm, pm);
+
+  return {
+    name: CHECK_PACKAGE_MANAGER,
+    passed: false,
+    message: `${pm} not found (required by config commands)`,
+    suggestion: pm === 'npm'
+      ? 'npm should be installed with Node.js'
+      : `Install ${pm}: ${installCmd}`,
+  };
 }
 
 /**
@@ -482,15 +405,11 @@ async function checkPackageManager(config?: VibeValidateConfig | null): Promise<
  * Uses findGitRoot() to locate repository root, allowing doctor to work
  * correctly from any subdirectory within the project.
  */
-async function checkWorkflowSync(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
+function checkWorkflowSync(config: VibeValidateConfig): DoctorCheckResult {
   // Find git root to locate .github directory
   const gitRoot = findGitRoot();
   if (!gitRoot) {
-    return {
-      name: CHECK_GITHUB_ACTIONS_WORKFLOW,
-      passed: true,
-      message: MSG_SKIPPED_NOT_IN_GIT,
-    };
+    return skipped(CHECK_GITHUB_ACTIONS_WORKFLOW, NOT_IN_GIT);
   }
 
   const workflowPath = join(gitRoot, '.github/workflows/validate.yml');
@@ -504,14 +423,6 @@ async function checkWorkflowSync(config?: VibeValidateConfig | null): Promise<Do
   }
 
   try {
-    if (!config) {
-      return {
-        name: CHECK_GITHUB_ACTIONS_WORKFLOW,
-        passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
-      };
-    }
-
     // Check if workflow check is disabled in config
     if (config.ci?.disableWorkflowCheck === true) {
       return {
@@ -562,7 +473,7 @@ async function checkWorkflowSync(config?: VibeValidateConfig | null): Promise<Do
  * Uses findGitRoot() to locate repository root, allowing doctor to work
  * correctly from any subdirectory within the project.
  */
-async function checkPreCommitHook(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
+function checkPreCommitHook(config: VibeValidateConfig | null): DoctorCheckResult {
   const preCommitEnabled = config?.hooks?.preCommit?.enabled ?? true; // Default true
   const expectedCommand = config?.hooks?.preCommit?.command ?? 'npx vibe-validate pre-commit';
 
@@ -578,11 +489,7 @@ async function checkPreCommitHook(config?: VibeValidateConfig | null): Promise<D
   // Find git root to locate .husky directory
   const gitRoot = findGitRoot();
   if (!gitRoot) {
-    return {
-      name: CHECK_PRE_COMMIT_HOOK,
-      passed: true,
-      message: MSG_SKIPPED_NOT_IN_GIT,
-    };
+    return skipped(CHECK_PRE_COMMIT_HOOK, NOT_IN_GIT);
   }
 
   const huskyPath = join(gitRoot, '.husky/pre-commit');
@@ -594,7 +501,7 @@ async function checkPreCommitHook(config?: VibeValidateConfig | null): Promise<D
       name: CHECK_PRE_COMMIT_HOOK,
       passed: false,
       message: 'Pre-commit hook not installed',
-      suggestion: `Manual: npx husky init && echo "${cmd} pre-commit" > .husky/pre-commit\n   💡 Or run: ${cmd} init --setup-hooks\n   💡 Or disable: set hooks.preCommit.enabled=false in config`,
+      suggestion: `Manual: npx husky init && echo "${expectedCommand}" > .husky/pre-commit\n   💡 Or run: ${cmd} init --setup-hooks\n   💡 Or disable: set hooks.preCommit.enabled=false in config`,
     };
   }
 
@@ -741,11 +648,7 @@ function checkGitignoreStateFile(): DoctorCheckResult {
   // Find git root to locate .gitignore
   const gitRoot = findGitRoot();
   if (!gitRoot) {
-    return {
-      name: CHECK_GITIGNORE_STATE_FILE,
-      passed: true,
-      message: MSG_SKIPPED_NOT_IN_GIT,
-    };
+    return skipped(CHECK_GITIGNORE_STATE_FILE, NOT_IN_GIT);
   }
 
   const gitignorePath = join(gitRoot, '.gitignore');
@@ -755,7 +658,7 @@ function checkGitignoreStateFile(): DoctorCheckResult {
     return {
       name: CHECK_GITIGNORE_STATE_FILE,
       passed: true,
-      message: '.gitignore file not found (state file deprecated - using git notes)',
+      message: `.gitignore file not found (${STATE_FILE_UNUSED})`,
     };
   }
 
@@ -770,7 +673,7 @@ function checkGitignoreStateFile(): DoctorCheckResult {
         // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
         message: `${DEPRECATED_STATE_FILE} in .gitignore (deprecated - can be removed)`,
         // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
-        suggestion: `Remove from .gitignore: sed -i.bak '/${DEPRECATED_STATE_FILE}/d' .gitignore && rm .gitignore.bak\n   ℹ️  Validation now uses git notes instead of state file`,
+        suggestion: `Remove from .gitignore: sed -i.bak '/${DEPRECATED_STATE_FILE}/d' .gitignore && rm .gitignore.bak\n   ℹ️  ${STATE_FILE_UNUSED}`,
       };
     } else {
       return {
@@ -805,103 +708,13 @@ function checkValidationState(): DoctorCheckResult {
       // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
       message: `${DEPRECATED_STATE_FILE} found (deprecated file - safe to remove)`,
       // eslint-disable-next-line sonarjs/deprecation -- Intentionally checking deprecated file location for migration guidance
-      suggestion: `Remove deprecated state file: rm ${DEPRECATED_STATE_FILE}\n   ℹ️  Validation now uses git notes for improved caching`,
+      suggestion: `Remove deprecated state file: rm ${DEPRECATED_STATE_FILE}\n   ℹ️  ${STATE_FILE_UNUSED}`,
     };
   } else {
     return {
       name: 'Validation state',
       passed: true,
-      message: 'No deprecated state file found (using git notes)',
-    };
-  }
-}
-
-/**
- * Check for old validation history format (pre-v0.15.0)
- *
- * Pre-v0.15.0 used refs under: refs/notes/vibe-validate/runs/*
- * v0.15.0+ uses two systems:
- *   - Validation history: refs/notes/vibe-validate/validate (current format)
- *   - Run cache: refs/notes/vibe-validate/run/{treeHash}/{commandHash}
- *
- * Only warn if the OLD "runs" namespace exists.
- */
-function checkCacheMigration(): DoctorCheckResult {
-  try {
-    // Check if the EXACT old validation history ref exists (singular "runs", not "run/")
-    // Using git for-each-ref with exact ref name to avoid matching "run/" subdirectories
-    const result = executeGitCommand(
-      ['for-each-ref', '--format=%(refname)', GIT_REF_DEPRECATED_RUNS],
-      { ignoreErrors: true, suppressStderr: true }
-    );
-
-    if (result.success && result.stdout.trim() === GIT_REF_DEPRECATED_RUNS) {
-      // Old validation history namespace exists - automatically clean it up
-      try {
-        executeGitCommand(['update-ref', '-d', GIT_REF_DEPRECATED_RUNS]);
-        return {
-          name: CHECK_VALIDATION_HISTORY_MIGRATION,
-          passed: true,
-          message: 'Automatically removed old validation history format (pre-v0.15.0)',
-        };
-      // eslint-disable-next-line sonarjs/no-ignored-exceptions -- Auto-cleanup failure handled with manual suggestion
-      } catch (_error) {
-        // Fallback to manual suggestion if auto-cleanup fails
-        return {
-          name: CHECK_VALIDATION_HISTORY_MIGRATION,
-          passed: true, // Not a failure, just informational
-          message: 'Old validation history format detected (pre-v0.15.0)',
-          suggestion: `Manual cleanup:\n   git update-ref -d refs/notes/vibe-validate/runs\n   ℹ️  This removes the deprecated "runs" namespace`,
-        };
-      }
-    }
-
-    return {
-      name: CHECK_VALIDATION_HISTORY_MIGRATION,
-      passed: true,
-      message: 'Using current validation history format',
-    };
-  // eslint-disable-next-line sonarjs/no-ignored-exceptions -- Git command failure is non-critical for migration check
-  } catch (_error) {
-    // Git command failed or no git notes - that's fine
-    return {
-      name: CHECK_VALIDATION_HISTORY_MIGRATION,
-      passed: true,
-      message: 'No validation history to migrate',
-    };
-  }
-}
-
-/**
- * Check validation history health
- */
-async function checkHistoryHealth(): Promise<DoctorCheckResult> {
-  try {
-    const health = await checkValidationHistoryHealth();
-
-    if (!health.shouldWarn) {
-      return {
-        name: CHECK_VALIDATION_HISTORY,
-        passed: true,
-        message: `${health.totalNotes} tree hashes tracked, history is healthy`,
-      };
-    }
-
-    // Has warnings - advisory only, not a critical failure
-    const cmd = getCommandName();
-    return {
-      name: CHECK_VALIDATION_HISTORY,
-      passed: true, // Advisory: large history is a warning, not a failure
-      message: `${health.totalNotes} tree hashes tracked (${health.oldNotesCount} older than 90 days)`,
-      suggestion: `Prune old history: ${cmd} history prune --older-than "90 days"`,
-    };
-  } catch (error) {
-    // Git notes not available or other error - not critical
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return {
-      name: CHECK_VALIDATION_HISTORY,
-      passed: true,
-      message: `History unavailable (not in git repo or no validation runs yet): ${errorMessage}`,
+      message: 'No deprecated state file found',
     };
   }
 }
@@ -909,106 +722,72 @@ async function checkHistoryHealth(): Promise<DoctorCheckResult> {
 /**
  * Check if configured main branch exists locally
  */
-async function checkMainBranch(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
-  try {
-    if (!config) {
-      return {
-        name: CHECK_GIT_MAIN_BRANCH,
-        passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
-      };
-    }
+function checkMainBranch(config: VibeValidateConfig): DoctorCheckResult {
+  const mainBranch = getMainBranch(config.git);
+  const remoteOrigin = getRemoteOrigin(config.git);
 
-    const mainBranch = getMainBranch(config.git);
-    const remoteOrigin = getRemoteOrigin(config.git);
-
-    // Check for local branch first
-    const localResult = verifyRef(mainBranch);
-    if (localResult) {
-      return {
-        name: CHECK_GIT_MAIN_BRANCH,
-        passed: true,
-        message: `Branch '${mainBranch}' exists locally`,
-      };
-    }
-
-    // Local branch doesn't exist, check for remote branch
-    const remoteResult = verifyRef(`${remoteOrigin}/${mainBranch}`);
-    if (remoteResult) {
-      return {
-        name: CHECK_GIT_MAIN_BRANCH,
-        passed: true,
-        message: `Branch '${mainBranch}' exists on remote '${remoteOrigin}' (fetch-depth: 0 required in CI)`,
-      };
-    }
-
-    return {
-      name: CHECK_GIT_MAIN_BRANCH,
-      passed: false,
-      message: `Configured main branch '${mainBranch}' does not exist locally or on remote '${remoteOrigin}'`,
-      suggestion: `Create branch: git checkout -b ${mainBranch} OR update config to use existing branch (e.g., 'master', 'develop')`,
-    };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  // Check for local branch first
+  const localResult = verifyRef(mainBranch);
+  if (localResult) {
     return {
       name: CHECK_GIT_MAIN_BRANCH,
       passed: true,
-      message: `Skipped (config or git error): ${errorMessage}`,
+      message: `Branch '${mainBranch}' exists locally`,
     };
   }
+
+  // Local branch doesn't exist, check for remote branch
+  const remoteResult = verifyRef(`${remoteOrigin}/${mainBranch}`);
+  if (remoteResult) {
+    return {
+      name: CHECK_GIT_MAIN_BRANCH,
+      passed: true,
+      message: `Branch '${mainBranch}' exists on remote '${remoteOrigin}' (fetch-depth: 0 required in CI)`,
+    };
+  }
+
+  return {
+    name: CHECK_GIT_MAIN_BRANCH,
+    passed: false,
+    message: `Configured main branch '${mainBranch}' does not exist locally or on remote '${remoteOrigin}'`,
+    suggestion: `Create branch: git checkout -b ${quoteName(mainBranch)} OR update config to use existing branch (e.g., 'master', 'develop')`,
+  };
 }
 
 /**
  * Check if configured remote origin exists
  */
-async function checkRemoteOrigin(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
+function checkRemoteOrigin(config: VibeValidateConfig): DoctorCheckResult {
+  const remoteOrigin = getRemoteOrigin(config.git);
+
   try {
-    if (!config) {
+    const result = executeGitCommand(['remote']);
+    const remotes = result.success
+      ? result.stdout.trim().split('\n').filter(Boolean)
+      : [];
+
+    if (remotes.includes(remoteOrigin)) {
       return {
         name: CHECK_GIT_REMOTE_ORIGIN,
         passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
+        message: `Remote '${remoteOrigin}' exists`,
       };
-    }
-
-    const remoteOrigin = getRemoteOrigin(config.git);
-
-    try {
-      const result = executeGitCommand(['remote']);
-      const remotes = result.success
-        ? result.stdout.trim().split('\n').filter(Boolean)
-        : [];
-
-      if (remotes.includes(remoteOrigin)) {
-        return {
-          name: CHECK_GIT_REMOTE_ORIGIN,
-          passed: true,
-          message: `Remote '${remoteOrigin}' exists`,
-        };
-      } else {
-        const availableRemotes = remotes.join(', ') || '(none)';
-        return {
-          name: CHECK_GIT_REMOTE_ORIGIN,
-          passed: false,
-          message: `Configured remote '${remoteOrigin}' does not exist. Available: ${availableRemotes}`,
-          suggestion: `Add remote: git remote add ${remoteOrigin} <url> OR update config to use existing remote (e.g., 'origin')`,
-        };
-      }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+    } else {
+      const availableRemotes = remotes.join(', ') || '(none)';
       return {
         name: CHECK_GIT_REMOTE_ORIGIN,
         passed: false,
-        message: `Failed to list git remotes: ${errorMessage}`,
-        suggestion: 'Verify git repository is initialized',
+        message: `Configured remote '${remoteOrigin}' does not exist. Available: ${availableRemotes}`,
+        suggestion: `Add remote: git remote add ${remoteOrigin} <url> OR update config to use existing remote (e.g., 'origin')`,
       };
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     return {
       name: CHECK_GIT_REMOTE_ORIGIN,
-      passed: true,
-      message: `Skipped (config or git error): ${errorMessage}`,
+      passed: false,
+      message: `Failed to list git remotes: ${errorMessage}`,
+      suggestion: 'Verify git repository is initialized',
     };
   }
 }
@@ -1016,59 +795,38 @@ async function checkRemoteOrigin(config?: VibeValidateConfig | null): Promise<Do
 /**
  * Check if configured main branch exists on remote
  */
-async function checkRemoteMainBranch(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
+function checkRemoteMainBranch(config: VibeValidateConfig): DoctorCheckResult {
+  const mainBranch = getMainBranch(config.git);
+  const remoteOrigin = getRemoteOrigin(config.git);
+
   try {
-    if (!config) {
-      return {
-        name: CHECK_GIT_REMOTE_MAIN_BRANCH,
-        passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
-      };
+    // First check if remote exists
+    const remotesResult = executeGitCommand(['remote']);
+    const remotes = remotesResult.success
+      ? remotesResult.stdout.trim().split('\n').filter(Boolean)
+      : [];
+
+    if (!remotes.includes(remoteOrigin)) {
+      return skipped(CHECK_GIT_REMOTE_MAIN_BRANCH, `remote '${remoteOrigin}' not configured`);
     }
 
-    const mainBranch = getMainBranch(config.git);
-    const remoteOrigin = getRemoteOrigin(config.git);
-
-    try {
-      // First check if remote exists
-      const remotesResult = executeGitCommand(['remote']);
-      const remotes = remotesResult.success
-        ? remotesResult.stdout.trim().split('\n').filter(Boolean)
-        : [];
-
-      if (!remotes.includes(remoteOrigin)) {
-        return {
-          name: CHECK_GIT_REMOTE_MAIN_BRANCH,
-          passed: true,
-          message: `Skipped (remote '${remoteOrigin}' not configured)`,
-        };
-      }
-
-      // Check if remote branch exists
-      const lsRemoteResult = executeGitCommand(['ls-remote', '--heads', remoteOrigin, mainBranch]);
-      if (!lsRemoteResult.success) {
-        throw new Error(`Failed to check remote branch: ${lsRemoteResult.stderr}`);
-      }
-      return {
-        name: CHECK_GIT_REMOTE_MAIN_BRANCH,
-        passed: true,
-        message: `Branch '${mainBranch}' exists on remote '${remoteOrigin}'`,
-      };
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      return {
-        name: CHECK_GIT_REMOTE_MAIN_BRANCH,
-        passed: false,
-        message: `Branch '${mainBranch}' does not exist on remote '${remoteOrigin}': ${errorMessage}`,
-        suggestion: `Push branch: git push ${remoteOrigin} ${mainBranch} OR update config to match remote branch name`,
-      };
+    // Check if remote branch exists
+    const lsRemoteResult = executeGitCommand(['ls-remote', '--heads', remoteOrigin, mainBranch]);
+    if (!lsRemoteResult.success) {
+      throw new Error(`Failed to check remote branch: ${lsRemoteResult.stderr}`);
     }
+    return {
+      name: CHECK_GIT_REMOTE_MAIN_BRANCH,
+      passed: true,
+      message: `Branch '${mainBranch}' exists on remote '${remoteOrigin}'`,
+    };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     return {
       name: CHECK_GIT_REMOTE_MAIN_BRANCH,
-      passed: true,
-      message: `Skipped (config or git error): ${errorMessage}`,
+      passed: false,
+      message: `Branch '${mainBranch}' does not exist on remote '${remoteOrigin}': ${errorMessage}`,
+      suggestion: `Push branch: git push ${quoteName(remoteOrigin)} ${quoteName(mainBranch)} OR update config to match remote branch name`,
     };
   }
 }
@@ -1077,154 +835,131 @@ async function checkRemoteMainBranch(config?: VibeValidateConfig | null): Promis
 /**
  * Check if secret scanning is configured and tool is available
  */
-async function checkSecretScanning(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
-  try {
-    if (!config) {
-      return {
-        name: CHECK_PRE_COMMIT_SECRET_SCANNING,
-        passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
-      };
-    }
+function checkSecretScanning(config: VibeValidateConfig): DoctorCheckResult {
+  const secretScanning = config.hooks?.preCommit?.secretScanning;
 
-    const secretScanning = config.hooks?.preCommit?.secretScanning;
+  if (!secretScanning) {
+    return {
+      name: CHECK_PRE_COMMIT_SECRET_SCANNING,
+      passed: true,
+      message: 'Secret scanning not configured',
+      suggestion: 'Recommended: Enable secret scanning to prevent credential leaks\n   • Add to config: hooks.preCommit.secretScanning.enabled=true\n   • Install gitleaks: brew install gitleaks\n   • Or add .secretlintrc.json for npm-based scanning',
+    };
+  }
 
-    if (!secretScanning) {
-      return {
-        name: CHECK_PRE_COMMIT_SECRET_SCANNING,
-        passed: true,
-        message: 'Secret scanning not configured',
-        suggestion: 'Recommended: Enable secret scanning to prevent credential leaks\n   • Add to config: hooks.preCommit.secretScanning.enabled=true\n   • Install gitleaks: brew install gitleaks\n   • Or add .secretlintrc.json for npm-based scanning',
-      };
-    }
+  if (secretScanning.enabled === false) {
+    return {
+      name: CHECK_PRE_COMMIT_SECRET_SCANNING,
+      passed: true,
+      message: 'Secret scanning disabled in config (user preference)',
+    };
+  }
 
-    if (secretScanning.enabled === false) {
-      return {
-        name: CHECK_PRE_COMMIT_SECRET_SCANNING,
-        passed: true,
-        message: 'Secret scanning disabled in config (user preference)',
-      };
-    }
+  // Detect available tools and what would be run
+  const toolsToRun = selectToolsToRun(secretScanning.scanCommand);
+  const availableTools = detectSecretScanningTools();
 
-    // Detect available tools and what would be run
-    const toolsToRun = selectToolsToRun(secretScanning.scanCommand);
-    const availableTools = detectSecretScanningTools();
+  if (toolsToRun.length === 0) {
+    const pm = detectPackageManager(process.cwd());
+    const secretlintInstall = getDevInstallCommand(pm, '@secretlint/secretlint-rule-preset-recommend secretlint');
 
-    if (toolsToRun.length === 0) {
-      const pm = detectPackageManager(process.cwd());
-      const secretlintInstall = getDevInstallCommand(pm, '@secretlint/secretlint-rule-preset-recommend secretlint');
+    return {
+      name: CHECK_PRE_COMMIT_SECRET_SCANNING,
+      passed: true,
+      message: 'Secret scanning enabled but no tools available',
+      suggestion: `Install a secret scanning tool:\n   • gitleaks: brew install gitleaks\n   • secretlint: ${secretlintInstall}\n   • Or add config files: .gitleaks.toml or .secretlintrc.json`,
+    };
+  }
 
-      return {
-        name: CHECK_PRE_COMMIT_SECRET_SCANNING,
-        passed: true,
-        message: 'Secret scanning enabled but no tools available',
-        suggestion: `Install a secret scanning tool:\n   • gitleaks: brew install gitleaks\n   • secretlint: ${secretlintInstall}\n   • Or add config files: .gitleaks.toml or .secretlintrc.json`,
-      };
-    }
-
-    // Build status message
-    const toolStatuses = availableTools.map(tool => {
-      if (tool.tool === 'gitleaks') {
-        if (tool.available && tool.hasConfig) {
-          return 'gitleaks (configured, available)';
-        } else if (tool.available) {
-          return 'gitleaks (available, no config)';
-        } else if (tool.hasConfig) {
-          return 'gitleaks (configured, NOT available)';
-        }
-      } else if (tool.tool === 'secretlint') {
-        if (tool.hasConfig) {
-          return 'secretlint (configured, via npx)';
-        } else {
-          return 'secretlint (available via npx, no config)';
-        }
+  // Build status message
+  const toolStatuses = availableTools.map(tool => {
+    if (tool.tool === 'gitleaks') {
+      if (tool.available && tool.hasConfig) {
+        return 'gitleaks (configured, available)';
+      } else if (tool.available) {
+        return 'gitleaks (available, no config)';
+      } else if (tool.hasConfig) {
+        return 'gitleaks (configured, NOT available)';
       }
-      return null;
-    }).filter(Boolean);
-
-    const message = `Secret scanning enabled: ${toolStatuses.join(', ')}`;
-
-    // Check if gitleaks is configured but not available
-    const gitleaks = availableTools.find(t => t.tool === 'gitleaks');
-    if (gitleaks?.hasConfig && !gitleaks.available) {
-      return {
-        name: CHECK_PRE_COMMIT_SECRET_SCANNING,
-        passed: true,
-        message,
-        suggestion: 'Install gitleaks for better performance: brew install gitleaks',
-      };
+    } else if (tool.tool === 'secretlint') {
+      if (tool.hasConfig) {
+        return 'secretlint (configured)';
+      } else {
+        return 'secretlint (available, no config)';
+      }
     }
+    return null;
+  }).filter(Boolean);
 
-    // Check if only secretlint is available (suggest gitleaks for performance)
-    const hasGitleaksAvailable = availableTools.some(t => t.tool === 'gitleaks' && t.available);
-    if (!hasGitleaksAvailable && toolsToRun.some(t => t.tool === 'secretlint')) {
-      return {
-        name: CHECK_PRE_COMMIT_SECRET_SCANNING,
-        passed: true,
-        message,
-        suggestion: 'Consider installing gitleaks for faster scanning: brew install gitleaks',
-      };
-    }
+  const message = `Secret scanning enabled: ${toolStatuses.join(', ')}`;
 
+  // Check if gitleaks is configured but not available
+  const gitleaks = availableTools.find(t => t.tool === 'gitleaks');
+  if (gitleaks?.hasConfig && !gitleaks.available) {
     return {
       name: CHECK_PRE_COMMIT_SECRET_SCANNING,
       passed: true,
       message,
+      suggestion: 'Install gitleaks for better performance: brew install gitleaks',
     };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  }
+
+  // Check if only secretlint is available (suggest gitleaks for performance)
+  const hasGitleaksAvailable = availableTools.some(t => t.tool === 'gitleaks' && t.available);
+  if (!hasGitleaksAvailable && toolsToRun.some(t => t.tool === 'secretlint')) {
     return {
       name: CHECK_PRE_COMMIT_SECRET_SCANNING,
       passed: true,
-      message: `Skipped (config or execution error): ${errorMessage}`,
+      message,
+      suggestion: 'Consider installing gitleaks for faster scanning: brew install gitleaks',
     };
   }
+
+  return {
+    name: CHECK_PRE_COMMIT_SECRET_SCANNING,
+    passed: true,
+    message,
+  };
 }
 
 /**
  * Check if dependency lock check is configured
  */
-async function checkDependencyLockCheck(config?: VibeValidateConfig | null): Promise<DoctorCheckResult> {
-  try {
-    if (!config) {
-      return {
-        name: CHECK_DEPENDENCY_LOCK_CHECK,
-        passed: true,
-        message: MSG_SKIPPED_NO_CONFIG,
-      };
-    }
+function checkDependencyLockCheck(config: VibeValidateConfig, gitRoot: string | null): DoctorCheckResult {
+  const depCheckConfig = config.ci?.dependencyLockCheck;
 
-    const depCheckConfig = config.ci?.dependencyLockCheck;
-
-    if (depCheckConfig?.runOn === undefined) {
-      return {
-        name: CHECK_DEPENDENCY_LOCK_CHECK,
-        passed: false,
-        message: 'Dependency lock check not configured',
-        suggestion: [
-          `Set ci.dependencyLockCheck.runOn to 'validate' or 'pre-commit' in vibe-validate.config.yaml`,
-          '',
-          'This check prevents cache poisoning from stale dependencies',
-          'Recommended: runOn: pre-commit (checks before commit)',
-          'Alternative: runOn: validate (checks before every validation)',
-          'To disable: runOn: disabled',
-        ].join('\n   '),
-      };
-    }
-
+  if (depCheckConfig?.runOn === undefined && depCheckConfig?.command !== undefined) {
     return {
       name: CHECK_DEPENDENCY_LOCK_CHECK,
       passed: true,
-      message: 'Dependency lock check configured (runOn: ' + depCheckConfig.runOn + ')',
-    };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return {
-      name: CHECK_DEPENDENCY_LOCK_CHECK,
-      passed: true,
-      message: `Skipped (config or execution error): ${errorMessage}`,
+      message: `Dependency lock check configured (runOn: pre-commit, the default; command: ${depCheckConfig.command})`,
     };
   }
+
+  if (depCheckConfig?.runOn === undefined) {
+    const reason = gitRoot === null ? undefined : nothingToCheck(gitRoot);
+    if (reason) return skipped(CHECK_DEPENDENCY_LOCK_CHECK, SKIP_REASONS[reason]);
+
+    return {
+      name: CHECK_DEPENDENCY_LOCK_CHECK,
+      passed: false,
+      message: 'Dependency lock check not configured',
+      suggestion: [
+        `Set ci.dependencyLockCheck.runOn to 'validate' or 'pre-commit' in vibe-validate.config.yaml`,
+        '',
+        'This check prevents cache poisoning from stale dependencies',
+        'Recommended: runOn: pre-commit (checks before commit)',
+        'Alternative: runOn: validate (checks before every validation)',
+        'To disable: runOn: disabled',
+      ].join('\n   '),
+    };
+  }
+
+  return {
+    name: CHECK_DEPENDENCY_LOCK_CHECK,
+    passed: true,
+    message: 'Dependency lock check configured (runOn: ' + depCheckConfig.runOn + ')',
+  };
 }
 
 /**
@@ -1277,18 +1012,17 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     configPath,
   };
 
-  // Load config once to avoid duplicate warnings
-  let config;
-  let configWithErrors;
-  try {
-    config = await loadConfig();
-    configWithErrors = await loadConfigWithErrors();
-  } catch {
-    // Config load error will be caught by checkConfigValid
-    // Intentionally suppressing error here as it will be reported by checkConfigValid
-    config = null;
-    configWithErrors = { config: null, errors: null, filePath: null };
-  }
+  const loaded = await loadConfigWithErrors();
+  const { config } = loaded;
+  /** Run a check that needs the config, or say why it did not run. */
+  const withConfig = (name: string, check: (usable: VibeValidateConfig) => DoctorCheckResult): DoctorCheckResult => {
+    if (!config) return skipped(name, loaded.filePath ? 'the config is invalid' : 'no config');
+    try {
+      return check(config);
+    } catch (error) {
+      return skipped(name, messageOf(error));
+    }
+  };
 
   // Start version check in parallel (slow - hits npm registry)
   // Run other checks while waiting for network response
@@ -1301,20 +1035,23 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     checkGitInstalled(),
     checkGitRepository(),
     checkConfigFile(),
-    await checkConfigValid(config, configWithErrors),
-    await checkPackageManager(config),
-    await checkMainBranch(config),
-    await checkRemoteOrigin(config),
-    await checkRemoteMainBranch(config),
-    await checkWorkflowSync(config),
-    await checkPreCommitHook(config),
-    await checkSecretScanning(config),
-    await checkDependencyLockCheck(config),
+    checkConfigValid(loaded),
+    withConfig(CHECK_PACKAGE_MANAGER, checkPackageManager),
+    withConfig(CHECK_GIT_MAIN_BRANCH, checkMainBranch),
+    withConfig(CHECK_GIT_REMOTE_ORIGIN, checkRemoteOrigin),
+    withConfig(CHECK_GIT_REMOTE_MAIN_BRANCH, checkRemoteMainBranch),
+    withConfig(CHECK_GITHUB_ACTIONS_WORKFLOW, checkWorkflowSync),
+    withConfig(CHECK_CI_SUITE, (usable) => checkCiSuite(usable, gitRoot)),
+    // Without a config file the hook is still expected; an invalid one may have disabled it
+    loaded.filePath ? withConfig(CHECK_PRE_COMMIT_HOOK, checkPreCommitHook) : checkPreCommitHook(null),
+    withConfig(CHECK_PRE_COMMIT_SECRET_SCANNING, checkSecretScanning),
+    withConfig(CHECK_DEPENDENCY_LOCK_CHECK, (usable) => checkDependencyLockCheck(usable, gitRoot)),
     checkParentContext(),
     checkGitignoreStateFile(),
     checkValidationState(),
-    checkCacheMigration(),
-    await checkHistoryHealth()
+    checkLedger(),
+    checkOldHistory(),
+    await checkSubmodules()
   );
 
   // Wait for version check to complete (network call finishes while other checks ran)
@@ -1325,13 +1062,14 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     .filter(c => !c.passed && c.suggestion)
     .map(c => c.suggestion as string);
 
-  const allPassed = allChecks.every(c => c.passed);
+  const allPassed = allChecks.every(c => c.passed || c.skipped);
   const totalChecks = allChecks.length;
+  const skippedChecks = allChecks.filter(c => c.skipped).length;
   const passedChecks = allChecks.filter(c => c.passed).length;
 
   // In non-verbose mode, show failing checks OR checks with recommendations
   // In verbose mode, always show all checks
-  const checks = verbose ? allChecks : allChecks.filter(c => !c.passed || c.suggestion);
+  const checks = verbose ? allChecks : allChecks.filter(c => (!c.passed && !c.skipped) || c.suggestion);
 
   return {
     allPassed,
@@ -1340,31 +1078,14 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     verboseMode: verbose,
     totalChecks,
     passedChecks,
+    skippedChecks,
     projectContext,
   };
 }
 
-/**
- * Output doctor results in YAML format
- */
-async function outputDoctorYaml(result: DoctorResult): Promise<void> {
-  // Small delay to ensure stderr is flushed
-  await new Promise(resolve => setTimeout(resolve, 10));
-
-  // RFC 4627 separator
-  process.stdout.write('---\n');
-
-  // Write pure YAML
-  process.stdout.write(stringifyYaml(result));
-
-  // CRITICAL: Wait for stdout to flush before exiting
-  await new Promise<void>(resolve => {
-    if (process.stdout.write('')) {
-      resolve();
-    } else {
-      process.stdout.once('drain', resolve);
-    }
-  });
+function iconOf({ passed, skipped: wasSkipped }: DoctorCheckResult): string {
+  if (wasSkipped) return '⏭️ ';
+  return passed ? '✅' : '❌';
 }
 
 /**
@@ -1398,8 +1119,7 @@ function displayDoctorResults(result: DoctorResult): void {
 
   // Print each check
   for (const check of result.checks) {
-    const icon = check.passed ? '✅' : '❌';
-    console.log(`${icon} ${check.name}`);
+    console.log(`${iconOf(check)} ${check.name}`);
     console.log(`   ${check.message}`);
     if (check.suggestion) {
       console.log(`   💡 ${check.suggestion}`);
@@ -1408,10 +1128,12 @@ function displayDoctorResults(result: DoctorResult): void {
   }
 
   // Summary
-  console.log(`📊 Results: ${result.passedChecks}/${result.totalChecks} checks passed\n`);
+  const { passedChecks, skippedChecks, totalChecks } = result;
+  const skippedNote = skippedChecks > 0 ? `, ${skippedChecks} skipped` : '';
+  console.log(`📊 Results: ${passedChecks}/${totalChecks} checks passed${skippedNote}\n`);
 
   if (result.allPassed) {
-    console.log('✨ All checks passed! Your vibe-validate setup looks healthy.');
+    console.log(`✨ ${skippedChecks > 0 ? 'No check failed.' : 'All checks passed!'} Your vibe-validate setup looks healthy.`);
     if (!result.verboseMode) {
       console.log('   (Use --verbose to see all checks)');
     }
@@ -1420,7 +1142,6 @@ function displayDoctorResults(result: DoctorResult): void {
     if (!result.verboseMode) {
       console.log('   (Use --verbose to see all checks including passing ones)');
     }
-    process.exit(1);
   }
 }
 
@@ -1432,14 +1153,14 @@ export function doctorCommand(program: Command): void {
     .command('doctor')
     .description('Diagnose vibe-validate setup and environment (run after upgrading)')
     .option('--yaml', 'Output YAML only (no human-friendly display)')
-    .action(async (options: { yaml?: boolean; verbose?: boolean }, command: Command) => {
-      // Get verbose from global options (inherited from program)
-      const verbose = command.optsWithGlobals().verbose as boolean | undefined;
+    .option('-v, --verbose', 'Show every check, not only failing ones and ones with a recommendation')
+    .action(async (options: { yaml?: boolean; verbose?: boolean }) => {
+      let result: DoctorResult;
       try {
-        const result = await runDoctor({ verbose });
+        result = await runDoctor({ verbose: options.verbose === true });
 
         if (options.yaml) {
-          await outputDoctorYaml(result);
+          await outputYamlDocument(result);
         } else {
           displayDoctorResults(result);
         }
@@ -1448,6 +1169,7 @@ export function doctorCommand(program: Command): void {
         console.error(error instanceof Error ? error.message : String(error));
         process.exit(1);
       }
+      if (!result.allPassed) process.exit(1);
     });
 }
 
@@ -1470,15 +1192,17 @@ The \`doctor\` command performs comprehensive diagnostics of your vibe-validate 
 3. Checks package manager availability
 4. Validates configuration file
 5. Checks pre-commit hook setup
-6. Verifies GitHub Actions workflow sync
+6. Verifies GitHub Actions workflow sync, and looks for lines that run \`validate\` without \`--suite\`
+7. Checks that the recorded validation history can be read and used
 
 ## Options
 
 - \`--yaml\` - Output YAML only (no human-friendly display)
+- \`-v, --verbose\` - Show every check, not only failing ones and ones with a recommendation
 
 ## Exit Codes
 
-- \`0\` - All critical checks passed
+- \`0\` - No critical check failed; a skipped check is no failure
 - \`1\` - One or more critical checks failed
 
 ## Examples
@@ -1545,7 +1269,11 @@ vibe-validate validate
 - **Package manager**: npm or pnpm available
 - **Pre-commit hook**: Husky pre-commit hook configured
 - **GitHub Actions workflow**: Workflow in sync with config
-- **Validation history**: Git notes health status
+- **CI suite**: Each line of a workflow or of an action in \`.github/actions\` that runs \`validate\` without \`--suite\` when \`ci.suite\` is not \`default\`, also with \`ci.disableWorkflowCheck\`
+- **Validation history from 0.20 or older**: History that this version does not use; it is deleted once nothing has written to it for 14 days
+- **Submodule state**: Why it is unknown, with the path of each submodule entry that \`.gitmodules\` does not name; nothing is cached meanwhile. A working tree that git cannot hash fails this check
+
+A validation history that git cannot read fails the check; an unusually large one is only mentioned.
 
 ## Error Recovery
 

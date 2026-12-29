@@ -1,39 +1,54 @@
 validation:
+  suites:
+    commit: {}
+    default:
+      includes: [commit]
   phases:
     - name: Pre-Qualification
       parallel: false
       steps:
         - name: Resource Link Validation
           command: pnpm --filter vibe-validate exec vat resources validate
+          suites: [commit]
         - name: Build All Packages (TypeScript)
           command: pnpm exec turbo run build
+          suites: [commit]
         - name: Repository Structure Validation
           command: pnpm exec tsx packages/dev-tools/src/validate-repo-structure.ts
           description: 'Validates build system, package.json, and source file conventions'
+          suites: [commit]
         - name: TypeScript Type Check
           command: pnpm exec turbo run typecheck
+          suites: [commit]
         - name: ESLint Code Quality
           command: pnpm lint
+          suites: [commit]
         - name: Code Duplication Check
           command: pnpm duplication-check
+          suites: [commit]
     - name: Testing
       parallel: false
       steps:
         - name: Unit Tests with Coverage
           command: pnpm test:coverage
+          suites: [commit]
+          needs: ['Build All Packages (TypeScript)']
         - name: Integration & System Tests
           command: pnpm test:integration
+          needs: ['Build All Packages (TypeScript)']
 git:
   mainBranch: main
 hooks:
   preCommit:
     enabled: true
+    suite: commit
     secretScanning:
       enabled: true
 ci:
   nodeVersions:
     - '22'
     - '24'
+    - '26'
   os:
     - ubuntu-latest
     - windows-latest

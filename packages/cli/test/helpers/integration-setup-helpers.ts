@@ -3,15 +3,14 @@
  *
  * Provides utilities for setting up test environments with temp directories,
  * git repositories, and cleanup.
- *
- * SECURITY: Uses executeGitCommand from @vibe-validate/git instead of raw execSync.
  */
 
 import {  rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { executeGitCommand } from '@vibe-validate/git';
 import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+
+import { copyEmptyRepo } from './marker-fixture.js';
 
 /**
  * Creates a temporary test directory with a unique name
@@ -55,8 +54,6 @@ export function cleanupTempTestDir(dir: string): void {
  * Sets up a bare git repo with test user credentials. This is needed
  * for many vibe-validate commands that require a git context.
  *
- * SECURITY: Uses executeGitCommand from @vibe-validate/git to prevent command injection vulnerabilities.
- *
  * @param cwd - Directory to initialize as git repo
  *
  * @example
@@ -67,9 +64,7 @@ export function cleanupTempTestDir(dir: string): void {
  * ```
  */
 export function initializeGitRepo(cwd: string): void {
-  executeGitCommand(['-C', cwd, 'init'], { suppressStderr: true });
-  executeGitCommand(['-C', cwd, 'config', 'user.email', 'test@example.com'], { suppressStderr: true });
-  executeGitCommand(['-C', cwd, 'config', 'user.name', 'Test User'], { suppressStderr: true });
+  copyEmptyRepo(cwd);
 }
 
 /**

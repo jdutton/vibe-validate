@@ -25,7 +25,7 @@ const COMMAND_NAME_DEFAULT = 'vibe-validate';
  */
 export function getCommandName(): string {
   // Check if the wrapper passed the command name via environment variable
-  // This is set by the smart wrapper (bin/vibe-validate.ts) when it spawns bin.js
+  // This is set by the smart wrapper (bin/vibe-validate.ts) before it loads bin.js
   const envCommandName = process.env.VV_COMMAND_NAME;
   if (envCommandName === 'vv' || envCommandName === COMMAND_NAME_DEFAULT) {
     return envCommandName;

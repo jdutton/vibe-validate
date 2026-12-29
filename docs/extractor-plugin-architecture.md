@@ -1,6 +1,8 @@
 # Extractor Plugin Architecture
 
-**Status**: Approved for v0.17.0 Implementation
+**Status**: Design for v0.17.0, kept for reference. Not everything was built: local plugins run without a sandbox, and the `extractors` settings have no effect. [Creating custom extractors](extending-extraction.md) describes what works.
+
+**Decision**: Approved for v0.17.0 Implementation
 **Author**: Claude Code
 **Date**: 2025-11-22
 **Updated**: 2025-11-22 (refined based on user feedback)

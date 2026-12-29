@@ -7,10 +7,10 @@
  * @package @vibe-validate/cli
  */
 
-import { rmSync, existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import { normalizedTmpdir } from '@vibe-validate/utils';
 import { Command } from 'commander';
 import { vi } from 'vitest';
 
@@ -245,8 +245,7 @@ export interface TempDirTestEnv {
  */
 export function setupTempDirTest(testNamePrefix: string): TempDirTestEnv {
   // Create temp directory for test files (Windows-safe: no 8.3 short names)
-  const targetDir = join(normalizedTmpdir(), `${testNamePrefix}-${Date.now()}`);
-  const testDir = mkdirSyncReal(targetDir, { recursive: true });
+  const testDir = mkdtempSync(join(normalizedTmpdir(), `${testNamePrefix}-`));
 
   // Save original cwd and change to test directory
   const originalCwd = process.cwd();

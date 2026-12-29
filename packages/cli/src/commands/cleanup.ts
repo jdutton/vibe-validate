@@ -13,6 +13,7 @@ import type { Command } from 'commander';
 
 import { getCommandName } from '../utils/command-name.js';
 import { cleanupOldTempFiles, getTempStorageInfo, formatBytes } from '../utils/temp-files.js';
+import { parseWholeNumber } from '../utils/whole-number.js';
 import { outputYamlResult } from '../utils/yaml-output.js';
 
 
@@ -51,16 +52,15 @@ export function cleanupCommand(program: Command): void {
   program
     .command('cleanup-temp')
     .description('Clean up old temporary output files')
-    .option('--older-than <days>', 'Delete files older than N days', '7')
+    .option('--older-than <days>', 'Delete output older than N days', parseWholeNumber, 7)
     .option('--all', 'Delete all temp files regardless of age')
     .option('--dry-run', 'Show what would be deleted without actually deleting')
     .option('--yaml', 'Output YAML only (no human-friendly display)')
     .action(async (options) => {
       try {
-        const olderThanDays = options.all ? 0 : Number.parseInt(options.olderThan, 10);
         const storageBefore = await getTempStorageInfo();
         const result = await cleanupOldTempFiles({
-          olderThanDays,
+          olderThanDays: options.olderThan,
           deleteAll: options.all,
           dryRun: options.dryRun,
         });
@@ -94,7 +94,7 @@ export function cleanupCommand(program: Command): void {
 
         process.exit(outputResult.success ? 0 : 1);
       } catch (error) {
-        console.error(chalk.red('❌ Temp cleanup failed:'), error);
+        console.error(chalk.red('❌ Temp cleanup failed:'), error instanceof Error ? error.message : String(error));
         process.exit(1);
       }
     });
@@ -121,16 +121,16 @@ function displayTempCleanup(result: {
 
   // Storage before
   console.log(chalk.cyan('\n📊 Storage Usage:'));
-  console.log(chalk.gray(`   Before: ${result.storage.before.formatted} (${result.storage.before.runCount} runs)`));
+  console.log(chalk.gray(`   Before: ${result.storage.before.formatted} (${result.storage.before.runCount} items)`));
 
   if (!result.dryRun) {
-    console.log(chalk.gray(`   After:  ${result.storage.after.formatted} (${result.storage.after.runCount} runs)`));
+    console.log(chalk.gray(`   After:  ${result.storage.after.formatted} (${result.storage.after.runCount} items)`));
   }
 
   // Deleted count
   if (result.deletedCount > 0) {
     const icon = result.dryRun ? '→' : '✅';
-    console.log(chalk.green(`\n${icon} ${result.deletedCount} run${result.deletedCount > 1 ? 's' : ''} would be deleted`));
+    console.log(chalk.green(`\n${icon} ${result.deletedCount} item${result.deletedCount > 1 ? 's' : ''} ${result.dryRun ? 'would be deleted' : 'deleted'}`));
     console.log(chalk.gray(`   Freed space: ${formatBytes(result.freedBytes)}`));
   } else {
     console.log(chalk.gray('\nℹ️  No temp files to delete'));
@@ -152,7 +152,7 @@ function displayTempCleanup(result: {
   if (result.dryRun) {
     const cmd = getCommandName();
     console.log(chalk.yellow('\n💡 This was a dry run. To actually clean up:'));
-    console.log(chalk.gray(`   ${cmd} cleanup temp`));
+    console.log(chalk.gray(`   ${cmd} cleanup-temp`));
   } else if (result.success && result.deletedCount > 0) {
     console.log(chalk.green('\n✅ Cleanup complete!'));
   }
@@ -173,15 +173,15 @@ The \`cleanup\` command provides LLM-optimized branch cleanup with comprehensive
 ## Key Features (v0.18.0)
 
 - **GitHub Integration**: Detects squash/rebase merges via PR data (requires \`gh\` CLI)
-- **Smart Categorization**: Auto-deletes 100% safe branches, shows complete context for others
-- **Current Branch Handling**: Automatically switches away if current branch needs cleanup
+- **Smart Categorization**: Deletes merged branches without asking, shows complete context for others
+- **Current Branch Handling**: Switches to the default branch if the current one is merged or needs review; a merged one is then deleted too
 - **YAML-Only Output**: LLM-optimized structured data (no human-readable mode)
 - **Dry-Run Support**: Use \`--dry-run\` to preview deletions without modifying anything
 
 ## How It Works
 
-1. Detects default branch (main/master/develop)
-2. Switches away from current branch if needed (safety)
+1. Detects the default branch (from origin/HEAD)
+2. Switches to it if the current branch is merged or needs review (not with \`--dry-run\`)
 3. Gathers git facts for all local branches:
    - Merge status (git branch --merged)
    - Remote tracking status (exists/deleted/never_pushed)
@@ -192,9 +192,9 @@ The \`cleanup\` command provides LLM-optimized branch cleanup with comprehensive
    - Merge method (merge/squash/rebase)
    - Merged by whom and when
 5. Categorizes branches:
-   - **auto_deleted**: Merged + no unpushed work (100% safe)
-   - **needs_review**: Squash merged, old abandoned, etc.
-6. Auto-deletes safe branches
+   - **autoDeleted**: Merged + no unpushed work
+   - **needsReview**: Not merged as far as git can tell, and this clone has no copy of its remote branch (no commit for 30 days) or it has no upstream (90 days), or a deletion that failed
+6. Deletes the merged ones, without asking (not with \`--dry-run\`)
 7. Returns structured YAML with complete verification context
 
 ## Requirements
@@ -203,7 +203,6 @@ The \`cleanup\` command provides LLM-optimized branch cleanup with comprehensive
   - Install: https://cli.github.com/
   - Authenticate: \`gh auth login\`
 - Git repository with remote configured
-- Not on a protected branch (main/master/develop)
 
 ## Output Format
 
@@ -211,41 +210,41 @@ The \`cleanup\` command provides LLM-optimized branch cleanup with comprehensive
 context:
   repository: owner/repo
   remote: origin
-  default_branch: main
-  current_branch: main
-  switched_branch: false
+  defaultBranch: main
+  currentBranch: main
+  switchedBranch: false
 
-auto_deleted:
+autoDeleted:
   - name: feature/old-work
     reason: merged_to_main
-    recovery_command: "git reflog | grep 'feature/old-work'"
+    recoveryCommand: "git branch feature/old-work <SHA>"
 
-needs_review:
+needsReview:
   - name: feature/squash-merged
     verification:
-      merged_to_main: false
-      remote_status: deleted
-      unpushed_commit_count: 0
-      pr_number: 92
-      pr_state: merged
-      merge_method: squash
+      mergedToMain: false
+      remoteStatus: deleted
+      unpushedCommitCount: 0
+      commitsNotInDefault: 3
+      prNumber: 92
+      prState: merged
+      mergeMethod: squash
     assessment: |
-      Remote deleted by GitHub
-      PR #92 merged 2 days ago by jdutton
-      squash merge explains why git branch --merged returned false
-      No unpushed commits (safe to delete)
-    delete_command: "git branch -D feature/squash-merged"
-    recovery_command: "git reflog | grep 'feature/squash-merged'"
+      This clone has no copy of its remote branch, so git cannot tell which commits were never pushed
+      PR #92 merged on 2026-11-13 by jdutton
+      A squash or rebase merge would explain why git does not count the branch as merged
+      The default branch lacks 3 commits of it: check that they were merged before you delete it
+    deleteCommand: "git branch -D feature/squash-merged"
+    recoveryCommand: "git branch feature/squash-merged <SHA>"
 
 summary:
-  auto_deleted_count: 1
-  needs_review_count: 1
-  total_branches_analyzed: 15
+  autoDeletedCount: 1
+  needsReviewCount: 1
+  totalBranchesAnalyzed: 15
 
-recovery_info: |
-  Deleted branches are recoverable for 30 days via git reflog:
-    git reflog
-    git checkout -b <branch-name> <SHA>
+recoveryInfo: |
+  Note the SHA that git branch -D prints. Until git prunes the commit, this restores the branch:
+    git branch <name> <SHA>
 \`\`\`
 
 ## Exit Codes
@@ -263,10 +262,10 @@ vibe-validate cleanup --dry-run
 vibe-validate cleanup
 
 # Parse YAML output
-vibe-validate cleanup | yq '.needs_review[].name'
+vibe-validate cleanup | yq '.needsReview[].name'
 
 # Check if any branches need review
-vibe-validate cleanup | yq '.summary.needs_review_count'
+vibe-validate cleanup | yq '.summary.needsReviewCount'
 \`\`\`
 
 ## Common Workflows
@@ -278,13 +277,14 @@ vibe-validate cleanup | yq '.summary.needs_review_count'
 vibe-validate cleanup
 
 # Output shows:
-# needs_review:
+# needsReview:
 #   - name: feature/my-pr
-#     pr_number: 92
-#     pr_state: merged
-#     merge_method: squash
+#     prNumber: 92
+#     prState: merged
+#     mergeMethod: squash
 
-# Verify and delete
+# Check that the PR contains these commits, then delete
+git log main..feature/my-pr
 git branch -D feature/my-pr
 \`\`\`
 
@@ -292,23 +292,23 @@ git branch -D feature/my-pr
 
 \`\`\`bash
 # See all branches flagged for review
-vibe-validate cleanup | yq '.needs_review'
+vibe-validate cleanup | yq '.needsReview'
 
-# Delete specific branch
+# It may be the only copy: look at what the default branch lacks, then delete
+git log main..feature/old-branch
 git branch -D feature/old-branch
 
-# Recover if needed (within 30 days)
-git reflog | grep 'feature/old-branch'
-git checkout -b feature/old-branch <SHA>
+# Note the SHA it prints: it restores the branch until git prunes the commit
+git branch feature/old-branch <SHA>
 \`\`\`
 
 ## Safety Principles
 
 1. **NEVER deletes branches with unpushed work** (non-negotiable)
-2. **Auto-deletes only 100% safe branches** (merged + no unpushed commits)
-3. **All deletions recoverable** via git reflog for 30 days
+2. **Deletes only merged branches** (merged + no unpushed commits)
+3. **Recoverable** until git prunes the commit: each \`recoveryCommand\` holds the SHA of its branch
 4. **Complete context upfront** (no follow-up questions needed)
-5. **Switches away from current branch** if it needs cleanup
+5. **Never deletes** main, master, develop or the default branch
 
 ## Options
 
@@ -340,11 +340,8 @@ gh auth login
 
 **If accidentally deleted:**
 \`\`\`bash
-# Find in reflog
-git reflog | grep 'branch-name'
-
-# Recover
-git checkout -b branch-name <SHA>
+# The recoveryCommand in the output, or the SHA that git branch -D printed
+git branch branch-name <SHA>
 \`\`\`
 `);
 }

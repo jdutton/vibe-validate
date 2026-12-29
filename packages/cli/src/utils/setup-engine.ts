@@ -12,17 +12,17 @@
  *
  * @example
  * ```typescript
- * const gitignoreCheck = new GitignoreSetupCheck();
+ * const hooksCheck = new HooksSetupCheck();
  *
  * // Check current state
- * const result = await gitignoreCheck.check();
+ * const result = await hooksCheck.check();
  * if (!result.passed) {
  *   // Preview changes
- *   const preview = await gitignoreCheck.preview();
+ *   const preview = await hooksCheck.preview();
  *   console.log(preview.description);
  *
  *   // Apply fix
- *   const fixResult = await gitignoreCheck.fix();
+ *   const fixResult = await hooksCheck.fix();
  *   console.log(fixResult.message);
  * }
  * ```

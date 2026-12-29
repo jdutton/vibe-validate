@@ -1,19 +1,13 @@
 {
   "name": "@vibe-validate/cli",
-  "version": "0.20.2",
+  "version": "0.21.0",
   "description": "Command-line interface for vibe-validate validation framework",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
   "bin": {
     "vibe-validate": "./dist/bin/vibe-validate",
     "vv": "./dist/bin/vv"
   },
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -74,7 +68,7 @@
     "commander": "^12.1.0",
     "prompts": "^2.4.2",
     "proper-lockfile": "^4.1.2",
-    "semver": "^7.7.3",
+    "semver": "^7.8.6",
     "yaml": "^2.8.3",
     "zod": "^3.25.76",
     "zod-to-json-schema": "^3.25.0"

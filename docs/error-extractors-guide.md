@@ -315,17 +315,17 @@ phases:
 - **Structured data** - Easy to parse programmatically
 - **Embedded output** - Error details included in validation state (no separate log files)
 - **No ambiguity** - Clear field boundaries (no color codes)
-- **Cacheable** - Stored in git notes (access via `vibe-validate state`)
+- **Kept** - Stored with the result of the run (`vibe-validate state` shows it again)
 
-### Using State File in Agent Workflows
+### Reading the errors again
 
 **Example usage in Claude Code:**
 ```bash
-# Check validation status
+# Is everything recorded as passed? Exit code 0 yes, 1 a step failed, 2 a step has no result
 vibe-validate validate --check
 
-# View state file with formatted errors
-vibe-validate state
+# Show the recorded errors, without running anything
+vibe-validate state --yaml
 
 # Claude Code reads extraction.errors and suggests fixes
 ```
@@ -365,41 +365,22 @@ vibe-validate-plugin-my-tool/
 ```
 
 **Next steps:**
-1. **Build the plugin**: `cd vibe-validate-plugin-my-tool && npm run build`
-2. **Edit `index.ts`**: Customize detection and extraction logic
-3. **Test it**: `vv run <your-command>` (plugin auto-discovered)
-4. **Refine**: Iterate on detection patterns and extraction logic
+1. **Edit `index.ts`**: Customize detection and extraction logic
+2. **Build and test the plugin**: in `vibe-validate-plugin-my-tool/`, run `npm install`, `npm run build` and `npm test`
+3. **Make vibe-validate load it**: see below
+4. **Try it**: `vv validate`, with a step that runs your tool and fails
 
 ### How Plugin Discovery Works
 
-Plugins in `vibe-validate-local-plugins/` or matching the naming pattern `vibe-validate-plugin-*` in your project are automatically discovered and loaded.
+vibe-validate loads the files that end in `.js` or `.mjs` directly in `vibe-validate-local-plugins/`, next to `vibe-validate.config.yaml`. It does not look into subfolders or into `vibe-validate-plugin-*` folders. Add one file that exports the built plugin, `vibe-validate-local-plugins/my-tool.mjs`:
 
-**Manual plugin location:**
-```bash
-# Move built plugin to auto-discovery directory
-mkdir -p vibe-validate-local-plugins
-mv vibe-validate-plugin-my-tool vibe-validate-local-plugins/
+```javascript
+export { default } from '../vibe-validate-plugin-my-tool/dist/index.js';
 ```
 
-**Plugin registration in config (optional):**
-```yaml
-# vibe-validate.config.yaml
-git:
-  mainBranch: main
+No configuration is needed. `vv validate` and `vv pre-commit` use local plugins; `vv run` and `vv watch-pr` use the built-in extractors only.
 
-extractors:
-  # Explicitly register plugins (alternative to auto-discovery)
-  - path: ./vibe-validate-local-plugins/vibe-validate-plugin-my-tool
-    trust: sandbox  # Run in sandbox (default)
-
-validation:
-  phases:
-    - name: Build
-      steps:
-        - name: My Tool
-          command: my-tool build
-          # Extractor auto-detects based on detection pattern
-```
+Plugins run with full access to your system, so review them like any other code. The `extractors` settings `trust`, `disable` and `external` are accepted but have no effect.
 
 ### Manual Implementation (Advanced)
 
@@ -458,9 +439,9 @@ export default plugin;
 cd vibe-validate-plugin-my-tool
 npm run build
 
-# Test with real output
+# Test with real output: a step that runs my-tool
 cd /path/to/your/project
-vv run my-tool build
+vv validate
 ```
 
 #### Step 3: Verify Detection
@@ -468,7 +449,6 @@ vv run my-tool build
 Check that your plugin was loaded and used:
 
 ```bash
-# Check extraction metadata in state
 vv state
 
 # Look for:
@@ -649,11 +629,8 @@ steps: [
 Verify extractor works as expected:
 
 ```bash
-# Force validation to fail
-vibe-validate validate --force
-
-# Check formatted output
-vibe-validate state
+# Run a command that fails and look at the extracted errors
+vibe-validate run npm test
 ```
 
 ### 5. Contribute Extractors

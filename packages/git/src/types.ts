@@ -41,26 +41,68 @@ export type CommitSha = string & { readonly __brand: 'CommitSha' };
 export type NotesRef = string & { readonly __brand: 'NotesRef' };
 
 /**
+ * Every submodule of a working tree, or the explicit statement that the set
+ * could not be established.
+ *
+ * Keys are paths from the top level, nested submodules under their full path
+ * (`libs/a/vendor/b`). An initialized submodule maps to its working-tree hash;
+ * an uninitialized one to the gitlink commit recorded for it. `{}` means the
+ * listing succeeded and found none. `'unknown'` means a listing or hashing
+ * failure: the map is never a silent subset, because a dropped submodule would
+ * key two different trees the same.
+ */
+export type SubmoduleMap = Readonly<Record<string, TreeHash>> | 'unknown';
+
+/**
  * Result of git tree hash calculation with submodule support
  *
  * @example
  * // Single repo (no submodules)
- * { hash: 'abc123...' }
+ * { hash: 'abc123...', topLevel: '/repo', submodules: {} }
  *
  * @example
  * // Repo with submodules
  * {
  *   hash: 'abc123...',
- *   submoduleHashes: {
- *     'libs/auth': 'def456...',
- *     'vendor/foo': '789ghi...'
- *   }
+ *   topLevel: '/repo',
+ *   submodules: { 'libs/auth': 'def456...', 'libs/auth/vendor/foo': '789ghi...' },
+ *   submoduleHashes: { 'libs/auth': 'def456...', 'libs/auth/vendor/foo': '789ghi...' }
+ * }
+ *
+ * @example
+ * // Submodule state could not be established
+ * {
+ *   hash: 'abc123...',
+ *   topLevel: '/repo',
+ *   submodules: 'unknown',
+ *   submoduleUnknownCause: "unmapped gitlink (mode 160000) with no .gitmodules entry at 'vendor/emb'"
  * }
  */
 export interface TreeHashResult {
   /** Root repository tree hash (40-char SHA-1, git object) */
   hash: TreeHash;
 
-  /** Submodule tree hashes (path → tree hash mapping). Only present when submodules exist. */
+  /**
+   * The submodule map. Set on every successful hash; absent only on the
+   * not-a-repository result (`hash: 'unknown'`).
+   */
+  submodules?: SubmoduleMap;
+
+  /**
+   * Why {@link submodules} is `'unknown'`: the unmapped gitlink path, the failed
+   * `git submodule status`, or the submodule whose hash failed. Set only then.
+   */
+  submoduleUnknownCause?: string;
+
+  /**
+   * Absolute path of the working tree's top level, as `git rev-parse
+   * --show-toplevel` spells it. Set on every successful hash.
+   */
+  topLevel?: string;
+
+  /**
+   * Submodule hashes (path to hash). Present only when {@link submodules} is
+   * complete and non-empty, with the same entries.
+   */
   submoduleHashes?: Record<string, TreeHash>;
 }

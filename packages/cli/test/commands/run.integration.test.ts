@@ -2,7 +2,7 @@ import { existsSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { getNotesRefs, removeNotesRefs } from '@vibe-validate/git';
+import { listNotesRefs, removeNotesRefs } from '@vibe-validate/git';
 import { normalizePath, normalizedTmpdir } from '@vibe-validate/utils';
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import yaml from 'yaml';
@@ -130,9 +130,6 @@ function parseYamlFrontMatter(stdout: string): any {
  * (or by other test files like history-recording.test.ts) interfere with
  * cache detection in subsequent tests. Without this cleanup, tests pass
  * in isolation but fail in the full suite.
- *
- * Root cause: Performance optimizations (listNotes → listNoteObjects) exposed
- * pre-existing test isolation issue where git notes state leaked between tests.
  */
 describe('run command integration', () => {
   // Clean up git notes once before all tests in this file
@@ -251,10 +248,8 @@ describe('run command integration', () => {
       const treeHash = firstParsed.treeHash;
 
       // CRITICAL: Verify git notes ref was actually created
-      // Use getNotesRefs from @vibe-validate/git (architectural compliance)
-      const notesRefs = getNotesRefs(`refs/notes/vibe-validate/run/${String(treeHash)}`);
-      expect(notesRefs).not.toBe(''); // Cache was written!
-      expect(notesRefs).toContain('refs/notes/vibe-validate/run/');
+      const notesRefs = listNotesRefs(`refs/notes/vibe-validate/run/${String(treeHash)}`);
+      expect(notesRefs).not.toEqual([]); // Cache was written!
 
       // Second run - should hit cache
       const secondRun = await execCLI(['run', command]);
@@ -510,9 +505,8 @@ describe('run command integration', () => {
         const treeHash = nestedParsed.treeHash;
 
         // Verify cache was written
-        // Use getNotesRefs from @vibe-validate/git (architectural compliance)
-        const notesRefs = getNotesRefs(`refs/notes/vibe-validate/run/${String(treeHash)}`);
-        expect(notesRefs).not.toBe(''); // Cache exists (may include entries from other tests)
+        const notesRefs = listNotesRefs(`refs/notes/vibe-validate/run/${String(treeHash)}`);
+        expect(notesRefs).not.toEqual([]); // Cache exists (may include entries from other tests)
 
         // Second run: direct command (should hit cache)
         const directRun = await execCLI(['run', testCommand]);

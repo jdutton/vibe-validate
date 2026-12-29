@@ -26,20 +26,25 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 **What it does:**
 
 1. Calculates git tree hash of working directory
-2. Checks if hash matches cached state
-3. If match: exits immediately (sub-second)
-4. If no match: runs validation pipeline (~60-90s)
-5. Caches result for next run
+2. Asks the ledger which steps of the suite already passed on it
+3. If all did: exits immediately (sub-second)
+4. Otherwise: runs the steps that are not covered, the steps those depend on, and the steps that depend on them
+5. Records what ran for the next run
 
 **Exit codes:**
 
 - `0` - Validation passed (or cached pass)
-- `1` - Validation failed
-- `2` - Configuration error
+- `1` - Validation failed, a configuration or usage error, or nobody reads the output any more: then the running steps were stopped, and nothing was recorded
+- `2` - With --check only: no recorded result for this tree
+- `3` - With --no-wait only: nothing ran, because another run holds the lock and this tree is not covered
+- `129` - Terminal closed: the running steps were stopped, and nothing was recorded
+- `130` - Ctrl-C: the same
+- `131` - Ctrl-\: the same
+- `143` - SIGTERM: the same
 
 **Creates/modifies:**
 
-- Git notes under refs/notes/vibe-validate/validate
+- The ledger, under refs/vibe-validate/ledger
 
 **Options:**
 
@@ -48,10 +53,11 @@ Run validation with git tree hash caching. Spawned steps run with GIT_* env vars
 - `-y, --yaml` - Output validation result as YAML to stdout
 - `-c, --check` - Check if validation has already passed (do not run)
 - `-d, --debug` - Create output files for all steps (for debugging)
-- `--retry-failed` - Retry only failed steps from previous validation
-- `--no-lock` - Allow concurrent validation runs (disables single-instance mode)
-- `--no-wait` - Exit immediately if validation is already running (for background hooks)
-- `--wait-timeout <seconds>` - Maximum time to wait for running validation (default: 300)
+- `--retry-failed` - Run only the steps without a recorded pass and those they depend on, and say when there is nothing to retry
+- `--no-lock` - Run without the lock, even while another run holds it; no pass is recorded
+- `--no-wait` - Exit 3 at once, running nothing, if steps need to run while another run holds the lock (for background hooks)
+- `--wait-timeout <seconds>` - Maximum time to wait for another run (0: try once); after it, run without the lock and record no pass (default: 300)
+- `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Examples:**
 
@@ -72,7 +78,6 @@ Initialize vibe-validate configuration
 Creates vibe-validate.config.yaml in project root
 Optionally sets up pre-commit hooks
 Optionally creates GitHub Actions workflow
-Optionally updates .gitignore
 
 **Exit codes:**
 
@@ -81,19 +86,17 @@ Optionally updates .gitignore
 
 **Creates/modifies:**
 
-- vibe-validate.config.yaml (always)
+- vibe-validate.config.yaml (unless only --setup-hooks or --setup-workflow is given)
 - .husky/pre-commit (with --setup-hooks)
 - .github/workflows/validate.yml (with --setup-workflow)
-- Updates .gitignore (with --fix-gitignore)
 
 **Options:**
 
-- `-t, --template <name>` - Template to use (minimal|typescript-library|typescript-nodejs|typescript-react)
+- `-t, --template <name>` - Template to use (minimal|typescript-library|typescript-nodejs|typescript-react) (default: minimal)
 - `-f, --force` - Overwrite existing configuration
 - `--dry-run` - Preview changes without writing files
 - `--setup-hooks` - Install pre-commit hook
 - `--setup-workflow` - Create GitHub Actions workflow
-- `--fix-gitignore` - Add state file to .gitignore
 
 **Examples:**
 
@@ -112,17 +115,21 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 
 **What it does:**
 
-1. Checks for partially staged files (fails if detected)
+1. Checks for partially staged files in the repository being committed (fails if there are any, or if git cannot tell)
 2. Fetches only the refs the enabled sync guards need (skipped when both are off)
 3. Checks if the branch is behind its remote tracking branch (warns by default)
 4. Checks if the branch is behind the base branch, e.g. origin/main (warns by default)
 5. Runs secret scanning (if enabled in config)
-6. Runs validate (with caching); a cache miss first runs the dependency lock check (a frozen-lockfile install). VV_DEBUG=1 prints how long each step took
+6. Validates the suite in hooks.preCommit.suite (default when no suites are declared); unless this tree is covered, the dependency lock check (a frozen-lockfile install) runs first. VV_DEBUG=1 prints how long each step took
 
 **Exit codes:**
 
-- `0` - Validation passed (and no sync guard set to `block` was violated)
-- `1` - Validation failed, secrets detected, files partially staged, or a `block` sync guard was violated
+- `0` - The suite passed (and no sync guard set to `block` was violated). The last lines say whether the commit is safe
+- `1` - The suite failed, secrets detected, files partially staged (or git could not tell), a `block` sync guard was violated, `--suite` was given after `--`, or nobody reads the output any more while steps run: then they were stopped, and nothing was recorded
+- `129` - Terminal closed: the running steps were stopped, and nothing was recorded
+- `130` - Ctrl-C: the same
+- `131` - Ctrl-\: the same
+- `143` - SIGTERM: the same
 
 **When to use:** Run before every commit to ensure code is validated and in sync
 
@@ -130,6 +137,7 @@ Run branch sync check + validation (recommended before commit). Spawned steps ru
 
 - `--skip-sync` - Skip the base-branch sync check and its network fetch (same as hooks.preCommit.baseBranchSync: off)
 - `-v, --verbose` - Show detailed progress and output
+- `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Error recovery:**
 
@@ -164,33 +172,36 @@ vibe-validate pre-commit --skip-sync  # Skip the base-branch sync check and its 
 
 ### `state`
 
-Show current validation state from git notes (or run cache if no config)
+Show the recorded validation state of the current tree (or run cache if no config)
 
 **What it does:**
 
 Shows validation pass/fail status
 Shows git tree hash (cache key)
-Shows timestamp of last validation
-Shows error summary (if failed)
+Shows when the newest recorded run finished
+Shows the recorded errors of a failed step
+Shows for every declared suite whether it is covered
 
 **Exit codes:**
 
-- `0` - State file found and read successfully
-- `1` - State file not found or invalid
+- `0` - It reported, whatever the verdict, also when nothing is recorded. When the config or the ledger could not be used, `error` in the document says so
+- `1` - It could not report: a usage or git error, or --suite with a config that cannot be used
 
 **When to use:** Debug why validation is cached/not cached, or see errors without re-running
 
 **Options:**
 
-- `-v, --verbose` - Show full error output without truncation
+- `-v, --verbose` - Add a readable summary after the YAML
+- `-y, --yaml` - Print only YAML on stdout; a summary asked for with --verbose goes to stderr
 - `--runs` - Show only run cache (not validation history)
 - `--all` - Show both validation history and run cache
+- `--suite <name>` - Suite to use, from validation.suites in the config
 
 **Examples:**
 
 ```bash
 vibe-validate state           # Show current state
-vibe-validate state --verbose # Show full error output
+vibe-validate state --verbose # Add a readable summary
 ```
 
 ---
@@ -252,16 +263,16 @@ Comprehensive branch cleanup with GitHub integration
 
 **What it does:**
 
-1. Switches to main branch
-2. Pulls latest from origin/main
-3. Identifies merged branches (via git log)
-4. Deletes confirmed-merged branches
-5. Reports cleanup summary
+1. Finds the default branch (from origin/HEAD)
+2. Switches to it if the current branch is merged or needs review
+3. Deletes, without asking, every local branch merged into it that has no unpushed commits
+4. Lists old unmerged branches that this clone has no remote copy of, for review; it does not delete those
+5. Reports what it did. With --dry-run it only reports: it switches and deletes nothing
 
 **Exit codes:**
 
 - `0` - Cleanup successful
-- `1` - Failed (not on deletable branch, git errors)
+- `1` - Failed (gh CLI missing, default branch unknown, git errors)
 
 **When to use:** After PR merge to clean up local branches
 
@@ -273,7 +284,7 @@ Comprehensive branch cleanup with GitHub integration
 
 ```bash
 vibe-validate cleanup --dry-run  # Preview
-vibe-validate cleanup            # Execute
+vibe-validate cleanup            # Delete
 ```
 
 ---
@@ -284,7 +295,7 @@ Clean up old temporary output files
 
 **Options:**
 
-- `--older-than <days>` - Delete files older than N days
+- `--older-than <days>` - Delete output older than N days (default: 7)
 - `--all` - Delete all temp files regardless of age
 - `--dry-run` - Show what would be deleted without actually deleting
 - `--yaml` - Output YAML only (no human-friendly display)
@@ -345,7 +356,7 @@ Can check if workflow is in sync with config
 - `--check` - Check if workflow is in sync with config (exit 0 if in sync, 1 if not)
 - `--dry-run` - Show generated workflow without writing to file
 - `--coverage` - Enable coverage reporting (Codecov)
-- `--node-versions <versions>` - Node.js versions to test (comma-separated, default: "20,22")
+- `--node-versions <versions>` - Node.js versions to test (comma-separated, default: ci.nodeVersions, else the version in package.json engines, else 22)
 - `--os <systems>` - Operating systems to test (comma-separated, default: "ubuntu-latest")
 - `--fail-fast` - Fail fast in matrix strategy (default: false)
 
@@ -382,6 +393,7 @@ Verifies GitHub Actions workflow
 **Options:**
 
 - `--yaml` - Output YAML only (no human-friendly display)
+- `-v, --verbose` - Show every check, not only failing ones and ones with a recommendation
 
 **Examples:**
 
@@ -419,7 +431,7 @@ Monitor PR checks with auto-polling, error extraction, and flaky test detection 
 - `--repo <owner/repo>` - Repository (default: auto-detect from git remote)
 - `--history` - Show historical runs for the PR with pass/fail summary
 - `--run-id <id>` - Watch specific run ID instead of latest (useful for testing failed runs)
-- `--timeout <seconds>` - Maximum polling time in seconds (default: 600 = 10 min)
+- `--timeout <seconds>` - Maximum polling time in seconds (default: 600)
 - `--poll-interval <seconds>` - Polling frequency in seconds (default: 10)
 - `--fail-fast` - Exit immediately on first check failure after extraction (no polling)
 
@@ -458,7 +470,7 @@ vibe-validate watch-pr --timeout 600  # 10 minute timeout
 
 ### `history`
 
-View and manage validation history stored in git notes
+View and manage validation history stored in git
 
 ---
 
@@ -479,6 +491,10 @@ Run a command and extract LLM-friendly errors (with smart caching). Spawned step
 
 - `0` - Command succeeded
 - `1` - Command failed (same code as original command)
+- `129` - Terminal closed: the command was stopped, and no result was printed or cached
+- `130` - Ctrl-C: the same
+- `131` - Ctrl-\: the same
+- `143` - SIGTERM: the same
 
 **When to use:** Run individual tests or validation steps with LLM-friendly error extraction
 
@@ -486,7 +502,7 @@ Run a command and extract LLM-friendly errors (with smart caching). Spawned step
 
 - `--check` - Check if cached result exists without executing
 - `--force` - Force execution and update cache (bypass cache read)
-- `--cwd <directory>` - Working directory relative to git root (default: git root)
+- `--cwd <directory>` - Run in this folder, given relative to the git root (default: the current folder)
 - `--head <lines>` - Display first N lines of output after YAML (on stderr)
 - `--tail <lines>` - Display last N lines of output after YAML (on stderr)
 - `--verbose` - Display all output after YAML (on stderr)
@@ -512,7 +528,7 @@ Create a new extractor plugin from template
 - `--description <desc>` - Plugin description
 - `--author <author>` - Author name and email
 - `--detection-pattern <pattern>` - Detection keyword or pattern
-- `--priority <number>` - Detection priority (higher = check first)
+- `--priority <number>` - Detection priority (higher = check first) (default: 70)
 - `-f, --force` - Overwrite existing plugin directory
 - `--dry-run` - Show which files would be created without writing anything
 
@@ -529,7 +545,7 @@ Create a new extractor plugin from template
 | File | Purpose |
 |------|---------|
 | `vibe-validate.config.yaml` | Configuration (required) |
-| `refs/notes/vibe-validate/validate` | Validation state (git notes, auto-created) |
+| `refs/vibe-validate/ledger` | What each validation run recorded (local, auto-created) |
 | `.github/workflows/validate.yml` | CI workflow (optional, generated) |
 | `.husky/pre-commit` | Pre-commit hook (optional, setup via init) |
 
@@ -553,8 +569,8 @@ vibe-validate pre-commit
 ### After PR merge
 
 ```bash
-vibe-validate cleanup
-# Cleans up merged branches
+vibe-validate cleanup --dry-run  # Preview
+vibe-validate cleanup            # Delete merged local branches, without asking
 ```
 
 ### Check validation state

@@ -57,6 +57,38 @@ export {
   safeValidateConfig,
 } from './schema.js';
 
+// Suites, needs and cacheEnv
+export { type Suite, SuiteSchema } from './schema.js';
+export {
+  type ConfigIssue,
+  DEFAULT_SUITE,
+  DEFAULT_CACHE_ENV,
+  SUITE_NAME_PATTERN,
+  EMPTY_STEP_SUITES_MESSAGE,
+  findConfigIssues,
+  effectiveCacheEnv,
+  findCacheEnvSecretWarnings,
+  declaredSuites,
+  includesClosure,
+  type SuiteIncludes,
+} from './suites.js';
+export {
+  type SelectedPhase,
+  type SuiteCommand,
+  UnknownSuiteError,
+  selectPhases,
+  needsClosure,
+  stepDependencies,
+  resolveSuite,
+} from './selection.js';
+export {
+  RUNSCOPE_RECIPES,
+  RUNSCOPE_RECIPE_CI,
+  RUNSCOPE_RECIPE_LOCAL,
+  RUNSCOPE_RECIPE_TWO_TIERS,
+  MIGRATION_DOCS_URL,
+} from './recipes.js';
+
 // Config loading
 export {
   CONFIG_FILE_NAME,

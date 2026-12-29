@@ -1,12 +1,12 @@
 # @vibe-validate/git
 
-Git utilities for vibe-validate - deterministic tree hash calculation, branch synchronization, and post-merge cleanup.
+Git utilities for vibe-validate - deterministic tree hash calculation, branch synchronization, and branch cleanup.
 
 ## Features
 
 - **Deterministic Git Tree Hash with Automatic Work Protection**: Content-based hashing using `git write-tree` (no timestamps) - automatically creates recoverable snapshots of all files
 - **Branch Sync Checking**: Safe branch synchronization verification without auto-merging
-- **Post-Merge Cleanup**: Automated cleanup of merged branches after PR completion
+- **Branch Cleanup**: Deletes merged local branches, and lists those that need a decision
 
 ## Installation
 
@@ -23,8 +23,8 @@ Calculate a content-based hash of the working tree including staged, unstaged, a
 ```typescript
 import { getGitTreeHash } from '@vibe-validate/git';
 
-const treeHash = await getGitTreeHash();
-console.log(`Tree hash: ${treeHash}`);
+const { hash } = await getGitTreeHash();
+console.log(`Tree hash: ${hash}`);
 // Deterministic - same content = same hash (no timestamp variance)
 ```
 
@@ -44,17 +44,18 @@ if (!result.isUpToDate) {
 }
 ```
 
-### Post-Merge Cleanup
+### Branch Cleanup
 
-Clean up local branches after PR merge:
+Delete the merged local branches. It asks nothing, so preview first:
 
 ```typescript
-import { PostPRMergeCleanup } from '@vibe-validate/git';
+import { cleanupBranches } from '@vibe-validate/git';
 
-const cleanup = new PostPRMergeCleanup();
-const result = await cleanup.runCleanup();
+const preview = await cleanupBranches({ dryRun: true });
+console.log(preview.wouldDelete, preview.needsReview);
 
-console.log(`Deleted ${result.branchesDeleted.length} merged branches`);
+const result = await cleanupBranches();
+console.log(`Deleted ${result.autoDeleted.length} merged branches`);
 ```
 
 ## API Reference
@@ -70,7 +71,12 @@ Returns a deterministic content-based hash of the working tree.
 - Covers tracked and untracked files, but **not ignored paths** (`.gitignore`,
   `.git/info/exclude`, or your global excludes file)
 
-**Returns:** `TreeHashResult` — the tree hash plus `submoduleHashes`, synchronously.
+**Returns:** `Promise<TreeHashResult>`:
+- `hash`: the tree hash, or `'unknown'` outside a repository
+- `topLevel`: the top level of the working tree
+- `submodules`: the hash of every submodule by path, or `'unknown'` when they
+  cannot all be read; `submoduleUnknownCause` then says why. `hash` does not
+  cover submodule content, so a cache key needs both
 
 ### `getGitTreeSnapshot({ cwd })`
 
@@ -111,16 +117,26 @@ Class for checking branch synchronization status.
 - `printStatus(result)`: Display formatted status information
 - `getExitCode(result)`: Get appropriate exit code (0=ok, 1=needs merge, 2=error)
 
-### `PostPRMergeCleanup`
+### `cleanupBranches({ dryRun })`
 
-Class for post-merge cleanup operations.
+Cleans up the local branches of the repository in the current directory, as
+`vv cleanup` does:
 
-**Methods:**
-- `runCleanup()`: Execute complete cleanup workflow
-  1. Switch to main branch
-  2. Sync main with origin/main
-  3. Delete merged branches
-  4. Prune remote references
+1. Finds the default branch, from `origin/HEAD` when it is set
+2. Switches to it if the current branch is merged or needs review. On a
+   detached HEAD it switches nothing
+3. Deletes every branch git lists as merged into it, unless the branch has
+   commits its upstream lacks
+4. Lists under `needsReview` the old unmerged branches that have no upstream, or
+   whose remote branch this clone has no copy of, and merged ones it failed to
+   delete, each with an assessment and a `deleteCommand`
+
+With `dryRun: true` it switches and deletes nothing, and lists under
+`wouldDelete` what it would delete. It does not fetch, pull or prune, and never
+touches the remote.
+
+**Returns:** `Promise<BranchCleanupResult>`. Throws without the GitHub CLI
+(`gh`), which it uses to look up merged pull requests.
 
 ## Design Decisions
 
@@ -170,12 +186,14 @@ collapsed entry is not read, and keeps the ID the index records.
 - Prevents accidental code overwrites
 - Explicit developer control over merges
 
-### Post-Merge Cleanup
+### Branch Cleanup
 
 **Safety Features:**
-- Only deletes branches confirmed merged into main
-- Never deletes main branch
-- Provides clear feedback on all operations
+- Deletes only branches git lists as merged into the default branch. A squash-
+  or rebase-merged branch is not, so it is listed for review instead
+- Never deletes `main`, `master`, `develop` or the default branch
+- Returns a `recoveryCommand` with each branch, `git branch <name> <SHA>`. It
+  works until git prunes the commit, whether or not a reflog names it
 
 ## Automatic Work Protection
 
@@ -192,7 +210,7 @@ When `getGitTreeHash()` runs, it:
 4. Runs `git write-tree` (creates git objects for all files)
 5. Deletes temp index (your real index remains untouched)
 
-**Critical insight**: Step 4 creates permanent git objects in `.git/objects/` for every file, even though the temp index is deleted. These objects remain accessible via the tree hash.
+Step 4 leaves git objects in `.git/objects/` for every file, even though the temp index is deleted. They stay readable through the tree hash until `git gc` prunes them (by default, unreferenced objects older than two weeks).
 
 ### What Gets Protected
 
@@ -235,8 +253,8 @@ $ git cat-file -p abc123def:new-feature.ts > new-feature.ts
 
 # Scenario: Want to see file content from 2 hours ago
 $ vv history list
-2025-12-02 14:30:15  abc123...  # 2 hours ago
-2025-12-02 16:45:22  def456...  # Current
+12/2/2025, 4:45:22 PM  def4567  main  ✓ PASSED  (6.8s)  suite=default  # Current
+12/2/2025, 2:30:15 PM  abc1234  main  ✓ PASSED  (7.1s)  suite=default  # 2 hours ago
 
 $ git cat-file -p abc123def:src/feature.ts  # View old version
 ```

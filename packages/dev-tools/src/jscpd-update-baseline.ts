@@ -6,44 +6,20 @@
  * Use this when you've successfully reduced duplication.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 
 import { toForwardSlash } from '../../utils/dist/path-helpers.js';
-import { safeExecSync } from '../../utils/dist/safe-exec.js';
 
-const BASELINE_FILE = '.github/.jscpd-baseline.json';
-
-/**
- * IMPORTANT: Test files are INTENTIONALLY included in duplication checks.
- * This matches the configuration in jscpd-check-new.ts.
- * See that file for detailed explanation of why we check test code duplication.
- */
-const JSCPD_ARGS = [
-  '.',
-  '--min-lines', '5',
-  '--min-tokens', '50',
-  '--reporters', 'json',
-  '--format', 'typescript,javascript',
-  '--ignore', '**/node_modules/**,**/dist/**,**/coverage/**,**/.turbo/**,**/jscpd-report/**,**/*.json,**/*.yaml,**/*.md',
-  '--output', './jscpd-report'
-];
+import { BASELINE_FILE, runJscpd } from './jscpd-scan.js';
 
 console.log('🔄 Updating duplication baseline...\n');
 
-// Run jscpd
-try {
-  safeExecSync('npx', ['jscpd', ...JSCPD_ARGS], { encoding: 'utf-8', stdio: 'pipe' });
-} catch {
-  // Expected - jscpd exits with error if duplications found
-}
-
-// Read current report
-const reportPath = './jscpd-report/jscpd-report.json';
-const currentReport = JSON.parse(readFileSync(reportPath, 'utf-8'));
-const currentClones = currentReport.duplicates ?? [];
+// Throws, leaving the baseline alone, when the scan did not complete
+const currentReport = runJscpd();
+const currentClones = currentReport.duplicates;
 
 // Normalize paths to forward slashes so baselines are cross-platform portable
-const normalizedClones = currentClones.map((clone: Record<string, Record<string, string>>) => ({
+const normalizedClones = currentClones.map((clone) => ({
   ...clone,
   firstFile: { ...clone.firstFile, name: toForwardSlash(clone.firstFile.name) },
   secondFile: { ...clone.secondFile, name: toForwardSlash(clone.secondFile.name) },

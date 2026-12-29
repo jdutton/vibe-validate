@@ -43,6 +43,7 @@ jobs:
         node:
           - "22"
           - "24"
+          - "26"
   all-validation-passed:
     name: All Validation Passed
     runs-on: ubuntu-latest

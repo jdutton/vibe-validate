@@ -17,10 +17,9 @@
  * caching but still get error extraction.
  */
 
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -126,15 +125,13 @@ function readVersion(packageJsonPath: string): string | null {
  */
 type BinaryLocation = { binPath: string; context: string; binDir: string };
 
-function tryVvRootDirOverride(debug: boolean): BinaryLocation | null {
+function tryVvRootDirOverride(): BinaryLocation | null {
   const vvRootDir = process.env.VV_ROOT_DIR;
   if (!vvRootDir) return null;
 
   const overrideBin = join(vvRootDir, 'packages/cli/dist/bin.js');
   if (!existsSync(overrideBin)) {
-    if (debug) {
-      console.error(`[vv debug] VV_ROOT_DIR set but ${overrideBin} not found — ignoring`);
-    }
+    console.error(`[vv] VV_ROOT_DIR is ignored: ${overrideBin} does not exist. Build that checkout first`);
     return null;
   }
 
@@ -167,10 +164,10 @@ function useGlobalInstall(): BinaryLocation {
  * 2. Local install (node_modules)
  * 3. Global install (this script's own location)
  */
-function resolveBinary(projectRoot: string, debug: boolean): BinaryLocation {
+function resolveBinary(projectRoot: string): BinaryLocation {
   // Try each resolution strategy in priority order
   return (
-    tryVvRootDirOverride(debug) ??
+    tryVvRootDirOverride() ??
     tryDevMode(projectRoot) ??
     tryLocalInstall(projectRoot) ??
     useGlobalInstall()
@@ -180,7 +177,7 @@ function resolveBinary(projectRoot: string, debug: boolean): BinaryLocation {
 /**
  * Main entry point - detects context and executes appropriate binary
  */
-function main(): void {
+async function main(): Promise<void> {
   const cwd = process.cwd();
   const args = process.argv.slice(2);
   const debug = process.env.VV_DEBUG === '1';
@@ -188,7 +185,7 @@ function main(): void {
   // Find project root (where .git is, or cwd if no git)
   const projectRoot = findProjectRoot(cwd);
 
-  const { binPath, context, binDir } = resolveBinary(projectRoot, debug);
+  const { binPath, context, binDir } = resolveBinary(projectRoot);
 
   // Read versions for comparison
   // __dirname = dist/bin, so go up twice to reach package.json at cli root
@@ -216,24 +213,12 @@ function main(): void {
   // Extract basename (e.g., "vv" from "/usr/local/bin/vv")
   const commandName = __filename.includes('vv') ? 'vv' : 'vibe-validate';
 
-  // Execute the binary with all arguments
-  const result: SpawnSyncReturns<Buffer> = spawnSync(
-    process.execPath,
-    [binPath, ...args],
-    {
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        VV_CONTEXT: context, // Pass context for debugging
-        VV_COMMAND_NAME: commandName, // Pass original command name
-      },
-    }
-  );
+  process.env.VV_CONTEXT = context; // Pass context for debugging
+  process.env.VV_COMMAND_NAME = commandName; // Pass original command name
 
-  // Exit with same code as child process
-  const exitCode: number = result.status ?? 1;
-  process.exit(exitCode);
+  // In this process, not a child: a signal sent to vv must reach the code that stops the running steps
+  process.argv = [process.execPath, binPath, ...args];
+  await import(pathToFileURL(binPath).href);
 }
 
-// Run main function
-main();
+await main();

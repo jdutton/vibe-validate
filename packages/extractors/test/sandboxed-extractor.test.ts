@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 
 import { createSandboxedExtractor } from '../src/sandboxed-extractor.js';
 
+import { isSandboxSupported } from './helpers/sandbox-support.js';
 import {
   createMockPlugin,
   createSingleErrorFromOutputPlugin,
@@ -22,7 +23,7 @@ import {
   expectSandboxFailure,
 } from './helpers/sandboxed-extractor-helpers.js';
 
-describe('createSandboxedExtractor', () => {
+describe.skipIf(!isSandboxSupported)('createSandboxedExtractor', () => {
   describe('trust: full (no sandbox)', () => {
     it('should execute extractor directly without sandboxing', async () => {
       const plugin = createSingleErrorFromOutputPlugin();

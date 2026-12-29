@@ -1,7 +1,7 @@
 {
   "name": "@vibe-validate/history",
-  "version": "0.20.2",
-  "description": "Validation history tracking via git notes for vibe-validate",
+  "version": "0.21.0",
+  "description": "Validation ledger and run cache for vibe-validate",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -44,6 +44,7 @@
   "dependencies": {
     "@vibe-validate/core": "workspace:*",
     "@vibe-validate/git": "workspace:*",
+    "@vibe-validate/utils": "workspace:*",
     "yaml": "^2.8.3",
     "zod": "^3.25.76"
   },

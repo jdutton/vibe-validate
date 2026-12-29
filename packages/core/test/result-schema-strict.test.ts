@@ -112,6 +112,10 @@ function expectValidationSuccess(
  * in YAML output due to missing .strict() on schema.
  */
 describe('ValidationResultSchema - Strict Validation', () => {
+  it('knows the document of a vv that failed itself, which has no tree', () => {
+    const document = { passed: false, timestamp: '2025-11-04T16:00:00.000Z', error: 'EACCES', errorStack: 'Error: EACCES\n    at run' };
+    expect(ValidationResultStrictSchema.parse(document)).toEqual(document);
+  });
 
   describe('should reject unknown properties', () => {
     it('should reject unknown property at root level', () => {

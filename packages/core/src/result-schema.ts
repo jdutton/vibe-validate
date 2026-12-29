@@ -68,6 +68,30 @@ export const OperationMetadataSchema = z.object({
 });
 
 /**
+ * The runtime a run's key was computed from (spec 2.2): names only, never
+ * values or value hashes. Shared with the ledger record.
+ */
+export const RuntimeSchema = z.object({
+  node: z.string(),
+  bun: z.string().nullable(),
+  platform: z.string(),
+  arch: z.string(),
+  libc: z.string(),
+  cacheEnv: z.array(z.string()),
+});
+
+/**
+ * Step outcomes the runner produces (spec 2.3). The ledger treats outcomes as an
+ * open set; this is the set an executed step of this version can end with.
+ */
+export const StepOutcomeSchema = z.enum(['passed', 'failed-advisory', 'failed', 'stopped', 'killed', 'timed-out']);
+export type StepOutcome = z.infer<typeof StepOutcomeSchema>;
+
+/** Where a step's answer came from (spec 2.10) */
+export const StepProvenanceSchema = z.enum(['executed', 'cached', 'not-run', 'uncovered']);
+export type StepProvenance = z.infer<typeof StepProvenanceSchema>;
+
+/**
  * Validation Step Result Schema
  *
  * Extends CommandExecutionSchema with step-specific fields.
@@ -89,11 +113,32 @@ export const OperationMetadataSchema = z.object({
  *   - Only shown in results when step fails or --debug flag enabled
  */
 export const StepResultSchema = CommandExecutionSchema.extend({
+  /** Command that was executed; absent on a step vv did not execute (cached, not-run, uncovered) */
+  command: z.string().min(1).optional(),
+
+  /** Exit code from the command; absent on a step vv did not execute */
+  exitCode: z.number().int().optional(),
+
   /** Step name */
   name: z.string(),
 
-  /** Did the step pass? (exitCode === 0 and not stopped by fail-fast) */
-  passed: z.boolean(),
+  /**
+   * Did the step pass? (exitCode === 0 and not stopped by fail-fast). Absent on a
+   * step vv did not execute; read `provenance` and `outcome` for those.
+   */
+  passed: z.boolean().optional(),
+
+  /** How the executed step ended (2.3). Absent on a step vv did not execute. */
+  outcome: StepOutcomeSchema.optional(),
+
+  /** Where this step's answer came from */
+  provenance: StepProvenanceSchema.optional(),
+
+  /** Why the step was stopped or not run, for display (e.g. "needs build failed") */
+  reason: z.string().optional(),
+
+  /** The recorded run that answers a cached step */
+  cachedFrom: z.object({ runId: z.string(), age: z.string() }).optional(),
 
   /**
    * Set when fail-fast terminated this step because a sibling in the same
@@ -132,13 +177,19 @@ export const PhaseResultSchema = z.object({
   steps: z.array(StepResultSchema),
 });
 
+/** `validate` and `pre-commit` exits: 3 only when `--no-wait` met a held lock and nothing executed */
+const ExitCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(3)]);
+
+/** `--check` exits: 0 covered, 1 a recorded failure, 2 no answer for this tree */
+const CheckExitCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
+
 /**
  * Validation Result Schema
  *
  * Extends OperationMetadataSchema with validation-specific fields.
  *
  * This schema defines the validation result structure returned by the validation
- * runner and stored in git notes (v0.12.0+) for history tracking.
+ * runner.
  *
  * Field ordering optimized for LLM consumption:
  * - Status first (passed, summary)
@@ -153,12 +204,26 @@ export const PhaseResultSchema = z.object({
  * - Removed fullLogFile (use phases[].steps[].outputFiles instead)
  *
  * Note: Base schemas are permissive (strip unknown fields) for forward/backward
- * compatibility when reading from git notes. Use strict variants for validation
+ * compatibility when reading stored results. Use strict variants for validation
  * of freshly-produced results (prevents internal fields from leaking into public API).
  */
-export const ValidationResultSchema = OperationMetadataSchema.extend({
-  /** Did validation pass? */
+export const ValidationResultSchema = z.object({
+  /** Did validation pass? First key: watch-pr and CI log parsers look for it. */
   passed: z.boolean(),
+
+  /** The verdict (2.9) */
+  verdict: z.enum(['passed', 'failed', 'not-verified']).optional(),
+
+  /** vv's process exit code (2.9) */
+  exitCode: ExitCodeSchema.optional(),
+
+  /** The code `--check` returns, in place of `exitCode` in `vv state` and `--check` (2.10) */
+  checkExitCode: CheckExitCodeSchema.optional(),
+
+  /** False when the tree has no ledger note (2.10) */
+  exists: z.boolean().optional(),
+
+  ...OperationMetadataSchema.shape,
 
   /** One-line summary for LLMs (e.g., "Validation passed" or "TypeScript type check failed") */
   summary: z.string().optional(),
@@ -166,14 +231,48 @@ export const ValidationResultSchema = OperationMetadataSchema.extend({
   /** Was this entire validation result retrieved from cache? (v0.15.0+) */
   isCachedResult: z.boolean().optional(),
 
+  /** The suite this result answers */
+  suite: z.string().optional(),
+
+  /** The runtime the run's key was computed from: names only, never values (2.2) */
+  runtime: RuntimeSchema.optional(),
+
+  /** The ledger run id; absent when nothing executed */
+  runId: z.string().optional(),
+
+  /** What of this run reached the ledger; absent when nothing executed */
+  recording: z.object({
+    recorded: z.enum(['all', 'some', 'failures-only', 'none']),
+    reason: z.string().optional(),
+    changedPaths: z.array(z.string()).optional(),
+  }).optional(),
+
+  /** Why vv has no answer: another run holds the lock (exit 3), or steps are uncovered (`--check` and `vv state`) */
+  notVerified: z.object({
+    reason: z.enum(['lock-held', 'uncovered']),
+    detail: z.string(),
+  }).optional(),
+
   /** Name of failed step (if any) - for quick navigation */
   failedStep: z.string().optional(),
+
+  /** Steps whose `continueOnError` failure did not fail the run */
+  advisoryFailures: z.array(z.string()).optional(),
 
   /** Results from each phase (steps include extraction for failures) */
   phases: z.array(PhaseResultSchema).optional(),
 
   /** Output files from validation run (only with --debug flag) */
   outputFiles: OutputFilesSchema.optional(),
+
+  /** What the ledger answers for each declared suite, one line each (`vv state`) */
+  suites: z.record(z.string()).optional(),
+
+  /** Why there is no full answer: vv itself failed */
+  error: z.string().optional(),
+
+  /** The stack of `error` */
+  errorStack: z.string().optional(),
 });
 
 /**
@@ -184,7 +283,7 @@ export const ValidationResultSchema = OperationMetadataSchema.extend({
  * from leaking into the public API.
  *
  * The base schemas above are permissive (strip unknown fields) for reading
- * stored results from git notes, ensuring forward/backward compatibility.
+ * stored results, ensuring forward/backward compatibility.
  */
 export const StepResultStrictSchema = StepResultSchema.strict();
 export const PhaseResultStrictSchema = PhaseResultSchema
@@ -205,12 +304,25 @@ export type ValidationResult = z.infer<typeof ValidationResultSchema>;
 /**
  * Did this step fail on its own?
  *
- * A step fail-fast stopped also has `passed: false`, but it is not a failure:
+ * A step fail-fast stopped also has `passed: false`, but it is not a failure (nor is a
+ * `continueOnError` failure):
  * anything that picks "the failed step" from a result must use findFailedStepResult (or this),
  * never `!step.passed`, or it blames a sibling that was merely interrupted.
  */
-export function isOwnStepFailure(step: { passed: boolean; stoppedByFailFast?: boolean }): boolean {
-  return !step.passed && step.stoppedByFailFast !== true;
+export function isOwnStepFailure(step: OwnFailureFields): boolean {
+  return step.passed === false
+    && step.stoppedByFailFast !== true
+    && step.outcome !== 'failed-advisory';
+}
+
+/**
+ * The fields isOwnStepFailure reads. A step vv did not execute has no `passed`;
+ * a step fail-fast stopped or an advisory failure is not one.
+ */
+export interface OwnFailureFields {
+  passed?: boolean;
+  stoppedByFailFast?: boolean;
+  outcome?: string;
 }
 
 /**
@@ -228,7 +340,7 @@ export function isOwnStepFailure(step: { passed: boolean; stoppedByFailFast?: bo
  *
  * @param accept - further narrows the candidates (e.g. "has an extraction")
  */
-export function findFailedStepResult<S extends { name: string; passed: boolean; stoppedByFailFast?: boolean }>(
+export function findFailedStepResult<S extends { name: string } & OwnFailureFields>(
   result: { failedStep?: string; phases?: ReadonlyArray<{ steps: readonly S[] }> },
   accept: (step: S) => boolean
 ): S | undefined {

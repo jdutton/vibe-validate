@@ -47,7 +47,7 @@ export interface SyncCheckOptions {
  * wrapping it in a Promise to maintain compatibility with the async
  * GitExecutor interface used for dependency injection in tests.
  *
- * @param args - Git command arguments (e.g., ['rev-parse', '--abbrev-ref', 'HEAD'])
+ * @param args - Git command arguments (e.g., ['rev-parse', '--verify', 'origin/main'])
  * @returns Promise resolving to stdout and stderr
  */
 function execGit(args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -129,8 +129,9 @@ export class BranchSyncChecker {
 
   private async getCurrentBranch(): Promise<string> {
     try {
-      const { stdout } = await this.gitExecutor(['rev-parse', '--abbrev-ref', 'HEAD']);
-      return stdout.trim();
+      // Not `--abbrev-ref`: it answers `heads/<name>` when a tag has the name, too
+      const { stdout } = await this.gitExecutor(['rev-parse', '--symbolic-full-name', 'HEAD']);
+      return stdout.trim().replace(/^refs\/heads\//, '');
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       throw new Error(`Not in a git repository or unable to determine current branch: ${errorMessage}`);

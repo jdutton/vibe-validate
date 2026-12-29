@@ -1,145 +1,59 @@
 /**
- * Flakiness Detection Module
- *
- * Detects when validation passes after previous failure on same tree hash.
- * Helps identify flaky tests that pass/fail on the same code.
+ * Names the steps that failed and then passed on the same tree, runtime and
+ * submodules (spec 2.5): with nothing changed, the step itself is unreliable.
  */
 
-import { isOwnStepFailure, type ValidationResult, type StepResult } from '@vibe-validate/core';
-import type { HistoryNote } from '@vibe-validate/history';
+import { DEFAULT_SUITE } from '@vibe-validate/config';
+import type { StepOutcome, ValidationResult } from '@vibe-validate/core';
+import type { Decision, UncoveredReason } from '@vibe-validate/history';
 
-/**
- * Flaky step information
- */
-interface FlakyStep {
-  name: string;
-  failedTimestamp: string;
-  passedTimestamp: string;
+import type { BuiltRequest } from './request.js';
+import type { NotRecorded } from './verdict.js';
+
+/** Not `killed` or `stopped`: something other than the step ended those. */
+const FLAKY_AFTER: ReadonlySet<string> = new Set<StepOutcome>(['failed', 'timed-out']);
+
+/** With one of these the run did not verify the tree it started on. */
+const OTHER_TREE: ReadonlySet<NotRecorded['reason']> = new Set(['tree-changed', 'submodule-state-unknown'] as const);
+
+type RecordedFailure = Extract<UncoveredReason, { code: 'failed' }>;
+
+function recordedFailure(reason: UncoveredReason | undefined): RecordedFailure | undefined {
+  return reason?.code === 'failed' && FLAKY_AFTER.has(reason.outcome) && !reason.onOtherContent ? reason : undefined;
 }
 
 /**
- * Detect flakiness by comparing runs on same tree hash
- *
- * @param note - History note containing previous runs
- * @param currentResult - Current validation result
- * @returns Formatted warning message or null if no flakiness detected
+ * @param decision - What the ledger said before the run
+ * @param result - The run
+ * @param notRecorded - What of the run did not reach the ledger
+ * @returns A warning, or nothing when no step was flaky or validation failed
  */
 export function detectFlakiness(
-  note: HistoryNote,
-  currentResult: ValidationResult,
-): string | null {
-  // No previous runs - can't detect flakiness
-  if (!note.runs || note.runs.length === 0) {
-    return null;
-  }
+  request: BuiltRequest,
+  decision: Decision,
+  result: ValidationResult,
+  notRecorded: readonly NotRecorded[] = [],
+): string | undefined {
+  if (decision.kind === 'hit' || !result.passed || notRecorded.some(({ reason }) => OTHER_TREE.has(reason))) return undefined;
 
-  // Current validation failed - not flakiness (still failing)
-  if (!currentResult.passed) {
-    return null;
-  }
+  const flaky = (result.phases ?? []).flatMap(({ steps }) => steps).flatMap(({ name, provenance, outcome }) => {
+    const failure = recordedFailure(decision.uncovered.get(request.fingerprints.get(name) ?? ''));
+    if (!failure || provenance !== 'executed' || outcome !== 'passed') return [];
+    const failedAt = failure.finishedAt ?? `in run ${failure.runId}`;
+    return [`    - ${name} (failed ${failedAt}, passed ${result.timestamp})`];
+  });
+  if (flaky.length === 0) return undefined;
 
-  // Find most recent failed run from previous runs
-  const sortedRuns = [...note.runs].sort(
-    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
-  );
-
-  const recentFailedRun = sortedRuns.find((run) => !run.passed);
-
-  // No previous failures - not flakiness
-  if (!recentFailedRun) {
-    return null;
-  }
-
-  // Detect which steps were flaky (failed → passed)
-  const flakySteps = findFlakySteps(
-    recentFailedRun.result,
-    currentResult,
-    recentFailedRun.timestamp,
-    currentResult.timestamp,
-  );
-
-  // No flaky steps found (shouldn't happen if validation failed → passed, but handle gracefully)
-  if (flakySteps.length === 0) {
-    return null;
-  }
-
-  // Format warning message
-  return formatFlakinessWarning(flakySteps);
-}
-
-/**
- * Find steps that failed in previous run but passed in current run
- */
-function findFlakySteps(
-  previousResult: ValidationResult,
-  currentResult: ValidationResult,
-  failedTimestamp: string,
-  passedTimestamp: string,
-): FlakyStep[] {
-  // Need phases in both results
-  if (!previousResult.phases || !currentResult.phases) {
-    return [];
-  }
-
-  const flakySteps: FlakyStep[] = [];
-
-  // Get all previous steps that failed
-  const previousSteps = new Map<string, StepResult>();
-  for (const phase of previousResult.phases) {
-    for (const step of phase.steps) {
-      previousSteps.set(step.name, step);
-    }
-  }
-
-  // Check current steps for ones that passed (but failed before)
-  for (const phase of currentResult.phases) {
-    for (const step of phase.steps) {
-      const previousStep = previousSteps.get(step.name);
-
-      // Skip if step doesn't exist in previous run
-      if (!previousStep) {
-        continue;
-      }
-
-      // Flaky: failed on its own before (not stopped by fail-fast), passed now
-      if (isOwnStepFailure(previousStep) && step.passed) {
-        flakySteps.push({
-          name: step.name,
-          failedTimestamp,
-          passedTimestamp,
-        });
-      }
-    }
-  }
-
-  return flakySteps;
-}
-
-/**
- * Format flakiness warning message
- */
-function formatFlakinessWarning(flakySteps: FlakyStep[]): string {
-  const lines: string[] = [];
-
-  lines.push(
-    '⚠️  Validation passed, but failed on previous run without code changes.',
+  const subject = request.suite === DEFAULT_SUITE ? 'Validation' : `Suite ${request.suite}`;
+  return [
+    `⚠️  ${subject} passed, but failed on previous run without code changes.`,
     '',
     '    Failed steps from previous run:',
-  );
-
-  for (const step of flakySteps) {
-    lines.push(
-      `    - ${step.name} (failed ${step.failedTimestamp}, passed ${step.passedTimestamp})`,
-    );
-  }
-
-  lines.push(
+    ...flaky,
     '',
     '    This may indicate flaky tests. Consider investigating:',
     '    - Non-deterministic test behavior',
     '    - System resource contention',
     '    - External dependency issues',
-  );
-
-  return lines.join('\n');
+  ].join('\n');
 }

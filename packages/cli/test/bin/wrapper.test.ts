@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { describe, it, expect } from 'vitest';
+import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 
 import { executeWrapperSync, type WrapperResultSync } from '../helpers/test-command-runner.js';
 
@@ -105,6 +106,36 @@ describe('Smart Wrapper (vibe-validate/vv)', () => {
       expect(result).toBeDefined();
       expectSuccess(result);
       expectVersion(result);
+    });
+  });
+
+  describe('VV_ROOT_DIR', () => {
+    let root: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(normalizedTmpdir(), 'vv-root-dir-'));
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    const runWithRoot = () => executeWrapperSync(['--version'], { cwd: REPO_ROOT, env: { VV_ROOT_DIR: root } });
+
+    it('runs the build in that folder, and says so', () => {
+      const dist = mkdirSyncReal(join(root, 'packages', 'cli', 'dist'), { recursive: true });
+      writeFileSync(join(dist, 'bin.js'), "console.log('the other build', process.argv[2]);\n");
+      const result = runWithRoot();
+      expectSuccess(result);
+      expectOutput(result, 'the other build --version');
+      expect(result.stderr).toContain(`Using VV_ROOT_DIR: ${root}`);
+    });
+
+    it('says when that folder has no build and another version runs', () => {
+      const result = runWithRoot();
+      expectSuccess(result);
+      expectVersion(result);
+      expect(result.stderr).toContain('VV_ROOT_DIR is ignored');
     });
   });
 

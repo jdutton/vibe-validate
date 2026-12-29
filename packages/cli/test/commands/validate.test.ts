@@ -1,12 +1,10 @@
-import {  rmSync, existsSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { VibeValidateConfig } from '@vibe-validate/config';
 import * as core from '@vibe-validate/core';
-import * as git from '@vibe-validate/git';
-import type { TreeHash } from '@vibe-validate/git';
-import * as history from '@vibe-validate/history';
-import { mkdirSyncReal, normalizedTmpdir } from '@vibe-validate/utils';
+import type { ValidationResult } from '@vibe-validate/core';
+import { mkdirSyncReal } from '@vibe-validate/utils';
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 
 import { validateCommand } from '../../src/commands/validate.js';
@@ -14,10 +12,11 @@ import * as configLoader from '../../src/utils/config-loader.js';
 import * as pidLock from '../../src/utils/pid-lock.js';
 import * as projectId from '../../src/utils/project-id.js';
 import { setupCommanderTest, type CommanderTestEnv } from '../helpers/commander-test-setup.js';
+import { setupLedgerRepo, type LedgerRepo } from '../helpers/ledger-repo.js';
+import { CONFIG_FILE } from '../helpers/marker-fixture.js';
 
 // Helpers for reducing test duplication - see TESTING.md
 import {
-  createFlakyHistoryNote,
   expectConsoleLog,
   expectConsoleError,
   expectNoConsoleError,
@@ -40,40 +39,14 @@ vi.mock('../../src/utils/config-loader.js', async () => {
   const actual = await vi.importActual<typeof configLoader>('../../src/utils/config-loader.js');
   return {
     ...actual,
-    loadConfig: vi.fn(),
     loadConfigWithDir: vi.fn(),
     loadConfigWithErrors: vi.fn(),
-  };
-});
-
-// Mock the history module
-vi.mock('@vibe-validate/history', async () => {
-  const actual = await vi.importActual<typeof history>('@vibe-validate/history');
-  return {
-    ...actual,
-    findCachedValidation: vi.fn(),
-    checkWorktreeStability: vi.fn(),
-    recordValidationHistory: vi.fn(),
-    checkHistoryHealth: vi.fn(),
-    readHistoryNote: vi.fn(),
-  };
-});
-
-// Mock the git module
-vi.mock('@vibe-validate/git', async () => {
-  const actual = await vi.importActual<typeof git>('@vibe-validate/git');
-  return {
-    ...actual,
-    getGitTreeHash: vi.fn(),
   };
 });
 
 // Mock the pid-lock module
 vi.mock('../../src/utils/pid-lock.js', () => ({
   acquireLock: vi.fn(),
-  releaseLock: vi.fn(),
-  checkLock: vi.fn(),
-  waitForLock: vi.fn(),
 }));
 
 // Mock the project-id module
@@ -82,53 +55,6 @@ vi.mock('../../src/utils/project-id.js', () => ({
   getProjectIdFromGit: vi.fn(),
   getProjectIdFromPackageJson: vi.fn(),
 }));
-
-/**
- * Create mock history note with sensible defaults
- * @param overrides - Optional overrides for the note
- * @returns Complete history note object
- */
-function createMockHistoryNote(overrides: {
-  treeHash?: string;
-  passed?: boolean;
-  timestamp?: string;
-  duration?: number;
-  phases?: any[];
-  failedStep?: string;
-} = {}) {
-  const {
-    treeHash = 'abc123def456',
-    passed = true,
-    timestamp = '2025-10-22T00:00:00.000Z',
-    duration = 5000,
-    phases = [],
-    failedStep,
-  } = overrides;
-
-  return {
-    treeHash,
-    runs: [
-      {
-        id: 'run-1',
-        timestamp,
-        duration,
-        passed,
-        branch: 'main',
-        headCommit: 'abc123',
-        uncommittedChanges: false,
-        result: {
-          passed,
-          timestamp,
-          treeHash,
-          duration,
-          branch: 'main',
-          phases,
-          ...(failedStep && { failedStep }),
-        },
-      },
-    ],
-  };
-}
 
 /**
  * Create mock validation config with sensible defaults
@@ -152,18 +78,26 @@ function createMockConfig(overrides: Partial<VibeValidateConfig> = {}): VibeVali
   };
 }
 
+/** What the runner returns when the one step of {@link createMockConfig} passed. */
+const PASSED_RUN: ValidationResult = {
+  passed: true,
+  timestamp: '2025-10-22T00:00:00.000Z',
+  phases: [
+    {
+      name: 'Test Phase',
+      passed: true,
+      durationSecs: 1,
+      steps: [{ name: 'Test Step', command: 'echo test', provenance: 'executed', outcome: 'passed', passed: true, exitCode: 0, durationSecs: 1 }],
+    },
+  ],
+};
+
 /**
  * Setup successful validation mock
  * @param overrides - Partial result to override defaults
  */
 function setupSuccessfulValidation(overrides = {}): void {
-  vi.mocked(core.runValidation).mockResolvedValue({
-    passed: true,
-    timestamp: new Date().toISOString(),
-    treeHash: 'abc123',
-    phases: [],
-    ...overrides,
-  });
+  vi.mocked(core.runValidation).mockResolvedValue({ ...PASSED_RUN, timestamp: new Date().toISOString(), ...overrides });
 }
 
 /**
@@ -220,136 +154,6 @@ function setupStderrSpy(): MockInstance {
 }
 
 /**
- * Setup all mocks needed for working directory behavior tests (Issue #129)
- * @param configDir - Project root directory (where config lives)
- * @param treeHash - Git tree hash to use
- * @param validationPassed - Whether validation should pass
- */
-function setupWorkingDirectoryMocks(
-  configDir: string,
-  treeHash: string,
-  validationPassed: boolean
-): void {
-  // Mock config loader to return config from project root
-  vi.mocked(configLoader.loadConfigWithDir).mockResolvedValue({
-    config: {
-      validation: {
-        phases: [
-          {
-            name: 'Test',
-            failFast: true,
-            steps: [
-              {
-                name: validationPassed ? 'Test Step' : 'Failing Step',
-                command: validationPassed ? 'echo test' : 'exit 1',
-              },
-            ],
-          },
-        ],
-      },
-    },
-    configDir,
-  });
-
-  // Mock git tree hash
-  vi.mocked(git.getGitTreeHash).mockResolvedValue({
-    hash: treeHash as any,
-  });
-
-  // Mock no cached result
-  vi.mocked(history.findCachedValidation).mockResolvedValue(null);
-
-  // Mock history recording
-  vi.mocked(history.checkWorktreeStability).mockResolvedValue({
-    stable: true,
-    treeHashBefore: treeHash as any,
-    treeHashAfter: treeHash as any,
-  });
-  vi.mocked(history.recordValidationHistory).mockResolvedValue({
-    recorded: true,
-    treeHash: treeHash as any,
-  });
-  vi.mocked(history.checkHistoryHealth).mockResolvedValue({
-    shouldWarn: false,
-    warningMessage: '',
-    totalNotes: 0,
-    oldNotesCount: 0,
-  });
-
-  // Mock lock functions
-  vi.mocked(pidLock.checkLock).mockResolvedValue(null);
-  vi.mocked(pidLock.acquireLock).mockResolvedValue({
-    acquired: true,
-    release: vi.fn(),
-    lockFile: join(normalizedTmpdir(), 'test.lock'),
-  });
-
-  // Mock runValidation
-  vi.mocked(core.runValidation).mockResolvedValue({
-    passed: validationPassed,
-    timestamp: '2025-10-23T00:00:00.000Z',
-    treeHash: treeHash as any,
-    phases: [],
-    ...(validationPassed ? {} : { failedStep: 'Failing Step' }),
-  });
-}
-
-/**
- * Parse command and expect it to exit with specific code
- * @param env - Commander test environment
- * @param args - Command arguments to parse
- * @param expectedExitCode - Expected exit code (default: 1)
- */
-async function parseCommandExpectingExit(
-  env: CommanderTestEnv,
-  args: string[],
-  expectedExitCode = 1
-): Promise<void> {
-  try {
-    await env.program.parseAsync(args, { from: 'user' });
-  } catch (err: unknown) {
-    if (err && typeof err === 'object' && 'exitCode' in err) {
-      expect(err.exitCode).toBe(expectedExitCode);
-    }
-  }
-}
-
-/**
- * Parse a command and require that it exited with the given code.
- *
- * Unlike {@link parseCommandExpectingExit}, a command that returns *without*
- * exiting fails the test rather than passing silently. Use this wherever the
- * exit code itself is the thing under test — a tolerant assertion there cannot
- * tell "exited 1" apart from "never exited at all", which is how a cached
- * failure came to exit 0 unnoticed.
- *
- * @param env - Commander test environment
- * @param args - Command arguments to parse
- * @param expectedExitCode - Exit code the command must produce
- */
-async function parseCommandRequiringExit(
-  env: CommanderTestEnv,
-  args: string[],
-  expectedExitCode: number
-): Promise<void> {
-  let observedExitCode: number | undefined;
-  try {
-    await env.program.parseAsync(args, { from: 'user' });
-  } catch (err: unknown) {
-    // Two shapes reach here: Commander's exitOverride error, and the
-    // process.exit spy from setupCommanderTest, which throws `process.exit(N)`.
-    if (err && typeof err === 'object' && 'exitCode' in err) {
-      observedExitCode = Number(err.exitCode);
-    } else if (err instanceof Error && /^process\.exit\((\d+)\)$/.test(err.message)) {
-      observedExitCode = Number(/^process\.exit\((\d+)\)$/.exec(err.message)?.[1]);
-    } else {
-      throw err;
-    }
-  }
-  expect(observedExitCode).toBe(expectedExitCode);
-}
-
-/**
  * Setup config loader with mock config
  * @param testDir - Test directory path
  * @param config - Config to return (defaults to createMockConfig())
@@ -385,146 +189,54 @@ async function parseCommand(env: CommanderTestEnv, args: string[]): Promise<numb
   }
 }
 
-/**
- * Find flakiness warning call in spy calls
- * @param warnSpy - Console.warn spy
- * @returns Warning call if found
- */
-function findFlakinessWarning(warnSpy: MockInstance): unknown[] | undefined {
-  return warnSpy.mock.calls.find((call: unknown[]) =>
-    typeof call[0] === 'string' && call[0].includes('Validation passed, but failed on previous run')
-  );
+/** Assert a console.error line that starts with a label and has the value beside it. */
+function expectConsoleErrorLabel(label: string): void {
+  expect(console.error).toHaveBeenCalledWith(expect.stringContaining(label), expect.anything());
 }
 
-/**
- * Find step by name in validation result steps
- * @param steps - Array of step results
- * @param name - Step name to find
- * @returns Step result if found
- */
-function findStepByName(steps: any[], name: string): any {
-  return steps.find(s => s.name === name);
-}
-
-/**
- * No-op function for mock implementations
- */
-function noOp(): void {
-  // Intentionally empty
-}
-
-/**
- * Execute validate command and assert that validation ran in the specified directory
- * @param env - Commander test environment
- * @param subdir - Subdirectory where command is invoked from
- * @param expectedCwd - Expected cwd during validation (usually configDir)
- * @param expectedExitCode - Expected exit code
- * @returns The captured cwd during validation
- */
-async function executeAndCaptureCwd(
-  env: CommanderTestEnv,
-  subdir: string,
-  expectedCwd: string,
-  expectedExitCode: number
-): Promise<string> {
-  let capturedCwd: string | null = null;
-
-  // Replace mock to capture cwd
+/** Run validate from `subdir`; returns the directory the runner ran in and what the command passed to process.exit. */
+async function runFrom(env: CommanderTestEnv, subdir: string, result: ValidationResult): Promise<{ ranIn: string | null; exited: unknown }> {
+  let ranIn: string | null = null;
   vi.mocked(core.runValidation).mockImplementation(async () => {
-    capturedCwd = process.cwd();
-    // Return result based on expected exit code
-    return {
-      passed: expectedExitCode === 0,
-      timestamp: '2025-10-23T00:00:00.000Z',
-      treeHash: 'test-tree-hash' as any,
-      phases: [],
-      ...(expectedExitCode === 0 ? {} : { failedStep: 'Failing Step' }),
-    };
+    ranIn = process.cwd();
+    return result;
   });
-
-  // Change to subdirectory
   process.chdir(subdir);
-
   validateCommand(env.program);
-  await parseCommandExpectingExit(env, ['validate'], expectedExitCode);
-
-  expect(capturedCwd).toBe(expectedCwd);
-  return capturedCwd!;
+  await parseCommand(env, ['validate']);
+  return { exited: vi.mocked(process.exit).mock.calls[0]?.[0], ranIn };
 }
 
 describe('validate command', () => {
   let testDir: string;
-  let originalCwd: string;
+  let repo: LedgerRepo;
   let env: CommanderTestEnv;
 
   beforeEach(() => {
     // Clear all mock calls from previous tests (prevents test pollution across test files)
     vi.clearAllMocks();
 
-    // Create temp directory for test files
-    testDir = join(normalizedTmpdir(), `vibe-validate-validate-test-${Date.now()}`);
-    if (!existsSync(testDir)) {
-      mkdirSyncReal(testDir, { recursive: true });
-    }
-
-    // Save original cwd and change to test directory
-    originalCwd = process.cwd();
-    process.chdir(testDir);
+    repo = setupLedgerRepo();
+    testDir = repo.dir;
 
     // Setup Commander test environment
     env = setupCommanderTest();
 
     // Reset mocks
     vi.mocked(core.runValidation).mockReset();
-    vi.mocked(configLoader.loadConfig).mockReset();
     vi.mocked(configLoader.loadConfigWithDir).mockReset();
-    vi.mocked(git.getGitTreeHash).mockReset();
-    vi.mocked(history.findCachedValidation).mockReset();
-    vi.mocked(history.checkWorktreeStability).mockReset();
-    vi.mocked(history.recordValidationHistory).mockReset();
-    vi.mocked(history.checkHistoryHealth).mockReset();
-    vi.mocked(history.readHistoryNote).mockReset();
     vi.mocked(pidLock.acquireLock).mockReset();
-    vi.mocked(pidLock.releaseLock).mockReset();
-    vi.mocked(pidLock.checkLock).mockReset();
-    vi.mocked(pidLock.waitForLock).mockReset();
     vi.mocked(projectId.detectProjectId).mockReset();
-
-    // Default getGitTreeHash to return a hash
-    vi.mocked(git.getGitTreeHash).mockResolvedValue({
-      hash: 'abc123def456' as any
-    });
 
     // Default lock mocks - lock acquired successfully
     vi.mocked(pidLock.acquireLock).mockResolvedValue({
       acquired: true,
-      lockFile: join(normalizedTmpdir(), 'test.lock'),
-    });
-    vi.mocked(pidLock.releaseLock).mockResolvedValue();
-    vi.mocked(pidLock.checkLock).mockResolvedValue(null);
-    vi.mocked(pidLock.waitForLock).mockResolvedValue({
-      timedOut: false,
+      isMine: () => true,
+      release: async () => {},
     });
 
     // Default project ID detection
     vi.mocked(projectId.detectProjectId).mockReturnValue('test-project');
-
-    // Default history mocks to no-op
-    vi.mocked(history.checkWorktreeStability).mockResolvedValue({
-      stable: true,
-      treeHashBefore: 'default' as any,
-      treeHashAfter: 'default' as any,
-    });
-    vi.mocked(history.recordValidationHistory).mockResolvedValue({
-      recorded: true,
-      treeHash: 'default' as any,
-    });
-    vi.mocked(history.checkHistoryHealth).mockResolvedValue({
-      totalNotes: 0,
-      oldNotesCount: 0,
-      shouldWarn: false,
-      warningMessage: '',
-    });
 
     // Clean up environment variables to prevent test pollution
     // (Tests may set VV_FORCE_EXECUTION, VV_CONTEXT, etc.)
@@ -537,17 +249,7 @@ describe('validate command', () => {
   afterEach(() => {
     env.cleanup();
 
-    // Restore cwd
-    process.chdir(originalCwd);
-
-    // Clean up test files
-    if (existsSync(testDir)) {
-      try {
-        rmSync(testDir, { recursive: true, force: true });
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
+    repo.cleanup();
 
     vi.restoreAllMocks();
   });
@@ -583,33 +285,6 @@ describe('validate command', () => {
     });
   });
 
-  describe('--retry-failed flag', () => {
-    beforeEach(() => {
-      setupMockConfig(testDir);
-      setupSuccessfulValidation();
-    });
-
-    it('should pass retryFailed flag to workflow when --retry-failed is used', async () => {
-      validateCommand(env.program);
-
-      const exitCode = await parseCommand(env, ['validate', '--retry-failed']);
-      expect(exitCode).toBe(0);
-
-      // Verify runValidation was called (we don't check the config here as that's tested in validate-workflow.test.ts)
-      expect(core.runValidation).toHaveBeenCalled();
-    });
-
-    it('should not set retryFailed when flag is not used', async () => {
-      validateCommand(env.program);
-
-      const exitCode = await parseCommand(env, ['validate']);
-      expect(exitCode).toBe(0);
-
-      // Verify runValidation was called without retry flag
-      expect(core.runValidation).toHaveBeenCalled();
-    });
-  });
-
   describe('no config file', () => {
     it('should exit with error when no config found', async () => {
       // Mock loadConfigWithDir to return null (no config found)
@@ -624,7 +299,7 @@ describe('validate command', () => {
 
       validateCommand(env.program);
 
-      await parseCommandExpectingExit(env, ['validate']);
+      expect(await parseCommand(env, ['validate'])).toBe(1);
 
       expectConsoleError('No configuration found');
     });
@@ -645,7 +320,7 @@ describe('validate command', () => {
 
       validateCommand(env.program);
 
-      await parseCommandExpectingExit(env, ['validate']);
+      expect(await parseCommand(env, ['validate'])).toBe(1);
 
       expect(loadConfigWithErrorsSpy).toHaveBeenCalled();
       expectConsoleError('Configuration is invalid');
@@ -666,7 +341,7 @@ describe('validate command', () => {
 
       validateCommand(env.program);
 
-      await parseCommandExpectingExit(env, ['validate']);
+      expect(await parseCommand(env, ['validate'])).toBe(1);
 
       expect(loadConfigWithErrorsSpy).toHaveBeenCalled();
       expectConsoleError('No configuration found');
@@ -723,10 +398,7 @@ describe('validate command', () => {
 
       const exitCode = await parseCommand(env, ['validate']);
       expect(exitCode).toBe(1);
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('View error details'),
-        expect.anything()
-      );
+      expectConsoleErrorLabel('View error details');
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining('🔄 To retry:'),
         expect.stringContaining('npm test')
@@ -813,78 +485,13 @@ describe('validate command', () => {
   });
 
   describe('--check flag', () => {
-    beforeEach(() => {
+    it('should report without running validation', async () => {
       setupMockConfig(testDir);
-    });
-
-    it('should not run validation when --check flag is used', async () => {
-      // Mock git tree hash
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with passing validation
-      const mockRun = createMockHistoryNote({ timestamp: new Date().toISOString(), duration: 1000 }).runs[0];
-      vi.mocked(history.findCachedValidation).mockResolvedValue(mockRun);
-
       validateCommand(env.program);
 
-      try {
-        await env.program.parseAsync(['validate', '--check'], { from: 'user' });
-      } catch (error: unknown) {
-        // Commander.js throws on exitOverride - verify it's the expected error
-        expect(error).toBeDefined();
-        // Expected exit from checkValidationStatus
-      }
-
-      // Verify runValidation was NOT called
+      expect(await parseCommand(env, ['validate', '--check'])).toBe(2);
       expect(core.runValidation).not.toHaveBeenCalled();
-    });
-
-    it('should exit with code 2 when no validation history exists', async () => {
-      // Mock git tree hash
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with no history
-      vi.mocked(history.findCachedValidation).mockResolvedValue(null);
-
-      validateCommand(env.program);
-
-      await parseCommandExpectingExit(env, ['validate', '--check'], 2);
-
-      expectConsoleLog('No validation history for current working tree');
-      expect(core.runValidation).not.toHaveBeenCalled();
-    });
-
-    it('should output YAML when --check and --yaml flags are used together', async () => {
-      // Mock git tree hash
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with passing validation
-      const mockRun = createMockHistoryNote().runs[0];
-      vi.mocked(history.findCachedValidation).mockResolvedValue(mockRun);
-
-      // Spy on process.stdout.write to capture YAML output
-      vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-
-      validateCommand(env.program);
-
-      await parseCommandExpectingExit(env, ['validate', '--check', '--yaml'], 0);
-
-      // Verify runValidation was NOT called (using --check flag)
-      expect(core.runValidation).not.toHaveBeenCalled();
-
-      // Verify YAML separator and content were written to stdout
-      expect(process.stdout.write).toHaveBeenCalledWith('---\n');
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('passed: true'));
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('timestamp:'));
-
-      // Verify console.log was NOT called (YAML mode should only use stdout)
-      expect(console.log).not.toHaveBeenCalled();
+      expectConsoleLog('NOT VERIFIED suite=default');
     });
   });
 
@@ -945,271 +552,6 @@ describe('validate command', () => {
       );
     });
 
-    it('should display cached validation with tree hash and phase/step counts in human-readable mode', async () => {
-      setupMockConfig(testDir);
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with passing validation (cached result with phases)
-      const mockRun = createMockHistoryNote({
-        phases: [
-          {
-            name: 'Pre-Qualification',
-            durationSecs: 2.5,
-            passed: true,
-            steps: [
-              { name: 'TypeScript', passed: true, durationSecs: 1.2 },
-              { name: 'ESLint', passed: true, durationSecs: 1.3 }
-            ]
-          },
-          {
-            name: 'Testing',
-            durationSecs: 2.5,
-            passed: true,
-            steps: [
-              { name: 'Unit Tests', passed: true, durationSecs: 2.5 }
-            ]
-          }
-        ]
-      }).runs[0];
-      vi.mocked(history.findCachedValidation).mockResolvedValue(mockRun);
-
-      validateCommand(env.program);
-
-      // Cache hit should prevent runValidation from being called
-      await env.program.parseAsync(['validate'], { from: 'user' });
-
-      // Verify cache check happened first
-      expect(git.getGitTreeHash).toHaveBeenCalled();
-      expect(history.findCachedValidation).toHaveBeenCalled();
-
-      // Main assertion: runValidation should NOT be called when cache hits
-      expect(core.runValidation).not.toHaveBeenCalled();
-
-      // Verify human-readable output includes all required fields
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Validation passed for this code')
-      );
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Tree hash: abc123def456')
-      );
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Validated: 2025-10-22T00:00:00.000Z on branch main')
-      );
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Phases: 2, Steps: 3 (5.0s)')
-      );
-    });
-
-    it('should display cached failure result with tree hash and details in human-readable mode', async () => {
-      setupMockConfig(testDir, createMockConfig({
-        validation: {
-          phases: [{
-            name: 'Test Phase',
-            parallel: true,
-            steps: [{ name: 'Test Step', command: 'npm test' }]
-          }]
-        }
-      }));
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with failing validation (cached failure)
-      const mockRun = createMockHistoryNote({
-        passed: false,
-        failedStep: 'Test Step',
-        phases: [
-          {
-            name: 'Test Phase',
-            durationSecs: 5,
-            passed: false,
-            steps: [
-              { name: 'Test Step', passed: false, durationSecs: 5 }
-            ]
-          }
-        ]
-      }).runs[0];
-      vi.mocked(history.findCachedValidation).mockResolvedValue(mockRun);
-
-      validateCommand(env.program);
-
-      await parseCommandExpectingExit(env, ['validate']);
-
-      // Verify cache check happened first
-      expect(git.getGitTreeHash).toHaveBeenCalled();
-      expect(history.findCachedValidation).toHaveBeenCalled();
-
-      // runValidation should NOT be called when cache hits (even for failures)
-      expect(core.runValidation).not.toHaveBeenCalled();
-
-      // Verify human-readable output shows cached failure
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Validation failed for this code')
-      );
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Tree hash: abc123def456')
-      );
-      // A replayed failure must say so - it was not re-run (issue #169)
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Replayed from 2025-10-22T00:00:00.000Z on branch main (not re-run just now)')
-      );
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('Phases: 1, Steps: 1 (5.0s)')
-      );
-      // ...and must carry the same actionable footer a fresh failure gets
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('View error details'),
-        expect.anything()
-      );
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('validate --force')
-      );
-    });
-
-    it('should exit 1 when replaying a cached failure', async () => {
-      // A replayed failure is still a failure. `vv validate && git push` must
-      // not treat a stored failure as success just because it came from a note.
-      setupMockConfig(testDir);
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-      vi.mocked(history.findCachedValidation).mockResolvedValue(
-        createMockHistoryNote({ passed: false, failedStep: 'Test Step' }).runs[0]
-      );
-
-      validateCommand(env.program);
-
-      await parseCommandRequiringExit(env, ['validate'], 1);
-
-      expect(core.runValidation).not.toHaveBeenCalled();
-    });
-
-    it('should not exit non-zero when replaying a cached pass', async () => {
-      // The counterpart direction: a cached pass must stay a success, so the
-      // exit-code fix above cannot be satisfied by simply always exiting 1.
-      setupMockConfig(testDir);
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-      vi.mocked(history.findCachedValidation).mockResolvedValue(
-        createMockHistoryNote({ passed: true }).runs[0]
-      );
-
-      validateCommand(env.program);
-
-      // Returns normally; Commander exits 0 on its own.
-      await env.program.parseAsync(['validate'], { from: 'user' });
-
-      expect(core.runValidation).not.toHaveBeenCalled();
-    });
-
-    it('should display cached validation result', async () => {
-      setupMockConfig(testDir, createMockConfig({
-        validation: {
-          phases: [{
-            name: 'Test Phase',
-            parallel: true,
-            steps: [{ name: 'Test Step', command: 'npm test' }]
-          }]
-        }
-      }));
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with passing run
-      const passedRun = createFlakyHistoryNote().runs[2]; // Most recent run (run-3, passed)
-      vi.mocked(history.findCachedValidation).mockResolvedValue(passedRun);
-
-      // Spy on console.log
-      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-
-      validateCommand(env.program);
-
-      await env.program.parseAsync(['validate'], { from: 'user' });
-
-      // Should display passed validation
-      expectConsoleLog('Validation passed for this code');
-
-      logSpy.mockRestore();
-    });
-
-    it('should output YAML to stdout when validation is cached and --yaml flag is set', async () => {
-      setupMockConfig(testDir);
-      setupStdoutSpy();
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with passing validation (cached result)
-      const mockRun = createMockHistoryNote().runs[0];
-      vi.mocked(history.findCachedValidation).mockResolvedValue(mockRun);
-
-      validateCommand(env.program);
-
-      // Cache hit should prevent runValidation from being called
-      await env.program.parseAsync(['validate', '--yaml'], { from: 'user' });
-
-      // Verify cache check happened first
-      expect(git.getGitTreeHash).toHaveBeenCalled();
-      expect(history.findCachedValidation).toHaveBeenCalled();
-
-      // Main assertion: runValidation should NOT be called when cache hits
-      expect(core.runValidation).not.toHaveBeenCalled();
-
-      // Verify YAML separator and cached result were written to stdout
-      expect(process.stdout.write).toHaveBeenCalledWith('---\n');
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('passed: true'));
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('treeHash:'));
-
-      // Verify console.log was NOT called (YAML mode should only use stdout)
-      expect(console.log).not.toHaveBeenCalled();
-    });
-
-    it('should output YAML to stdout when cached failure and --yaml flag is set', async () => {
-      setupMockConfig(testDir, createMockConfig({
-        validation: {
-          phases: [{
-            name: 'Test Phase',
-            parallel: true,
-            steps: [{ name: 'Test Step', command: 'npm test' }]
-          }]
-        }
-      }));
-      setupStdoutSpy();
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: 'abc123def456' as any
-      });
-
-      // Mock findCachedValidation with failing validation (cached failure)
-      const mockRun = createMockHistoryNote({
-        passed: false,
-        failedStep: 'Test Step'
-      }).runs[0];
-      vi.mocked(history.findCachedValidation).mockResolvedValue(mockRun);
-
-      validateCommand(env.program);
-
-      await parseCommandExpectingExit(env, ['validate', '--yaml']);
-
-      // Verify cache check happened first
-      expect(git.getGitTreeHash).toHaveBeenCalled();
-      expect(history.findCachedValidation).toHaveBeenCalled();
-
-      // runValidation should NOT be called when cache hits
-      expect(core.runValidation).not.toHaveBeenCalled();
-
-      // Verify YAML separator and cached failure were written to stdout
-      expect(process.stdout.write).toHaveBeenCalledWith('---\n');
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('passed: false'));
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('treeHash:'));
-      expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('failedStep:'));
-
-      // Verify console.log was NOT called (YAML mode should only use stdout)
-      expect(console.log).not.toHaveBeenCalled();
-    });
   });
 
   describe('auto-YAML output on failure', () => {
@@ -1223,6 +565,24 @@ describe('validate command', () => {
           }]
         }
       }));
+    });
+
+    it('--wait-timeout 0 tries the lock once, then runs without it', async () => {
+      vi.mocked(pidLock.acquireLock).mockResolvedValue({ acquired: false });
+      setupSuccessfulValidation({ timestamp: '2025-11-24T00:00:00.000Z' });
+      validateCommand(env.program);
+
+      expect(await parseCommand(env, ['validate', '--wait-timeout', '0'])).toBe(0);
+      expect(pidLock.acquireLock).toHaveBeenCalledTimes(1);
+      expect(core.runValidation).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['-1', '1.5', '10s', 'soon', ''])('refuses --wait-timeout %j', async (value) => {
+      setupSuccessfulValidation({ timestamp: '2025-11-24T00:00:00.000Z' });
+      validateCommand(env.program);
+
+      expect(await parseCommand(env, ['validate', '--wait-timeout', value])).toBe(1);
+      expect(core.runValidation).not.toHaveBeenCalled();
     });
 
     it('should auto-output YAML to stderr on validation failure (without --yaml flag)', async () => {
@@ -1248,10 +608,7 @@ describe('validate command', () => {
 
       const exitCode = await parseCommand(env, ['validate']);
       expect(exitCode).toBe(1);
-      expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('View error details'),
-        expect.anything()
-      );
+      expectConsoleErrorLabel('View error details');
 
       const stderrCalls = stderrSpy.mock.calls.map(call => call[0]).join('');
       expect(stderrCalls).toContain('---\n');
@@ -1293,559 +650,20 @@ describe('validate command', () => {
     });
   });
 
-  describe('worktree stability', () => {
-    beforeEach(() => {
-      setupMockConfig(testDir);
-    });
-
-    it('should warn and skip history recording when worktree changes during validation', async () => {
-      const treeHashBefore = 'abc123def456' as TreeHash;
-      const treeHashAfter = 'def456abc123' as TreeHash;
-
-      // Mock git tree hash
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: treeHashBefore,
-      });
-
-      // Mock worktree stability - unstable (changed during validation)
-      vi.mocked(history.checkWorktreeStability).mockResolvedValue({
-        stable: false,
-        treeHashBefore: treeHashBefore,
-        treeHashAfter: treeHashAfter,
-      });
-
-      // Mock successful validation
-      vi.mocked(core.runValidation).mockResolvedValue({
-        passed: true,
-        timestamp: '2025-10-23T00:00:00.000Z',
-        treeHash: treeHashBefore,
-        phases: [],
-      });
-
-      // Spy on console.warn to verify warning message
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      validateCommand(env.program);
-
-      await parseCommandExpectingExit(env, ['validate'], 0);
-
-      // Verify warning was displayed
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('⚠️  Worktree changed during validation')
-      );
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Before: abc123def456')
-      );
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('After:  def456abc123')
-      );
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Results valid but history not recorded (unstable state)')
-      );
-
-      // Verify validation ran successfully
-      expect(core.runValidation).toHaveBeenCalled();
-
-      warnSpy.mockRestore();
-    });
-
-    it('should record history when worktree remains stable', async () => {
-      const treeHash = 'abc123def456' as TreeHash;
-
-      // Mock git tree hash
-      vi.mocked(git.getGitTreeHash).mockResolvedValue({
-        hash: treeHash,
-      });
-
-      // Mock worktree stability - stable (unchanged during validation)
-      vi.mocked(history.checkWorktreeStability).mockResolvedValue({
-        stable: true,
-        treeHashBefore: treeHash,
-        treeHashAfter: treeHash,
-      });
-
-      // Mock successful validation
-      vi.mocked(core.runValidation).mockResolvedValue({
-        passed: true,
-        timestamp: '2025-10-23T00:00:00.000Z',
-        treeHash: treeHash,
-        phases: [],
-      });
-
-      // Spy on console.warn to verify NO warning message
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      validateCommand(env.program);
-
-      await parseCommandExpectingExit(env, ['validate'], 0);
-
-      // Verify NO worktree change warning
-      expect(warnSpy).not.toHaveBeenCalledWith(
-        expect.stringContaining('⚠️  Worktree changed during validation')
-      );
-
-      // Verify validation ran successfully
-      expect(core.runValidation).toHaveBeenCalled();
-
-      warnSpy.mockRestore();
-    });
-  });
-
   describe('working directory behavior (Issue #129)', () => {
-    it('should execute validation steps in project root when invoked from subdirectory', async () => {
-      // Issue #129: Commands should run in project root (where config lives),
-      // not in process.cwd() where the user happens to be
-
+    // Commands run where the config lives, not in the user's current directory
+    it.each([
+      ['passes', PASSED_RUN, 0],
+      ['fails', { ...PASSED_RUN, passed: false, failedStep: 'Test Step' }, 1],
+    ])('should run in the project root and return to the subdirectory when validation %s', async (_name, result, expected) => {
       const configDir = join(testDir, 'project-root');
       const subdir = join(configDir, 'packages', 'foo');
-
-      // Create directory structure
-      mkdirSyncReal(configDir, { recursive: true });
       mkdirSyncReal(subdir, { recursive: true });
-
-      // Setup all mocks for working directory test
-      setupWorkingDirectoryMocks(configDir, 'test-tree-hash-129', true);
-
-      // Execute command and verify cwd was changed to configDir during validation
-      await executeAndCaptureCwd(env, subdir, configDir, 0);
-    });
-
-    it('should restore original directory after validation completes', async () => {
-      const configDir = join(testDir, 'project-root');
-      const subdir = join(configDir, 'packages', 'foo');
-
-      mkdirSyncReal(configDir, { recursive: true });
-      mkdirSyncReal(subdir, { recursive: true });
-
-      setupWorkingDirectoryMocks(configDir, 'test-tree-hash-restore', true);
-
-      // Change to subdirectory before validation
-      process.chdir(subdir);
-      const originalCwd = process.cwd();
-
-      validateCommand(env.program);
-      await parseCommandExpectingExit(env, ['validate'], 0);
-
-      // CRITICAL: After validation completes, we should be back in the subdirectory
-      expect(process.cwd()).toBe(originalCwd);
-    });
-
-    it('should restore original directory even when validation fails', async () => {
-      const configDir = join(testDir, 'project-root');
-      const subdir = join(configDir, 'packages', 'foo');
-
-      mkdirSyncReal(configDir, { recursive: true });
-      mkdirSyncReal(subdir, { recursive: true });
-
-      setupWorkingDirectoryMocks(configDir, 'test-tree-hash-error', false);
-
-      // Change to subdirectory before validation
-      process.chdir(subdir);
-      const originalCwd = process.cwd();
-
-      validateCommand(env.program);
-      await parseCommandExpectingExit(env, ['validate'], 1); // Expect exit code 1 for failure
-
-      // CRITICAL: Even on failure, we should be back in the subdirectory
-      expect(process.cwd()).toBe(originalCwd);
-    });
-  });
-
-  describe('--retry-failed integration tests', () => {
-    describe('retry workflow - failed then passed scenario', () => {
-      it('should re-execute failed steps and use cache for passed steps', async () => {
-        // Scenario: Run validation (some steps fail), then run with --retry-failed
-        // Expected: Passed steps marked isCachedResult: true, failed steps re-executed
-
-        setupMockConfig(testDir, createMockConfig({
-          validation: {
-            phases: [{
-              name: 'Test Phase',
-              parallel: false,
-              steps: [
-                { name: 'Quick Step', command: 'echo quick' },
-                { name: 'Failing Step', command: 'exit 1' }
-              ]
-            }]
-          }
-        }));
-
-        // First run: Failing Step fails
-        const firstRunResult = {
-          passed: false,
-          timestamp: '2026-02-12T10:00:00Z',
-          treeHash: 'abc123def456' as any,
-          failedStep: 'Failing Step',
-          phases: [{
-            name: 'Test Phase',
-            passed: false,
-            durationSecs: 7.5,
-            steps: [
-              {
-                name: 'Quick Step',
-                command: 'echo quick',
-                passed: true,
-                exitCode: 0,
-                durationSecs: 2.5,
-              },
-              {
-                name: 'Failing Step',
-                command: 'exit 1',
-                passed: false,
-                exitCode: 1,
-                durationSecs: 5,
-              }
-            ]
-          }]
-        };
-
-        // Setup mock for retry: return previous run
-        const previousRun = {
-          id: 'run-1',
-          timestamp: '2026-02-12T10:00:00Z',
-          duration: 7500,
-          passed: false,
-          branch: 'main',
-          headCommit: 'commit123',
-          uncommittedChanges: false,
-          result: firstRunResult,
-        };
-
-        // First call: cache check returns null
-        // Second call: retry check returns previous failed run
-        vi.mocked(history.findCachedValidation)
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce(previousRun);
-
-        // Second run: All steps pass (Failing Step fixed)
-        const secondRunResult = {
-          passed: true,
-          timestamp: '2026-02-12T10:05:00Z',
-          treeHash: 'abc123def456' as any,
-          phases: [{
-            name: 'Test Phase',
-            passed: true,
-            durationSecs: 5.5,
-            steps: [
-              {
-                name: 'Quick Step',
-                command: 'echo quick',
-                passed: true,
-                exitCode: 0,
-                durationSecs: 2.5,
-                isCachedResult: true, // CRITICAL: Step used cache
-              },
-              {
-                name: 'Failing Step',
-                command: 'exit 1',
-                passed: true,
-                exitCode: 0,
-                durationSecs: 3, // Different duration (re-executed)
-              }
-            ]
-          }]
-        };
-
-        vi.mocked(core.runValidation).mockResolvedValue(secondRunResult);
-
-        validateCommand(env.program);
-        const exitCode = await parseCommand(env, ['validate', '--retry-failed']);
-
-        expect(exitCode).toBe(0);
-
-        // Verify previousRun was passed to runner
-        expect(core.runValidation).toHaveBeenCalledWith(
-          expect.objectContaining({
-            previousRun: previousRun,
-          })
-        );
-
-        // Verify result shows cached step
-        const quickStep = findStepByName(secondRunResult.phases[0].steps, 'Quick Step');
-        expect(quickStep?.isCachedResult).toBe(true);
-        expect(quickStep?.durationSecs).toBe(2.5); // Original duration preserved
-
-        // Verify failed step was re-executed (no cache marker)
-        const failingStep = findStepByName(secondRunResult.phases[0].steps, 'Failing Step');
-        expect(failingStep?.isCachedResult).toBeUndefined();
-        expect(failingStep?.durationSecs).toBe(3); // New duration
-      });
-    });
-
-    describe('flakiness detection - failed then passed', () => {
-      it('should display flakiness warning when retry passes after previous failure', async () => {
-        // Scenario: Validation fails, then passes on retry (simulates flaky test)
-        // Expected: Flakiness warning displayed
-
-        setupMockConfig(testDir);
-
-        // Mock failed run in history
-        const failedRun = {
-          id: 'run-1',
-          timestamp: '2026-02-12T10:00:00Z',
-          duration: 5000,
-          passed: false,
-          branch: 'main',
-          headCommit: 'commit123',
-          uncommittedChanges: false,
-          result: {
-            passed: false,
-            timestamp: '2026-02-12T10:00:00Z',
-            treeHash: 'abc123def456' as any,
-            failedStep: 'Test Step',
-            phases: [{
-              name: 'Test Phase',
-              passed: false,
-              durationSecs: 5,
-              steps: [{
-                name: 'Test Step',
-                command: 'npm test',
-                passed: false,
-                exitCode: 1,
-                durationSecs: 5,
-              }]
-            }]
-          }
-        };
-
-        // Mock history note for flakiness detection
-        const historyNote = {
-          treeHash: 'abc123def456' as any,
-          runs: [failedRun]
-        };
-
-        // Setup mocks
-        vi.mocked(history.findCachedValidation)
-          .mockResolvedValueOnce(null) // Cache check
-          .mockResolvedValueOnce(failedRun); // Retry check
-
-        vi.mocked(history.readHistoryNote).mockResolvedValue(historyNote);
-
-        // Validation passes this time
-        vi.mocked(core.runValidation).mockResolvedValue({
-          passed: true,
-          timestamp: '2026-02-12T10:05:00Z',
-          treeHash: 'abc123def456' as any,
-          phases: [{
-            name: 'Test Phase',
-            passed: true,
-            durationSecs: 4,
-            steps: [{
-              name: 'Test Step',
-              command: 'npm test',
-              passed: true,
-              exitCode: 0,
-              durationSecs: 4,
-            }]
-          }]
-        });
-
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(noOp);
-
-        validateCommand(env.program);
-        const exitCode = await parseCommand(env, ['validate', '--retry-failed']);
-
-        expect(exitCode).toBe(0);
-
-        // Verify flakiness warning was displayed
-        expect(warnSpy).toHaveBeenCalled();
-        const warningCall = findFlakinessWarning(warnSpy);
-        expect(warningCall).toBeDefined();
-        expect(warningCall![0]).toContain('Test Step');
-        expect(warningCall![0]).toContain('2026-02-12T10:00:00Z');
-
-        warnSpy.mockRestore();
-      });
-
-      it('should not display flakiness warning when validation fails', async () => {
-        setupMockConfig(testDir);
-
-        // First run failed
-        const failedRun = {
-          id: 'run-1',
-          timestamp: '2026-02-12T10:00:00Z',
-          duration: 5000,
-          passed: false,
-          branch: 'main',
-          headCommit: 'commit123',
-          uncommittedChanges: false,
-          result: {
-            passed: false,
-            timestamp: '2026-02-12T10:00:00Z',
-            treeHash: 'abc123def456' as any,
-            failedStep: 'Test Step',
-            phases: []
-          }
-        };
-
-        vi.mocked(history.findCachedValidation)
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce(failedRun);
-
-        // Validation still fails
-        vi.mocked(core.runValidation).mockResolvedValue({
-          passed: false,
-          timestamp: '2026-02-12T10:05:00Z',
-          treeHash: 'abc123def456' as any,
-          failedStep: 'Test Step',
-          phases: []
-        });
-
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(noOp);
-
-        validateCommand(env.program);
-        const exitCode = await parseCommand(env, ['validate', '--retry-failed']);
-
-        expect(exitCode).toBe(1);
-
-        // Verify NO flakiness warning (validation failed again)
-        const warningCall = findFlakinessWarning(warnSpy);
-        expect(warningCall).toBeUndefined();
-
-        warnSpy.mockRestore();
-      });
-    });
-
-    describe('no previous validation scenario', () => {
-      it('should show error message and run full validation when no previous validation exists', async () => {
-        setupMockConfig(testDir);
-
-        // No cached validation
-        vi.mocked(history.findCachedValidation).mockResolvedValue(null);
-
-        // Validation runs and passes
-        vi.mocked(core.runValidation).mockResolvedValue({
-          passed: true,
-          timestamp: '2026-02-12T10:00:00Z',
-          treeHash: 'abc123def456' as any,
-          phases: []
-        });
-
-        const errorSpy = vi.spyOn(console, 'error').mockImplementation(noOp);
-
-        validateCommand(env.program);
-        const exitCode = await parseCommand(env, ['validate', '--retry-failed']);
-
-        expect(exitCode).toBe(0);
-
-        // Verify error message about no previous validation
-        expect(errorSpy).toHaveBeenCalledWith(
-          expect.stringContaining('No failed validation found')
-        );
-        expect(errorSpy).toHaveBeenCalledWith(
-          expect.stringContaining('abc123def456')
-        );
-
-        // Verify full validation ran (without previousRun)
-        expect(core.runValidation).toHaveBeenCalledWith(
-          expect.objectContaining({
-            previousRun: undefined,
-          })
-        );
-
-        errorSpy.mockRestore();
-      });
-
-      it('should show error message when previous validation passed', async () => {
-        setupMockConfig(testDir);
-
-        // Previous validation passed
-        const passedRun = {
-          id: 'run-1',
-          timestamp: '2026-02-12T10:00:00Z',
-          duration: 5000,
-          passed: true,
-          branch: 'main',
-          headCommit: 'commit123',
-          uncommittedChanges: false,
-          result: {
-            passed: true,
-            timestamp: '2026-02-12T10:00:00Z',
-            treeHash: 'abc123def456' as any,
-            phases: []
-          }
-        };
-
-        vi.mocked(history.findCachedValidation)
-          .mockResolvedValueOnce(null) // Cache check
-          .mockResolvedValueOnce(passedRun); // Retry check
-
-        vi.mocked(core.runValidation).mockResolvedValue({
-          passed: true,
-          timestamp: '2026-02-12T10:05:00Z',
-          treeHash: 'abc123def456' as any,
-          phases: []
-        });
-
-        const errorSpy = vi.spyOn(console, 'error').mockImplementation(noOp);
-
-        validateCommand(env.program);
-        const exitCode = await parseCommand(env, ['validate', '--retry-failed']);
-
-        expect(exitCode).toBe(0);
-
-        // Verify message about previous validation passing
-        expect(errorSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Previous validation passed')
-        );
-
-        // Verify full validation ran
-        expect(core.runValidation).toHaveBeenCalledWith(
-          expect.objectContaining({
-            previousRun: undefined,
-          })
-        );
-
-        errorSpy.mockRestore();
-      });
-    });
-
-    describe('force flag with retry-failed', () => {
-      it('should ignore retry logic when --force is used with --retry-failed', async () => {
-        setupMockConfig(testDir);
-
-        // Mock a failed previous run (should be ignored due to --force)
-        const failedRun = {
-          id: 'run-1',
-          timestamp: '2026-02-12T10:00:00Z',
-          duration: 5000,
-          passed: false,
-          branch: 'main',
-          headCommit: 'commit123',
-          uncommittedChanges: false,
-          result: {
-            passed: false,
-            timestamp: '2026-02-12T10:00:00Z',
-            treeHash: 'abc123def456' as any,
-            failedStep: 'Test Step',
-            phases: []
-          }
-        };
-
-        vi.mocked(history.findCachedValidation).mockResolvedValue(failedRun);
-
-        vi.mocked(core.runValidation).mockResolvedValue({
-          passed: true,
-          timestamp: '2026-02-12T10:05:00Z',
-          treeHash: 'abc123def456' as any,
-          phases: []
-        });
-
-        validateCommand(env.program);
-        const exitCode = await parseCommand(env, ['validate', '--retry-failed', '--force']);
-
-        expect(exitCode).toBe(0);
-
-        // Verify findCachedValidation was NOT called (--force skips cache entirely)
-        expect(history.findCachedValidation).not.toHaveBeenCalled();
-
-        // Verify validation ran without previousRun
-        expect(core.runValidation).toHaveBeenCalledWith(
-          expect.objectContaining({
-            previousRun: undefined,
-          })
-        );
-      });
+      writeFileSync(join(configDir, CONFIG_FILE), '');
+      setupMockConfig(configDir);
+
+      expect(await runFrom(env, subdir, result)).toEqual({ exited: expected, ranIn: configDir });
+      expect(process.cwd()).toBe(subdir);
     });
   });
 });

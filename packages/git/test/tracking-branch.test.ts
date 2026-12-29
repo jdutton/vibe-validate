@@ -23,22 +23,13 @@ vi.mock('../src/git-executor.js', () => ({
   executeGitCommand: vi.fn(),
 }));
 
-const UPSTREAM_OK = {
-  success: true,
-  stdout: 'origin/fix-issue-X\n',
-  stderr: '',
-  exitCode: 0,
-};
-
 function mockDivergence(aheadBehind: string): void {
-  vi.mocked(gitExecutor.executeGitCommand)
-    .mockReturnValueOnce(UPSTREAM_OK)
-    .mockReturnValueOnce({
-      success: true,
-      stdout: `${aheadBehind}\n`,
-      stderr: '',
-      exitCode: 0,
-    });
+  vi.mocked(gitExecutor.executeGitCommand).mockReturnValueOnce({
+    success: true,
+    stdout: `${aheadBehind}\n`,
+    stderr: '',
+    exitCode: 0,
+  });
 }
 
 describe('getTrackingDivergence', () => {
@@ -57,10 +48,6 @@ describe('getTrackingDivergence', () => {
     const result = getTrackingDivergence();
 
     expect(result).toBeNull();
-    expect(gitExecutor.executeGitCommand).toHaveBeenCalledWith(
-      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-      expect.any(Object)
-    );
   });
 
   it('should return {ahead: 0, behind: 0} when branch is up to date', () => {
@@ -69,8 +56,7 @@ describe('getTrackingDivergence', () => {
     const result = getTrackingDivergence();
 
     expect(result).toEqual({ ahead: 0, behind: 0 });
-    expect(gitExecutor.executeGitCommand).toHaveBeenNthCalledWith(
-      2,
+    expect(gitExecutor.executeGitCommand).toHaveBeenCalledWith(
       ['rev-list', '--left-right', '--count', 'HEAD...@{u}'],
       expect.any(Object)
     );
@@ -104,19 +90,7 @@ describe('getTrackingDivergence', () => {
   });
 
   it('should handle whitespace in git output', () => {
-    vi.mocked(gitExecutor.executeGitCommand)
-      .mockReturnValueOnce({
-        success: true,
-        stdout: '  origin/fix-issue-X  \n\n',
-        stderr: '',
-        exitCode: 0,
-      })
-      .mockReturnValueOnce({
-        success: true,
-        stdout: '  4\t7  \n',
-        stderr: '',
-        exitCode: 0,
-      });
+    mockDivergence('  4\t7  ');
 
     const result = getTrackingDivergence();
 
@@ -130,21 +104,6 @@ describe('getTrackingDivergence', () => {
       stderr: 'Not a git repository',
       exitCode: 128,
     });
-
-    const result = getTrackingDivergence();
-
-    expect(result).toBeNull();
-  });
-
-  it('should return null when divergence command fails after upstream lookup succeeds', () => {
-    vi.mocked(gitExecutor.executeGitCommand)
-      .mockReturnValueOnce(UPSTREAM_OK)
-      .mockReturnValueOnce({
-        success: false,
-        stdout: '',
-        stderr: 'fatal: bad revision',
-        exitCode: 128,
-      });
 
     const result = getTrackingDivergence();
 
@@ -170,10 +129,10 @@ function mockUpstreamConfig(
   mergeRef?: string
 ): void {
   const ok = (stdout: string) => ({ success: true, stdout, stderr: '', exitCode: 0 });
-  const fail = { success: false, stdout: '', stderr: 'error', exitCode: 1 };
+  const fail = { success: false, stdout: '', stderr: 'error', exitCode: 128 };
 
   vi.mocked(gitExecutor.executeGitCommand)
-    .mockReturnValueOnce(currentBranch === null ? fail : ok(`${currentBranch}\n`))
+    .mockReturnValueOnce(currentBranch === null ? fail : ok(`refs/heads/${currentBranch}`))
     .mockReturnValueOnce(remote === undefined ? fail : ok(`${remote}\n`))
     .mockReturnValueOnce(mergeRef === undefined ? fail : ok(`${mergeRef}\n`));
 }
@@ -205,9 +164,10 @@ describe('getUpstreamRef', () => {
   });
 
   it('should return null on detached HEAD', () => {
-    mockUpstreamConfig('HEAD');
+    vi.mocked(gitExecutor.executeGitCommand).mockReturnValueOnce({ success: false, stdout: '', stderr: '', exitCode: 1 });
 
     expect(getUpstreamRef()).toBeNull();
+    expect(gitExecutor.executeGitCommand).toHaveBeenCalledTimes(1);
   });
 
   it('should return null when no upstream is configured', () => {

@@ -10,6 +10,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { DEFAULT_SUITE } from '@vibe-validate/config';
+
 /**
  * Supported package managers
  */
@@ -123,14 +125,18 @@ export function getBuildCommand(packageManager: PackageManager): string {
 
 /**
  * Get validate command for package manager
+ *
+ * @param suite - Suite to pass on to vv; only npm needs `--` before it
  */
-export function getValidateCommand(packageManager: PackageManager): string {
+export function getValidateCommand(packageManager: PackageManager, suite: string = DEFAULT_SUITE): string {
+  const args = suite === DEFAULT_SUITE ? '' : ` --suite ${suite}`;
+  const npmArgs = args && ` --${args}`;
   switch (packageManager) {
-    case 'bun': return 'bun run validate';
-    case 'pnpm': return 'pnpm validate';
-    case 'yarn': return 'yarn run validate';
-    case 'npm': return 'npm run validate';
-    default: return 'npm run validate';
+    case 'bun': return `bun run validate${args}`;
+    case 'pnpm': return `pnpm validate${args}`;
+    case 'yarn': return `yarn run validate${args}`;
+    case 'npm':
+    default: return `npm run validate${npmArgs}`;
   }
 }
 

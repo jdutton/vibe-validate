@@ -5,43 +5,56 @@
  * This is the recommended workflow before committing code.
  */
 
+import { relative, sep } from 'node:path';
+
 import {
   getRemoteBranch,
   getRemoteOrigin,
   getMainBranch,
   DEFAULT_SYNC_GUARD_MODE,
-  type SyncGuardMode
+  DEFAULT_SUITE,
+  selectPhases,
+  type SyncGuardMode,
+  type VibeValidateConfig
 } from '@vibe-validate/config';
+import type { ValidationResult } from '@vibe-validate/core';
 import {
   checkBranchSync,
+  compareWithCommit,
   fetchRemoteRefs,
-  getPartiallyStagedFiles,
   getTrackingDivergence,
   getUpstreamRef,
   getGitTreeHash,
-  isMergeInProgress,
-  isRebaseInProgress,
+  operationsInProgress,
+  readCommit,
   refKey,
+  type Commit,
   type RemoteRef
 } from '@vibe-validate/git';
-import { isToolAvailable } from '@vibe-validate/utils';
+import { normalizePath, quoteName } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
-import { getCommandName } from '../utils/command-name.js';
+import { reportUnusableConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
+import { detectContext } from '../utils/context-detector.js';
+import { messageOf } from '../utils/ledger-answer.js';
 import { createPerfTimer } from '../utils/logger.js';
+import { inProjectDir } from '../utils/project-dir.js';
+import { loadProjectOrExit } from '../utils/requested-project.js';
 import {
   selectToolsToRun,
   runSecretScan,
   showPerformanceWarning,
-  showSecretsDetectedError,
+  showScanFailure,
   formatToolName,
-  hasGitleaksConfig,
+  findGitleaksConfig,
   type SecretScanningTool,
 } from '../utils/secret-scanning.js';
+import { addSuiteOption, rejectTrailingSuite, resolveSuiteOrExit } from '../utils/suite-option.js';
 import { runValidateWorkflow } from '../utils/validate-workflow.js';
-import { withValidationLock } from '../utils/validation-lock-wrapper.js';
+import { LOCK_WAIT_SECS } from '../utils/validation-lock-wrapper.js';
+import { describeCommit, describeOutside, type CommitFacts } from '../utils/verdict.js';
 
 
 /**
@@ -218,13 +231,13 @@ async function reportBaseBranchSync(
     console.error(chalk.red(`❌ Branch is behind ${remoteBranch}`));
     console.error(chalk.yellow(`   Behind by ${syncResult.behindBy} commit(s)`));
 
-    showWorkProtectionMessage(treeHash, `git merge ${remoteBranch}`, programName);
+    showWorkProtectionMessage(treeHash, `git merge ${quoteName(remoteBranch)}`, programName);
 
     return true;
   }
 
   console.warn(chalk.yellow(`⚠️  Branch is behind ${remoteBranch} by ${syncResult.behindBy} commit(s)`));
-  console.warn(chalk.gray(`   To sync: git merge ${remoteBranch}`));
+  console.warn(chalk.gray(`   To sync: git merge ${quoteName(remoteBranch)}`));
   console.warn(chalk.gray('   (warning only - set hooks.preCommit.baseBranchSync: block to make this a hard stop)'));
   return false;
 }
@@ -243,12 +256,11 @@ function handleScanResult(
   verbose: boolean,
   scanCommand: string | undefined
 ): void {
-  // Handle skipped scans (e.g., gitleaks not available but config exists)
+  // Only gitleaks is ever skipped, and only when it is not installed
   if (result.skipped) {
-    if (hasGitleaksConfig() && !isToolAvailable('gitleaks')) {
-      console.warn(chalk.yellow(`⚠️  Found .gitleaks.toml but gitleaks command not available, skipping`));
-      console.warn(chalk.gray('   Install gitleaks: brew install gitleaks'));
-    }
+    const wantedBy = findGitleaksConfig() ?? 'secretScanning.scanCommand';
+    console.warn(chalk.yellow(`⚠️  Found ${wantedBy} but gitleaks command not available, skipping the scan`));
+    console.warn(chalk.gray('   Install gitleaks: brew install gitleaks'));
     return;
   }
 
@@ -264,35 +276,85 @@ function handleScanResult(
   }
 }
 
+const COMMAND_NAME = 'pre-commit';
+
+/** Names the suite in a message, unless it is the default one. */
+function noteOf(suite: string): string {
+  return suite === DEFAULT_SUITE ? '' : ` (suite ${suite})`;
+}
+
+/** The names of the steps `suite` selects. */
+function stepsOf(config: VibeValidateConfig, suite: string): Set<string> {
+  return new Set(selectPhases(config, suite).flatMap(({ steps }) => steps).map(({ name }) => name));
+}
+
+/** Reasons in `recording` that leave open whether files changed while the steps ran. */
+const CHANGES_UNKNOWN = new Set(['tree-not-hashed', 'submodule-state-unknown', 'not-a-git-repository']);
+
+/** The files that changed while the steps ran, whoever changed them; empty when none did. */
+function changedDuring({ recording }: ValidationResult): Pick<CommitFacts, 'changed'> {
+  const reasons = recording?.reason?.split(',') ?? [];
+  if (reasons.includes('tree-changed')) return { changed: recording?.changedPaths ?? [] };
+  return reasons.some((reason) => CHANGES_UNKNOWN.has(reason)) ? { changed: 'unknown' } : {};
+}
+
+/** What is being committed; without an answer from git, refuse the commit rather than assume it is nothing. */
+function readCommitOrExit(): Commit {
+  try {
+    return readCommit();
+  } catch (error) {
+    console.error(chalk.red('❌ Could not check for partially staged files'));
+    console.error(chalk.yellow(`   ${messageOf(error)}`));
+    process.exit(1);
+  }
+}
+
+/** The scanners to run; refuse the commit when they cannot cover everything staged. */
+function selectToolsOrExit(...args: Parameters<typeof selectToolsToRun>): ReturnType<typeof selectToolsToRun> {
+  try {
+    return selectToolsToRun(...args);
+  } catch (error) {
+    console.error(chalk.red('❌ Could not scan every staged file for secrets'));
+    console.error(chalk.yellow(`   ${messageOf(error)}`));
+    process.exit(1);
+  }
+}
+
 export function preCommitCommand(program: Command): void {
   const cmd = program
-    .command('pre-commit')
+    .command(COMMAND_NAME)
     .description('Run branch sync check + validation (recommended before commit). Spawned steps run with GIT_* env vars stripped to prevent parent-repo corruption when invoked as a git hook (see docs/skills/vibe-validate/git-hook-safety.md).')
     .option('--skip-sync', 'Skip the base-branch sync check and its network fetch (same as hooks.preCommit.baseBranchSync: off)')
-    .option('-v, --verbose', 'Show detailed progress and output');
+    .option('-v, --verbose', 'Show detailed progress and output')
+    // Hook managers (pre-commit, lint-staged, lefthook) append the staged file names
+    .allowExcessArguments(true);
+  addSuiteOption(cmd);
 
-  // eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 47 acceptable for pre-commit workflow orchestration (coordinates git sync, config loading, validation, and error handling)
   cmd.action(async (options) => {
-    const programName = program.name();
-    // Where the hook's own time goes before validation starts (VV_DEBUG=1 prints it)
-    const timer = createPerfTimer('pre-commit');
+    rejectTrailingSuite(cmd.args);
+    // Before entering the project, whose repository can be another one
+    const commit = readCommitOrExit();
+    // eslint-disable-next-line sonarjs/cognitive-complexity -- Complexity 47 acceptable for pre-commit workflow orchestration (coordinates git sync, config loading, validation, and error handling)
+    await inProjectDir(async () => {
+      const programName = program.name();
+      // Where the hook's own time goes before validation starts (VV_DEBUG=1 prints it)
+      const timer = createPerfTimer(COMMAND_NAME);
       try {
         // Step 1: Load configuration (needed for git settings)
         const config = await loadConfig();
         timer.mark('loadConfig');
         if (!config) {
-          const cmd = getCommandName();
-          console.error(chalk.red('❌ No configuration found'));
-          console.error(chalk.gray(`   Run: ${cmd} init`));
+          await reportUnusableConfig();
           process.exit(1);
         }
+        const suite = resolveSuiteOrExit(config, options.suite, COMMAND_NAME);
 
         // Step 2: Create worktree snapshot BEFORE any git operations (CRITICAL for work protection)
         console.log(chalk.blue('📸 Creating worktree snapshot...'));
         let treeHash: string | null = null;
         // Not reused as the cache key: the fetch, sync guards and secret scan
         // run before the cache lookup, and the tree can change meanwhile. The
-        // lock hashes again right before the lookup, and that hash feeds the run.
+        // workflow hashes again right before the lookup, and that hash feeds the run.
 
         try {
           const treeHashResult = await getGitTreeHash();
@@ -310,7 +372,7 @@ export function preCommitCommand(program: Command): void {
 
         // Step 3: Check for partially staged files
         console.log(chalk.blue('🔍 Checking for partially staged files...'));
-        const partiallyStagedFiles = getPartiallyStagedFiles();
+        const { partiallyStagedFiles } = commit;
 
         if (partiallyStagedFiles.length > 0) {
           console.error(chalk.red('❌ Partially staged files detected'));
@@ -323,8 +385,9 @@ export function preCommitCommand(program: Command): void {
           console.error(chalk.gray('   • Git commits only the STAGED portion'));
           console.error(chalk.gray('   • Result: Validated code ≠ committed code'));
           console.error(chalk.yellow('\n   To fix, choose one:'));
-          console.error(chalk.gray(`   • Stage all changes:   git add ${partiallyStagedFiles.join(' ')}`));
-          console.error(chalk.gray(`   • Unstage all changes: git restore --staged ${partiallyStagedFiles.join(' ')}`));
+          const files = partiallyStagedFiles.map((file) => quoteName(file)).join(' ');
+          console.error(chalk.gray(`   • Stage all changes:   git add -- ${files}`));
+          console.error(chalk.gray(`   • Unstage all changes: git restore --staged -- ${files}`));
           console.error(chalk.gray('   • Skip validation:     git commit --no-verify (not recommended)'));
           timer.done(); // the breakdown still matters when the hook stops early
           process.exit(1);
@@ -356,8 +419,7 @@ export function preCommitCommand(program: Command): void {
         // mid-flight. During a merge, being behind origin/main is expected - the
         // merge commit resolves it. During a rebase, HEAD is transiently
         // rewinding. Decided here so we don't fetch a ref nothing will read.
-        const mergeInProgress = isMergeInProgress();
-        const rebaseInProgress = isRebaseInProgress();
+        const { merge: mergeInProgress, rebase: rebaseInProgress } = operationsInProgress();
         const baseGuardActive = branchMode !== 'off' && !mergeInProgress && !rebaseInProgress;
         // Mid-rebase HEAD is detached, so there is no upstream to compare
         // against - the tracking guard would report "no remote tracking branch",
@@ -400,17 +462,26 @@ export function preCommitCommand(program: Command): void {
           console.log(chalk.blue('\n🔒 Running secret scanning...'));
 
           // Determine which tools to run (autodetect or explicit command)
-          const toolsToRun = selectToolsToRun(secretScanning.scanCommand);
+          // Git names files by their long paths; on Windows the current directory can be a short one
+          const projectDir = normalizePath(process.cwd());
+          const fromProject = (path: string): string => relative(projectDir, path).replaceAll(sep, '/');
+          const toTopLevel = fromProject(commit.topLevel ?? projectDir);
+          const toolsToRun = selectToolsOrExit(
+            secretScanning.scanCommand,
+            process.cwd(),
+            commit.staged ? commit.stagedFiles.map((file) => fromProject(file)) : undefined,
+            // The repository being committed can also be below the project
+            /^\.\.(\/\.\.)*$/.test(toTopLevel) ? toTopLevel : '',
+          );
 
           if (toolsToRun.length === 0) {
-            console.warn(chalk.yellow('⚠️  No secret scanning tools configured or available'));
-            console.warn(chalk.gray('   Install gitleaks or add .secretlintrc.json'));
+            console.log(chalk.gray('   Nothing to scan: only deletions, submodule pointers or broken symlinks are staged'));
           } else {
             const results = [];
 
             // Run each tool
             for (const { tool, command } of toolsToRun) {
-              const result = runSecretScan(tool, command, verbose);
+              const result = runSecretScan(tool, command, verbose, commit.env);
               results.push(result);
 
               handleScanResult(result, tool, verbose, secretScanning.scanCommand);
@@ -419,7 +490,7 @@ export function preCommitCommand(program: Command): void {
             // Check if any scans failed
             const failedScans = results.filter(r => !r.passed && !r.skipped);
             if (failedScans.length > 0) {
-              showSecretsDetectedError(failedScans);
+              showScanFailure(failedScans);
               timer.done();
               process.exit(1);
             }
@@ -438,53 +509,33 @@ export function preCommitCommand(program: Command): void {
         timer.done();
 
         // Step 7: Run validation with caching AND locking
-        console.log(chalk.blue('\n🔄 Running validation...'));
+        console.log(chalk.blue(`\n🔄 Running validation${noteOf(suite)}...`));
 
-        const result = await withValidationLock(
-          {
-            lockEnabled: true,  // Always enable locking for pre-commit
-            waitEnabled: true,  // Always wait for running validation
-            waitTimeout: 30,    // Shorter timeout than validate command (30s vs 300s)
-            yaml: false,        // Pre-commit uses human-readable output
-          },
-          async ({ config, configDir, context, treeHashResult: lockTreeHashResult }) => {
-            // CRITICAL (Issue #129): Change to project root directory
-            // This ensures validation steps run in the project root (where config lives),
-            // not in process.cwd() where the user happens to be
-            const originalCwd = process.cwd();
-            try {
-              // Only chdir if configDir is different from current directory
-              if (configDir !== originalCwd) {
-                process.chdir(configDir);
-              }
-
-              return await runValidateWorkflow(config, {
-                force: false, // Respect cache by default
-                verbose,
-                yaml: false, // Pre-commit uses human-readable output
-                check: false,
-                context: {
-                  ...context,
-                  isPreCommit: true, // Signal this is pre-commit workflow
-                },
-                treeHashResult: lockTreeHashResult,
-              });
-            } finally {
-              // Always restore original directory, even on error
-              if (configDir !== originalCwd) {
-                process.chdir(originalCwd);
-              }
-            }
-          }
-        );
+        // It loads the config itself: the steps above take time, and so can waiting for another run
+        const { result, project } = await runValidateWorkflow(() => loadProjectOrExit(options.suite, COMMAND_NAME), {
+          command: COMMAND_NAME,
+          verbose,
+          context: detectContext(),
+          lock: { waitSecs: LOCK_WAIT_SECS },
+        });
 
         // Step 8: Report results
         if (result.passed) {
-          console.log(chalk.green('\n✅ Pre-commit checks passed!'));
-          console.log(chalk.gray('   Safe to commit.'));
+          console.log(chalk.green(`\n✅ Pre-commit checks passed!${noteOf(project.suite)}`));
+          const passed = stepsOf(project.config, project.suite);
+          const outside = describeOutside(project.config, project.suite, passed.size, 'check');
+          if (outside !== undefined) console.log(chalk.yellow(`   ${outside}`));
+          const commitSuite = resolveSuiteOrExit(project.config, undefined, COMMAND_NAME);
+          const { safe, text } = describeCommit({
+            commitSuite,
+            commitSuitePassed: [...stepsOf(project.config, commitSuite)].every((name) => passed.has(name)),
+            ...changedDuring(result),
+            ...compareWithCommit(result.treeHash ?? 'unknown', commit),
+          });
+          console.log((safe ? chalk.gray : chalk.yellow)(text.replaceAll(/^/gm, '   ')));
           process.exit(0);
         } else {
-          console.error(chalk.red('\n❌ Pre-commit checks failed'));
+          console.error(chalk.red(`\n❌ Pre-commit checks failed${noteOf(project.suite)}`));
           console.error(chalk.yellow('   Fix errors before committing.'));
 
           // Note: Error details and YAML output are already shown by runValidateWorkflow
@@ -497,6 +548,7 @@ export function preCommitCommand(program: Command): void {
         process.exit(1);
       }
     });
+  });
 }
 
 /**
@@ -509,16 +561,16 @@ export function showPreCommitVerboseHelp(): void {
 
 ## Overview
 
-The \`pre-commit\` command runs a comprehensive pre-commit workflow to ensure your code is synced with the remote main branch and passes all validation checks before allowing a commit. This prevents pushing broken code or creating merge conflicts.
+The \`pre-commit\` command runs a comprehensive pre-commit workflow to ensure your code is synced with the remote main branch and passes the checks of the commit suite before allowing a commit. This prevents pushing broken code or creating merge conflicts.
 
 ## How It Works
 
-1. Checks for partially staged files (**fails** if detected)
+1. Checks for partially staged files in the repository being committed (**fails** if there are any, or if git cannot tell)
 2. Fetches only the refs the enabled sync guards need (one round-trip; skipped entirely when both are \`off\`)
 3. Checks if the current branch is behind its remote tracking branch (**warns** by default)
 4. Checks if the current branch is behind the base branch, e.g. origin/main (**warns** by default; skipped during a merge or rebase)
 5. Runs secret scanning (if enabled in config)
-6. Runs validate (with caching). On a cache miss it first runs the dependency lock check — a frozen-lockfile install with your package manager, which can touch the network. It is on by default for pre-commit; skip it with \`ci.dependencyLockCheck.runOn: disabled\` or \`VV_SKIP_DEPENDENCY_CHECK=1\`
+6. Validates the suite in \`hooks.preCommit.suite\` (\`default\` when the config declares no suites). If every step of it already passed on this tree, nothing runs. Otherwise it first runs the dependency lock check — a frozen-lockfile install with your package manager, which can touch the network. It is on by default for pre-commit; skip it with \`ci.dependencyLockCheck.runOn: disabled\` or \`VV_SKIP_DEPENDENCY_CHECK=1\`
 
 Run with \`VV_DEBUG=1\` to see how long each of these took.
 
@@ -551,11 +603,13 @@ For hard enforcement, use \`vibe-validate sync-check\` in CI — it still exits 
 
 - \`--skip-sync\` - Skip the base-branch sync check and its network fetch (equivalent to \`baseBranchSync: off\`; does not affect \`trackingBranchSync\`)
 - \`-v, --verbose\` - Show detailed progress and output
+- \`--suite <name>\` - Suite to use, from \`validation.suites\` in the config. Without it, \`hooks.preCommit.suite\`
 
 ## Exit Codes
 
-- \`0\` - Validation passed (and no sync guard set to \`block\` was violated)
-- \`1\` - Validation failed, secrets detected, files partially staged, or a \`block\` sync guard was violated
+- \`0\` - The suite passed (and no sync guard set to \`block\` was violated). The last lines say whether the commit is safe: not when another suite than \`hooks.preCommit.suite\` ran, files changed during the run, git would commit another tree than the one that was checked, or a submodule has changes
+- \`1\` - The suite failed, secrets detected, files partially staged (or git could not tell), a \`block\` sync guard was violated, \`--suite\` was given after \`--\`, or nobody reads the output any more while steps run: then they were stopped, and nothing was recorded
+- \`129\`, \`130\`, \`131\`, \`143\` - Terminal closed, Ctrl-C, Ctrl-\\\\ or SIGTERM: the running steps were stopped, and nothing was recorded
 
 ## Examples
 
@@ -565,6 +619,9 @@ vibe-validate pre-commit
 
 # Skip the base-branch sync check and its fetch
 vibe-validate pre-commit --skip-sync
+
+# Validate everything before this commit, not only the commit suite
+vibe-validate pre-commit --suite default
 \`\`\`
 
 ## Common Workflows
@@ -610,7 +667,7 @@ hooks:
 
 Automatically runs tools based on config files:
 - \`.gitleaks.toml\` or \`.gitleaksignore\` → runs gitleaks
-- \`.secretlintrc.json\` → runs secretlint (via npx)
+- \`.secretlintrc.json\` → runs secretlint (the one installed in the project, else via npx)
 - Both files → runs both tools (defense-in-depth)
 
 ### Tool Setup
@@ -670,7 +727,7 @@ hooks:
   preCommit:
     secretScanning:
       enabled: true
-      scanCommand: "gitleaks protect --staged --verbose --config .gitleaks.toml"
+      scanCommand: "gitleaks protect --staged --verbose --redact --config .gitleaks.toml"
 \`\`\`
 
 ### Troubleshooting
@@ -712,28 +769,26 @@ git commit -m "Merge origin/main into feature-branch"
 # View detailed error info
 vibe-validate state
 
+# When the config declares suites, name the one that failed (the failure output prints this command)
+vibe-validate state --suite commit
+
 # Fix the errors
 
 # Retry pre-commit
 vibe-validate pre-commit
 \`\`\`
 
-### If the same failure repeats after you fixed it
+A recorded failure is never the answer: the next \`pre-commit\` runs the failed step again.
 
-A validation result is cached against a git tree hash covering your tracked and
-untracked files. Ignored paths (.gitignore, .git/info/exclude, your global
-excludes file) and state outside the repo are deliberately excluded, so a fix
-confined to those does not change the key and the stored failure replays. The
-output says \`Replayed from …\` when this happens.
+### If a recorded pass is out of date
+
+A pass is recorded against a git tree hash covering your tracked and untracked
+files. Ignored paths (.gitignore, .git/info/exclude, your global excludes file)
+and state outside the repo are deliberately excluded, so a change confined to
+those leaves the pass in place.
 
 \`\`\`bash
-# Re-run just the failed step, keeping the passed steps cached (cheapest)
-vibe-validate validate --retry-failed
-
-# Or re-run everything
-vibe-validate validate --force
-
-# Or bypass the cache for a single commit, without leaving the commit path
+# Run every step of the commit suite again, for a single commit
 VV_FORCE_EXECUTION=1 git commit -m "your message"
 \`\`\`
 `);

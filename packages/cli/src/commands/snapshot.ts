@@ -5,10 +5,17 @@
  * Helps users understand their work protection state and how to recover if needed.
  */
 
-import { getGitTreeHash } from '@vibe-validate/git';
-import { hasHistoryForTree, readHistoryNote } from '@vibe-validate/history';
+import { DEFAULT_SUITE } from '@vibe-validate/config';
+import { getGitTreeHash, type TreeHashResult } from '@vibe-validate/git';
+import { readLedgerNoteForDisplay } from '@vibe-validate/history';
 import chalk from 'chalk';
 import type { Command } from 'commander';
+
+import { getCommandName } from '../utils/command-name.js';
+import { isHashed, messageOf } from '../utils/ledger-answer.js';
+import { inRepository } from '../utils/project-dir.js';
+import { newestRun, type RecordedRun } from '../utils/recorded-runs.js';
+import { stateCommandFor } from '../utils/suite-option.js';
 
 export function snapshotCommand(program: Command): void {
   program
@@ -17,7 +24,7 @@ export function snapshotCommand(program: Command): void {
     .option('-v, --verbose', 'Show detailed snapshot information')
     .action(async (options) => {
       try {
-        await executeSnapshotCommand(options, program.name());
+        await inRepository(() => executeSnapshotCommand(options));
       } catch (error) {
         // Re-throw if this is from process.exit (test mock)
         if (error instanceof Error && error.message.startsWith('process.exit')) {
@@ -29,38 +36,40 @@ export function snapshotCommand(program: Command): void {
     });
 }
 
+const STATUS = { passed: chalk.green('✅ Passed'), failed: chalk.red('❌ Failed'), 'not-verified': chalk.yellow('❔ Not verified') };
+
+/** The newest record of a tree; null when it has none. */
+async function readNewestRun(treeHash: string): Promise<RecordedRun | null> {
+  try {
+    const note = await readLedgerNoteForDisplay(treeHash);
+    return note && newestRun(note);
+  } catch (error) {
+    // The snapshot is there to recover files, which needs no ledger
+    return { passed: false, verdict: 'not-verified', reason: `the ledger could not be read: ${messageOf(error)}` };
+  }
+}
+
 /**
- * Display validation history for a tree hash
+ * Display what is recorded of a tree hash
  */
-async function displayValidationHistory(treeHash: string, programName: string): Promise<void> {
-  const hasHistory = await hasHistoryForTree(treeHash);
-  if (!hasHistory) {
+async function displayValidationHistory(tree: TreeHashResult): Promise<void> {
+  const run = isHashed(tree) ? await readNewestRun(tree.hash) : null;
+  if (run === null) {
     console.log(chalk.gray('  Validation Status: Not yet validated'));
     return;
   }
 
-  const historyNote = await readHistoryNote(treeHash);
-  if (!historyNote || historyNote.runs.length === 0) {
-    console.log(chalk.gray('  Validation Status: Not yet validated'));
-    return;
-  }
-
-  const mostRecentRun = historyNote.runs.at(-1);
-  if (!mostRecentRun) return;
-
-  const passed = mostRecentRun.result.passed;
-  const status = passed ? chalk.green('✅ Passed') : chalk.red('❌ Failed');
+  const { verdict, reason, timestamp, suite = DEFAULT_SUITE } = run;
+  const status = reason === undefined ? STATUS[verdict] : `${STATUS[verdict]} (${reason})`;
   console.log(chalk.gray(`  Validation Status: ${status}`));
-  console.log(chalk.gray(`  Last validated: ${new Date(mostRecentRun.result.timestamp).toLocaleString()}`));
-  if (!passed) {
-    console.log(chalk.yellow(`  Run '${programName} state' for detailed error information`));
-  }
+  if (timestamp !== undefined) console.log(chalk.gray(`  Last validated: ${new Date(timestamp).toLocaleString()} (suite ${suite})`));
+  if (verdict === 'failed') console.log(chalk.yellow(`  Run '${stateCommandFor(suite)}' for detailed error information`));
 }
 
 /**
  * Execute the snapshot command logic
  */
-async function executeSnapshotCommand(options: { verbose?: boolean }, programName: string): Promise<void> {
+async function executeSnapshotCommand(options: { verbose?: boolean }): Promise<void> {
   console.log(chalk.blue('📸 Current Worktree Snapshot\n'));
 
   // Get current snapshot
@@ -78,21 +87,24 @@ async function executeSnapshotCommand(options: { verbose?: boolean }, programNam
   }
 
   // Check if snapshot has validation history
-  await displayValidationHistory(treeHash, programName);
+  await displayValidationHistory(treeHashResult);
 
   // Show recovery instructions
   console.log(chalk.blue('\n🔧 Recovery Instructions\n'));
-  console.log(chalk.yellow('If you need to recover files from this snapshot:'));
+  console.log(chalk.yellow('To get files back as they are now, keep this hash. For an earlier state, take the hash of an earlier run:'));
+  console.log(chalk.white(`   ${getCommandName()} history list`));
   console.log('');
-  console.log(chalk.gray('1. View files in snapshot:'));
+  console.log(chalk.gray('1. List the files in the snapshot:'));
   console.log(chalk.white(`   git ls-tree -r ${treeHash}`));
   console.log('');
   console.log(chalk.gray('2. Restore a specific file:'));
   console.log(chalk.white(`   git show ${treeHash}:path/to/file > path/to/file`));
   console.log('');
-  console.log(chalk.gray('3. Restore all files (CAUTION - overwrites working directory):'));
-  console.log(chalk.white(`   git read-tree ${treeHash}`));
-  console.log(chalk.white('   git checkout-index -f -a'));
+  console.log(chalk.gray('3. Restore all files (CAUTION - overwrites your files, and deletes tracked files that the snapshot does not have):'));
+  console.log(chalk.white(`   git restore --source=${treeHash} -- :/`));
+  console.log('');
+  console.log(chalk.gray('git deletes a snapshot some time later, by default after about two weeks. To keep it, make a branch of it:'));
+  console.log(chalk.white(`   git branch rescue "$(git commit-tree ${treeHash} -p HEAD -m snapshot)"`));
   console.log('');
 
   if (options.verbose) {
@@ -126,7 +138,7 @@ export function showSnapshotVerboseHelp(): void {
 
 ## Overview
 
-The \`snapshot\` command displays the current state of your working directory as a git tree hash (snapshot) and provides detailed instructions for recovering files if needed. This is particularly useful after git operations that may have caused merge conflicts or data loss.
+The \`snapshot\` command displays the current state of your working directory as a git tree hash (snapshot) and shows how to recover files from it. Run it before something risky, not after: it shows the files as they are now. The hash of an earlier state is in \`vibe-validate history list\`.
 
 ## How It Works
 
@@ -153,58 +165,42 @@ Snapshots are automatically created:
 
 ## Recovery Scenarios
 
-### Scenario 1: Merge Conflict Caused File Loss
+### Files were lost in a merge, a rebase or a reset
 
-**Problem**: You ran \`git merge origin/main\` and got conflicts. Some of your work was overwritten.
-
-**Solution**:
 \`\`\`bash
-# Get your snapshot hash
-vibe-validate snapshot
+# Find the last run before the loss; the second column is the tree hash
+vibe-validate history list
 
-# Restore specific file from snapshot
-git show <tree-hash>:path/to/file > path/to/file
-
-# Or view all files in snapshot first
+# Look before you restore
 git ls-tree -r <tree-hash>
-\`\`\`
-
-### Scenario 2: Rebase Went Wrong
-
-**Problem**: After \`git rebase\`, some files aren't in the state you expected.
-
-**Solution**:
-\`\`\`bash
-# Get snapshot from before rebase
-vibe-validate snapshot
-
-# Compare current file with snapshot version
 git diff <tree-hash> -- path/to/file
 
-# Restore if needed
+# Restore one file
 git show <tree-hash>:path/to/file > path/to/file
 \`\`\`
 
-### Scenario 3: Complete Working Directory Recovery
+### Restore everything
 
-**Problem**: You need to restore EVERYTHING to the snapshot state.
+CAUTION: this overwrites your files, and deletes tracked files that the snapshot does not have. It does not change the index. Run \`vibe-validate snapshot\` first, so that you can undo it.
 
-**Solution** (CAUTION - overwrites all files):
 \`\`\`bash
-# Get snapshot hash
-vibe-validate snapshot
+# git 2.23 or later
+git restore --source=<tree-hash> -- :/
+\`\`\`
 
-# Restore all files from snapshot
-git read-tree <tree-hash>
-git checkout-index -f -a
+### Keep a snapshot
+
+\`\`\`bash
+git branch rescue "$(git commit-tree <tree-hash> -p HEAD -m snapshot)"
 \`\`\`
 
 ## Understanding Validation Status
 
 The \`snapshot\` command shows the validation status for the current snapshot:
 
-- **✅ Passed** - This snapshot passed validation, safe to commit
-- **❌ Failed** - This snapshot has validation errors, run \`vv state\` for details
+- **✅ Passed** - Every step of the last recorded run passed. The suite it ran is shown; \`vv state\` shows every suite
+- **❌ Failed** - The last recorded run failed; the \`vv state\` command for its errors is shown
+- **❔ Not verified** - The last record says nothing certain about this snapshot; the reason is shown
 - **Not yet validated** - No validation history for this snapshot
 
 Note: The snapshot itself is always valid (it's a record of your current files). The "Validation Status" tells you whether these files passed validation checks (linting, tests, etc.).
@@ -246,7 +242,7 @@ $ vibe-validate snapshot
 📸 Current Worktree Snapshot
 ✓ Snapshot: abc123def456...
   Validation Status: ✅ Passed
-  Last validated: 12/5/2025, 10:30:15 AM
+  Last validated: 12/5/2025, 10:30:15 AM (suite default)
 
 # View detailed validation state
 $ vibe-validate state
@@ -258,7 +254,7 @@ Snapshots use \`git write-tree\` to create deterministic content-based hashes:
 - Same files → same hash (no timestamps involved)
 - Includes all files (staged and unstaged)
 - Does NOT modify your git index
-- Stores as temporary git tree object (garbage collected eventually)
+- Nothing protects a snapshot from \`git gc\`, which git also starts by itself: git deletes objects that no commit uses once they are older than two weeks (\`gc.pruneExpire\`), and \`git gc --prune=now\` deletes them at once
 
 ## See Also
 

@@ -1,6 +1,6 @@
 {
   "name": "@vibe-validate/git",
-  "version": "0.20.2",
+  "version": "0.21.0",
   "description": "Git utilities for vibe-validate - tree hash calculation, branch sync, and post-merge cleanup",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,8 +43,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@vibe-validate/utils": "workspace:*",
-    "yaml": "^2.8.3"
+    "@vibe-validate/utils": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.19.2",

@@ -20,13 +20,24 @@ export {
   type SafeExecResult
 } from './safe-exec.js';
 
+// Names in printed commands
+export { quoteName } from './shell-quote.js';
+
 // Cross-platform path helpers (Windows 8.3 short name handling)
 export {
+  isWithin,
   normalizedTmpdir,
   mkdirSyncReal,
   normalizePath,
   toForwardSlash
 } from './path-helpers.js';
+
+// Per-user private temp folder (security-critical)
+export {
+  PrivateDirectoryError,
+  ensurePrivateTempDir,
+  privateTempRootPath
+} from './private-temp.js';
 
 // Process checking (cross-platform)
 export {
@@ -51,7 +62,9 @@ export {
 export {
   detectPackageManager,
   buildInstallCommand,
+  nothingToCheck,
   runDependencyCheck,
   type PackageManager,
-  type DependencyCheckResult
+  type DependencyCheckResult,
+  type SkipReason
 } from './dependency-lock-check.js';

@@ -6,14 +6,8 @@
  *
  *   vv validate → spawnCommand → step subprocess → forked worker
  *
- * Background: PR #158 added GIT_* scrubbing inside `spawnCommand`. It worked
- * for `vv run`, which passes nothing dangerous via `options.env`. It did NOT
- * cover `vv validate`, because the runner adapter (`createRunnerConfig`)
- * copies all of `process.env` into the runner config's `env`, which the
- * runner then passes as `options.env` to `spawnCommand`. The merge order at
- * the spawn boundary (`{ ...scrubbedParentEnv, ...options.env }`) let
- * GIT_DIR back in via the second spread, so step subprocesses (and any
- * workers they forked) still saw GIT_DIR. This test catches that gap.
+ * `spawnCommand` strips the variables from the merged environment, so neither
+ * the parent's own nor any a caller passes in `options.env` gets through.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 

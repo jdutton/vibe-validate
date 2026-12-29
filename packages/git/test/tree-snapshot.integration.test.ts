@@ -556,7 +556,7 @@ describe('getGitTreeSnapshot - integration tests', () => {
 
     writeFileSync(file, 'cccc\n');
     utimesSync(file, racySecond, racySecond);
-    stageTestFiles(root, [DOC]);
+    stageTestFiles(root);
 
     writeFileSync(file, 'bbbb\n');
     utimesSync(file, racySecond, racySecond);

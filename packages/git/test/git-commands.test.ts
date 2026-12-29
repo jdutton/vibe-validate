@@ -16,16 +16,11 @@ import {
   getRepositoryRoot,
   getCurrentBranch,
   getRemoteUrl,
-  getHeadCommitSha,
-  getHeadTreeSha,
   verifyRef,
   verifyRefOrThrow,
-  hasNotesRef,
-  isMergeInProgress,
-  isRebaseInProgress,
+  operationsInProgress,
   getDiffStats,
   getCommitCount,
-  getNotesRefs,
 } from '../src/git-commands.js';
 import * as gitExecutor from '../src/git-executor.js';
 
@@ -34,6 +29,7 @@ vi.mock('../src/git-executor.js', async () => {
   const actual = await vi.importActual('../src/git-executor.js');
   return {
     ...actual,
+    executeGitCommand: vi.fn(),
     execGitCommand: vi.fn(),
     tryGitCommand: vi.fn(),
   };
@@ -47,6 +43,16 @@ vi.mock('node:fs', async (importOriginal) => {
     existsSync: vi.fn(),
   };
 });
+
+const GIT_DIR = '/path/to/repo/.git';
+
+/** @param present - What the git directory holds, git's own names */
+function operationsWith(present: string[], success = true) {
+  vi.mocked(gitExecutor.executeGitCommand).mockReturnValue({ success, stdout: success ? GIT_DIR : '', stderr: '', exitCode: success ? 0 : 128 });
+  const paths = new Set(present.map((name) => join(GIT_DIR, name)));
+  vi.mocked(existsSync).mockImplementation((path) => paths.has(String(path)));
+  return operationsInProgress();
+}
 
 describe('git-commands', () => {
   beforeEach(() => {
@@ -101,22 +107,23 @@ describe('git-commands', () => {
   });
 
   describe('getCurrentBranch', () => {
-    it('should return the current branch name', () => {
-      const mockBranch = 'feature/test';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockBranch);
+    const answers = (answer: Partial<gitExecutor.GitExecutionResult>): void => {
+      vi.mocked(gitExecutor.executeGitCommand).mockReturnValue({ success: false, exitCode: 1, stdout: '', stderr: '', ...answer });
+    };
 
-      const result = getCurrentBranch();
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-parse', '--abbrev-ref', 'HEAD']);
-      expect(result).toBe(mockBranch);
+    it('is the whole name of the branch, and empty on a detached HEAD', () => {
+      answers({ success: true, exitCode: 0, stdout: 'refs/heads/feature/test' });
+      expect(getCurrentBranch()).toBe('feature/test');
+      answers({});
+      expect(getCurrentBranch()).toBe('');
     });
 
-    it('should handle main branch', () => {
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue('main');
-
-      const result = getCurrentBranch();
-
-      expect(result).toBe('main');
+    it.each([
+      ['git fails', { exitCode: 128, stderr: 'fatal: not a git repository' }],
+      ['git does not start', { stderr: 'spawnSync git ENOENT', error: new Error('ENOENT') }],
+    ])('throws when %s', (_name, answer) => {
+      answers(answer);
+      expect(() => getCurrentBranch()).toThrow(answer.stderr);
     });
   });
 
@@ -139,30 +146,6 @@ describe('git-commands', () => {
 
       expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['remote', 'get-url', 'upstream']);
       expect(result).toBe(mockUrl);
-    });
-  });
-
-  describe('getHeadCommitSha', () => {
-    it('should return the full SHA of HEAD', () => {
-      const mockSha = 'abc123def456';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockSha);
-
-      const result = getHeadCommitSha();
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-parse', 'HEAD']);
-      expect(result).toBe(mockSha);
-    });
-  });
-
-  describe('getHeadTreeSha', () => {
-    it('should return the tree hash of HEAD', () => {
-      const mockTreeSha = 'tree123abc456';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockTreeSha);
-
-      const result = getHeadTreeSha();
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-parse', 'HEAD^{tree}']);
-      expect(result).toBe(mockTreeSha);
     });
   });
 
@@ -215,102 +198,21 @@ describe('git-commands', () => {
     });
   });
 
-  describe('hasNotesRef', () => {
-    it('should return true when notes ref exists', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
-
-      const result = hasNotesRef('refs/notes/vibe-validate/validate');
-
-      expect(gitExecutor.tryGitCommand).toHaveBeenCalledWith([
-        'rev-parse',
-        '--verify',
-        'refs/notes/vibe-validate/validate',
-      ]);
-      expect(result).toBe(true);
+  describe('operationsInProgress', () => {
+    it.each([
+      [['MERGE_HEAD'], { merge: true, rebase: false }],
+      [['rebase-merge'], { merge: false, rebase: true }],
+      [['rebase-apply'], { merge: false, rebase: true }],
+      [['rebase-merge', 'MERGE_HEAD'], { merge: true, rebase: true }],
+      [['rebase-stash'], { merge: false, rebase: false }],
+      [[], { merge: false, rebase: false }],
+    ])('with %j in the git directory', (present, expected) => {
+      expect(operationsWith(present)).toEqual(expected);
     });
 
-    it('should return false when notes ref does not exist', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-      const result = hasNotesRef('refs/notes/nonexistent');
-
-      expect(result).toBe(false);
-    });
-  });
-
-  describe('isMergeInProgress', () => {
-    it('should return true when merge is in progress', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
-
-      const result = isMergeInProgress();
-
-      expect(gitExecutor.tryGitCommand).toHaveBeenCalledWith(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
-      expect(result).toBe(true);
-    });
-
-    it('should return false when no merge is in progress', () => {
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-      const result = isMergeInProgress();
-
-      expect(result).toBe(false);
-    });
-  });
-
-  describe('isRebaseInProgress', () => {
-    const GIT_DIR = '/path/to/repo/.git';
-    // Production uses path.join, which produces backslash separators on Windows.
-    // Build comparison paths the same way so the mock matches on every platform.
-    const REBASE_MERGE_PATH = join(GIT_DIR, 'rebase-merge');
-    const REBASE_APPLY_PATH = join(GIT_DIR, 'rebase-apply');
-    const MERGE_HEAD_PATH = join(GIT_DIR, 'MERGE_HEAD');
-    const REBASE_STASH_PATH = join(GIT_DIR, 'rebase-stash');
-
-    beforeEach(() => {
-      // Inside a git repo by default; the "no repo" test overrides this.
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(true);
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(GIT_DIR);
-    });
-
-    it('should return true when .git/rebase-merge directory exists (interactive rebase)', () => {
-      vi.mocked(existsSync).mockImplementation((p) => p === REBASE_MERGE_PATH);
-
-      expect(isRebaseInProgress()).toBe(true);
-    });
-
-    it('should return true when .git/rebase-apply directory exists (am-based rebase)', () => {
-      vi.mocked(existsSync).mockImplementation((p) => p === REBASE_APPLY_PATH);
-
-      expect(isRebaseInProgress()).toBe(true);
-    });
-
-    it('should return true when both rebase directories exist', () => {
+    it('is neither outside a git repository', () => {
       vi.mocked(existsSync).mockReturnValue(true);
-
-      expect(isRebaseInProgress()).toBe(true);
-    });
-
-    it('should return false when no rebase is in progress', () => {
-      vi.mocked(existsSync).mockReturnValue(false);
-
-      expect(isRebaseInProgress()).toBe(false);
-    });
-
-    it('should not be confused by a similarly-named file (only checks rebase-merge/rebase-apply)', () => {
-      vi.mocked(existsSync).mockImplementation((p) =>
-        p === MERGE_HEAD_PATH || p === REBASE_STASH_PATH
-      );
-
-      expect(isRebaseInProgress()).toBe(false);
-    });
-
-    it('should return false (not throw) when outside a git repository', () => {
-      // Outside a repo, isRebaseInProgress short-circuits via isGitRepository
-      // before ever calling getGitDir, matching isMergeInProgress's contract.
-      vi.mocked(gitExecutor.tryGitCommand).mockReturnValue(false);
-
-      expect(() => isRebaseInProgress()).not.toThrow();
-      expect(isRebaseInProgress()).toBe(false);
+      expect(operationsWith([], false)).toEqual({ merge: false, rebase: false });
     });
   });
 
@@ -352,26 +254,6 @@ describe('git-commands', () => {
       getCommitCount('origin/main', 'feature/test');
 
       expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['rev-list', '--count', 'origin/main...feature/test']);
-    });
-  });
-
-  describe('getNotesRefs', () => {
-    it('should list notes refs matching pattern', () => {
-      const mockRefs = 'refs/notes/vibe-validate/run/1\nrefs/notes/vibe-validate/run/2';
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue(mockRefs);
-
-      const result = getNotesRefs('refs/notes/vibe-validate/run/*');
-
-      expect(gitExecutor.execGitCommand).toHaveBeenCalledWith(['for-each-ref', 'refs/notes/vibe-validate/run/*']);
-      expect(result).toBe(mockRefs);
-    });
-
-    it('should handle empty results', () => {
-      vi.mocked(gitExecutor.execGitCommand).mockReturnValue('');
-
-      const result = getNotesRefs('refs/notes/nonexistent/*');
-
-      expect(result).toBe('');
     });
   });
 });

@@ -6,9 +6,11 @@
 
 import { getRemoteBranch, getMainBranch } from '@vibe-validate/config';
 import { checkBranchSync } from '@vibe-validate/git';
+import { quoteName } from '@vibe-validate/utils';
 import chalk from 'chalk';
 import type { Command } from 'commander';
 
+import { displayInvalidConfig } from '../utils/config-error-reporter.js';
 import { loadConfig } from '../utils/config-loader.js';
 import { outputYamlResult } from '../utils/yaml-output.js';
 
@@ -24,6 +26,9 @@ export function syncCheckCommand(program: Command): void {
       try {
         // Load config to get defaults
         const config = await loadConfig();
+        if (!config && await displayInvalidConfig()) {
+          console.error(chalk.yellow('⚠️  Checking against the default branch and remote names instead'));
+        }
 
         // Build git config with CLI option overrides
         const gitConfig = {
@@ -88,7 +93,7 @@ function displayHumanSyncCheck(
       console.log(chalk.yellow(`   Behind by ${result.behindBy} commit(s)`));
     }
     console.log(chalk.yellow('\n⚠️  Please merge before committing:'));
-    console.log(chalk.gray(`   git merge origin/${mainBranch}`));
+    console.log(chalk.gray(`   git merge ${quoteName('origin/' + mainBranch)}`));
   }
 
   console.log(chalk.gray('─'.repeat(50)));

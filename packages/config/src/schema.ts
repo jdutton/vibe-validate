@@ -8,7 +8,8 @@
 import { z } from 'zod';
 
 import { GIT_DEFAULTS } from './constants.js';
-import { createSafeValidator, createStrictValidator } from './schema-utils.js';
+import { createStrictValidator } from './schema-utils.js';
+import { EMPTY_STEP_SUITES_MESSAGE, findConfigIssues } from './suites.js';
 
 /**
  * Validation Step Schema
@@ -25,7 +26,7 @@ export const ValidationStepSchema = z.object({
   /** Optional: Description of what this step does (for documentation) */
   description: z.string().optional(),
 
-  /** Optional: Custom timeout in milliseconds (default: inherited from phase) */
+  /** Optional: Timeout in milliseconds; vv stops the step when it runs out (default: the phase's, else none) */
   timeout: z.number().positive().optional(),
 
   /** Optional: Continue on failure (default: false) */
@@ -34,11 +35,14 @@ export const ValidationStepSchema = z.object({
   /** Optional: Environment variables for this step */
   env: z.record(z.string(), z.string()).optional(),
 
-  /** Optional: Working directory for this step, relative to git root (default: git root) */
+  /** Optional: Working directory for this step, relative to git root (default: the folder of the config file) */
   cwd: z.string().optional(),
 
-  /** Optional: Restrict step to run only in CI or only locally */
-  runScope: z.enum(['ci', 'local']).optional(),
+  /** Optional: Suites this step belongs to (default: the `default` suite). Needs validation.suites. */
+  suites: z.array(z.string()).min(1, EMPTY_STEP_SUITES_MESSAGE).optional(),
+
+  /** Optional: Earlier steps this step needs; selecting this step selects them */
+  needs: z.array(z.string()).optional(),
 }).strict();
 
 export type ValidationStep = z.infer<typeof ValidationStepSchema>;
@@ -59,8 +63,8 @@ export const ValidationPhaseSchema = z.object({
   /** Steps to execute in this phase */
   steps: z.array(ValidationStepSchema).min(1, 'Phase must have at least one step'),
 
-  /** Optional: Default timeout for all steps (milliseconds, default: 300000 = 5min) */
-  timeout: z.number().positive().optional().default(300000),
+  /** Optional: Timeout in milliseconds for each step that sets none (default: none, steps may run as long as they need) */
+  timeout: z.number().positive().optional(),
 
   /** Optional: Fail fast - stop on first error (unset: the run's setting, which the CLI makes true) */
   failFast: z.boolean().optional(),
@@ -68,6 +72,21 @@ export const ValidationPhaseSchema = z.object({
 
 // Use input type (before defaults applied) to maintain optional field semantics
 export type ValidationPhase = z.input<typeof ValidationPhaseSchema>;
+
+/**
+ * Suite Schema
+ *
+ * A named set of steps: those tagged with it plus those of the suites it includes.
+ */
+export const SuiteSchema = z.object({
+  /** Optional: Suites whose steps this suite also selects (set union) */
+  includes: z.array(z.string()).optional(),
+
+  /** Optional: Run only when asked for by name (not reachable from `default`) */
+  optIn: z.boolean().optional(),
+}).strict();
+
+export type Suite = z.infer<typeof SuiteSchema>;
 
 /**
  * Validation Config Schema
@@ -78,6 +97,18 @@ export const ValidationConfigSchema = z.object({
 
   /** Optional: Fail fast - stop all validation on first phase failure (default: true) */
   failFast: z.boolean().optional().default(true),
+
+  /**
+   * Optional: Named suites. Absent means one implicit `default` suite holding every step.
+   * When present, `default` must be declared and hooks.preCommit.suite set.
+   */
+  suites: z.record(z.string(), SuiteSchema).optional(),
+
+  /**
+   * Optional: Environment variable names whose values key cached verdicts
+   * (default: [CI, NODE_ENV]; a list replaces the default). Never list a secret.
+   */
+  cacheEnv: z.array(z.string()).optional(),
 }).strict();
 
 // Use input type (before defaults applied) to maintain optional field semantics
@@ -102,6 +133,8 @@ export const GitConfigSchema = z.object({
 
 export type GitConfig = z.infer<typeof GitConfigSchema>;
 
+const SHELL_OPERATORS: ReadonlySet<string> = new Set(['&&', '||', '|', ';', '>', '<', '&']);
+
 /**
  * Dependency Lock Check Configuration Schema
  *
@@ -109,33 +142,40 @@ export type GitConfig = z.infer<typeof GitConfigSchema>;
  */
 export const DependencyLockCheckSchema = z.object({
   /**
-   * When to run lock file verification (default: validate)
-   * - 'validate': Run during validation workflow
-   * - 'pre-commit': Run during pre-commit hook
+   * When to run lock file verification (default: pre-commit)
+   * - 'validate': Run in every validation, pre-commit included
+   * - 'pre-commit': Run in vv pre-commit only
    * - 'disabled': Skip lock file verification
    */
   runOn: z.enum(['validate', 'pre-commit', 'disabled']).optional(),
 
   /**
-   * Package manager to verify lock file for (default: auto-detect from ci.packageManager)
+   * Package manager to verify lock file for (default: auto-detect)
    * Auto-detection priority:
    * 1. ci.packageManager field
    * 2. package.json packageManager field
-   * 3. Lock file detection (bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml)
+   * 3. Lock file detection (bun.lock or bun.lockb, yarn.lock, pnpm-lock.yaml, package-lock.json)
    *
    * Explicit configuration overrides auto-detection.
    */
   packageManager: z.enum(['npm', 'pnpm', 'yarn', 'bun']).optional(),
 
   /**
-   * Custom command to verify lock file (optional)
+   * Custom command to verify lock file (optional), for example `uv lock --check`
+   * It runs in any project, also without package.json; its exit code decides.
    * If not specified, uses package manager's built-in check:
-   * - npm: npm ci --dry-run
+   * - npm: npm ci
    * - pnpm: pnpm install --frozen-lockfile
-   * - yarn: yarn install --frozen-lockfile
+   * - yarn: yarn install --immutable
    * - bun: bun install --frozen-lockfile
+   *
+   * It runs without a shell, which would hand an operator to the command as an
+   * argument: `cd app && false` can then exit 0.
    */
-  command: z.string().optional(),
+  command: z.string().refine(
+    (command) => !command.split(/\s+/).some((word) => SHELL_OPERATORS.has(word)),
+    { message: 'It runs without a shell, so &&, ||, |, ;, >, < and & do not work. Put them in a script and name the script here, for example: node check-lock.mjs' },
+  ).optional(),
 }).strict();
 
 export type DependencyLockCheckConfig = z.infer<typeof DependencyLockCheckSchema>;
@@ -144,7 +184,7 @@ export type DependencyLockCheckConfig = z.infer<typeof DependencyLockCheckSchema
  * CI/CD Configuration Schema
  */
 export const CIConfigSchema = z.object({
-  /** Node.js versions to test in CI (default: ['20', '22']) */
+  /** Node.js versions to test in CI (default: the version in package.json engines, else 22) */
   nodeVersions: z.array(z.string()).optional(),
 
   /** Operating systems to test in CI (default: ['ubuntu-latest']) */
@@ -155,7 +195,7 @@ export const CIConfigSchema = z.object({
    *
    * Auto-detection priority:
    * 1. package.json packageManager field
-   * 2. Lock file detection (bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml)
+   * 2. Lock file detection (bun.lock or bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml)
    *    Note: npm preferred over pnpm when both exist (more conservative default)
    *
    * Explicit configuration overrides auto-detection.
@@ -196,6 +236,9 @@ export const CIConfigSchema = z.object({
   /** Optional: GitHub Actions permissions for the workflow */
   permissions: z.record(z.string()).optional(),
 
+  /** Optional: Suite the generated workflow runs (read only by generate-workflow and doctor) */
+  suite: z.string().optional(),
+
   /** Optional: Concurrency settings for CI workflows */
   concurrency: z.object({
     /** Concurrency group expression */
@@ -219,13 +262,13 @@ export const SecretScanningSchema = z.object({
 
   /**
    * Command to run for secret scanning (optional)
-   * - Explicit command: "gitleaks protect --staged --verbose"
+   * - Explicit command: "gitleaks protect --staged --verbose --redact"
    * - Omit or "autodetect": Automatically detect and run available tools
    *
    * Default: autodetect (runs tools based on config file presence)
    * - Checks for .gitleaks.toml/.gitleaksignore and .secretlintrc.json
    * - Runs gitleaks if available and configured
-   * - Runs secretlint (via npx) if configured
+   * - Runs secretlint if configured
    * - Falls back to gitleaks or secretlint if no config files present
    */
   scanCommand: z.string().min(1, 'scanCommand cannot be empty').optional(),
@@ -290,6 +333,9 @@ export const HooksConfigSchema = z.object({
 
     /** Secret scanning configuration (optional) */
     secretScanning: SecretScanningSchema.optional(),
+
+    /** Suite `vv pre-commit` runs; required when validation.suites is present */
+    suite: z.string().optional(),
   }).strict().optional().default({
     enabled: true,
     command: DEFAULT_PRE_COMMIT_COMMAND,
@@ -327,9 +373,7 @@ export type LockingConfig = z.infer<typeof LockingConfigSchema>;
 /**
  * Extractor Trust Level
  *
- * Controls security sandbox behavior for extractors:
- * - 'full': Run with full Node.js access (trusted code)
- * - 'sandbox': Run in isolated V8 context with limited API access (untrusted code)
+ * Accepted, but has no effect: every extractor runs with full Node.js access.
  */
 export const ExtractorTrustLevelSchema = z.enum(['full', 'sandbox']);
 
@@ -338,13 +382,13 @@ export type ExtractorTrustLevel = z.infer<typeof ExtractorTrustLevelSchema>;
 /**
  * Extractor Category Config Schema
  *
- * Shared configuration for built-in and local plugin extractors.
+ * Accepted, but has no effect.
  */
 export const ExtractorCategoryConfigSchema = z.object({
-  /** Trust level for extractors in this category (default varies by category) */
+  /** No effect, see ExtractorTrustLevelSchema */
   trust: ExtractorTrustLevelSchema.optional(),
 
-  /** List of extractor names to disable (default: []) */
+  /** No effect: nothing is disabled */
   disable: z.array(z.string()).optional().default([]),
 }).strict();
 
@@ -353,13 +397,13 @@ export type ExtractorCategoryConfig = z.infer<typeof ExtractorCategoryConfigSche
 /**
  * External Extractor Config Schema
  *
- * Configuration for an explicit npm package extractor.
+ * Accepted, but has no effect: the package is not loaded.
  */
 export const ExternalExtractorConfigSchema = z.object({
   /** npm package name (e.g., '@my-org/vibe-validate-plugin-gradle') */
   package: z.string().min(1, 'Package name cannot be empty'),
 
-  /** Trust level (default: 'sandbox') */
+  /** No effect, see ExtractorTrustLevelSchema */
   trust: ExtractorTrustLevelSchema.optional().default('sandbox'),
 }).strict();
 
@@ -368,31 +412,20 @@ export type ExternalExtractorConfig = z.infer<typeof ExternalExtractorConfigSche
 /**
  * Extractors Configuration Schema
  *
- * Controls extractor plugin loading, trust levels, and selective disabling.
+ * Accepted, but has no effect: local plugins in vibe-validate-local-plugins/ are
+ * always loaded, and run with full access to the system.
  */
 export const ExtractorsConfigSchema = z.object({
-  /**
-   * Built-in extractors configuration
-   * Default: { trust: 'full', disable: [] }
-   */
   builtins: ExtractorCategoryConfigSchema.optional().default({
     trust: 'full',
     disable: [],
   }),
 
-  /**
-   * Local plugins configuration (auto-discovered from vibe-validate-local-plugins/)
-   * Default: { trust: 'sandbox', disable: [] }
-   */
   localPlugins: ExtractorCategoryConfigSchema.optional().default({
     trust: 'sandbox',
     disable: [],
   }),
 
-  /**
-   * External npm package extractors (explicit registration required)
-   * Default: []
-   */
   external: z.array(ExternalExtractorConfigSchema).optional().default([]),
 }).strict();
 
@@ -432,16 +465,7 @@ export const VibeValidateConfigSchema = z.object({
     concurrencyScope: 'directory',
   }),
 
-  /**
-   * Extractor plugins configuration (optional)
-   *
-   * Controls trust levels and selective disabling for extractors:
-   * - Built-in extractors (shipped with vibe-validate)
-   * - Local plugins (auto-discovered from vibe-validate-local-plugins/)
-   * - External npm packages (explicit registration required)
-   *
-   * Default: { builtins: { trust: 'full', disable: [] }, localPlugins: { trust: 'sandbox', disable: [] }, external: [] }
-   */
+  /** Extractor plugins configuration: accepted, but has no effect, see ExtractorsConfigSchema */
   extractors: ExtractorsConfigSchema.optional().default({
     builtins: { trust: 'full', disable: [] },
     localPlugins: { trust: 'sandbox', disable: [] },
@@ -458,7 +482,14 @@ export const VibeValidateConfigSchema = z.object({
    * - Teams wanting to improve validation feedback
    */
   developerFeedback: z.boolean().optional().default(false),
-}).strict();
+}).strict().superRefine((config, ctx) => {
+  // Reached when the structure parsed (possibly with non-fatal issues); the
+  // loader and safeValidateConfig also run findConfigIssues on the raw object,
+  // so a structural failure never hides these.
+  for (const issue of findConfigIssues(config)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: issue.path, message: issue.message });
+  }
+});
 
 // Use input type (before defaults applied) to maintain optional field semantics
 export type VibeValidateConfig = z.input<typeof VibeValidateConfigSchema>;
@@ -472,10 +503,46 @@ export type VibeValidateConfig = z.input<typeof VibeValidateConfigSchema>;
  */
 export const validateConfig = createStrictValidator(VibeValidateConfigSchema);
 
+/** Format a path and message the way createSafeValidator does. */
+function formatIssue(path: ReadonlyArray<string | number>, message: string): string {
+  return path.length > 0 ? `${path.join('.')}: ${message}` : message;
+}
+
+/**
+ * A Zod issue as text, or nothing for a step's `runScope`: to Zod it is only an
+ * unknown key, and `findConfigIssues` says what replaces it. Other unknown keys
+ * of the same step stay.
+ */
+function describeZodIssue(issue: z.ZodIssue): string[] {
+  if (issue.code !== z.ZodIssueCode.unrecognized_keys || issue.path.at(-2) !== 'steps') {
+    return [formatIssue(issue.path, issue.message)];
+  }
+  const keys = issue.keys.filter((key) => key !== 'runScope');
+  if (keys.length === 0) return [];
+  const { message } = z.defaultErrorMap({ ...issue, keys }, { data: undefined, defaultError: issue.message });
+  return [formatIssue(issue.path, message)];
+}
+
 /**
  * Safe validation function for VibeValidateConfig
+ *
+ * Reports every error at once: Zod's issues merged with the startup errors
+ * found on the raw object (so a structural failure does not hide them), each
+ * distinct message once.
  *
  * @param config - Configuration data to validate
  * @returns Validation result with success/error information
  */
-export const safeValidateConfig = createSafeValidator(VibeValidateConfigSchema);
+export function safeValidateConfig(config: unknown):
+  | { success: true; data: z.infer<typeof VibeValidateConfigSchema> }
+  | { success: false; errors: string[] } {
+  const result = VibeValidateConfigSchema.safeParse(config);
+  if (result.success) {
+    return { success: true, data: result.data };
+  }
+  const errors = [
+    ...result.error.errors.flatMap((issue) => describeZodIssue(issue)),
+    ...findConfigIssues(config).map((issue) => formatIssue(issue.path, issue.message)),
+  ];
+  return { success: false, errors: [...new Set(errors)] };
+}

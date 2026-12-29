@@ -6,9 +6,10 @@
 
 import { basename } from 'node:path';
 
-import type { VibeValidateConfig } from '@vibe-validate/config';
+import { DEFAULT_SUITE, resolveSuite, type VibeValidateConfig } from '@vibe-validate/config';
 import chalk from 'chalk';
 import type { Command } from 'commander';
+import { stringify as stringifyYaml } from 'yaml';
 
 import { getCommandName } from '../utils/command-name.js';
 import { displayConfigErrors } from '../utils/config-error-reporter.js';
@@ -137,25 +138,19 @@ function displayVerboseConfig(config: VibeValidateConfig, configPath: string): v
  * Display configuration in YAML format (simplified)
  */
 function displayYamlConfig(config: VibeValidateConfig): void {
-  // Simple YAML-like output
-  console.log('validation:');
-
-  if (config.validation?.phases) {
-    console.log('  phases:');
-    for (const phase of config.validation.phases) {
-      console.log(`    - name: ${phase.name}`);
-      console.log(`      parallel: ${phase.parallel ?? false}`);
-      console.log(`      steps: ${phase.steps?.length ?? 0}`);
-    }
-  }
-
-  if (config.git) {
-    console.log('git:');
-    console.log(`  mainBranch: ${config.git.mainBranch ?? 'main'}`);
-    console.log(`  autoSync: ${config.git.autoSync ?? false}`);
-  }
-
-  // Output config removed - state files are always YAML
+  const { validation, hooks, git } = config;
+  const hookSuite = resolveSuite(config, undefined, 'pre-commit');
+  const summary = {
+    validation: {
+      ...(validation.suites ? { suites: validation.suites } : {}),
+      phases: validation.phases.map(({ name, parallel, steps }) => ({ name, parallel: parallel ?? false, steps: steps.length })),
+    },
+    ...(hooks?.preCommit?.suite ? { hooks: { preCommit: { suite: hookSuite } } } : {}),
+    ...(git ? { git: { mainBranch: git.mainBranch ?? 'main', autoSync: git.autoSync ?? false } } : {}),
+  };
+  const cmd = getCommandName();
+  console.log(`# \`${cmd} validate\` runs suite ${DEFAULT_SUITE}; \`${cmd} pre-commit\` runs suite ${hookSuite}`);
+  console.log(stringifyYaml(summary).trimEnd());
 }
 
 /**
@@ -174,8 +169,8 @@ The \`config\` command displays your resolved vibe-validate configuration and va
 
 1. Locates vibe-validate.config.yaml in the current directory
 2. Loads and parses the YAML configuration
-3. Validates against the vibe-validate schema
-4. Displays the configuration in YAML format
+3. Validates against the vibe-validate schema, reporting every error
+4. Displays its suites, phases, the suite the pre-commit hook runs and the git settings, in YAML format
 5. Optionally shows verbose details with explanations
 
 ## Options

@@ -15,7 +15,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import type { ErrorExtractorResult } from '@vibe-validate/extractors';
-import { normalizedTmpdir } from '@vibe-validate/utils';
+import { normalizedTmpdir, privateTempRootPath } from '@vibe-validate/utils';
+import { plantDirectoryLink, useTempDirectory } from '@vibe-validate/utils/test-helpers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WatchPRResult } from '../../src/schemas/watch-pr-result.schema.js';
@@ -87,11 +88,34 @@ describe('CacheManager', () => {
         .catch(() => false);
       expect(dirExists).toBe(true);
     });
+  });
 
-    it('should use OS temp directory by default', () => {
-      const defaultCacheManager = new CacheManager(repoName, prNumber);
-      const expectedBase = path.join(normalizedTmpdir(), 'vibe-validate');
-      expect(defaultCacheManager['cacheDir']).toContain(expectedBase);
+  describe('in the default location', () => {
+    beforeEach(() => {
+      useTempDirectory(vi, tmpDir);
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+
+    it('should use the private temp folder', async () => {
+      const cacheDir = new CacheManager(repoName, prNumber)['cacheDir'];
+
+      expect(cacheDir).toBe(path.join(privateTempRootPath(), 'watch-pr-cache', repoName, String(prNumber)));
+      expect((await fs.stat(path.join(cacheDir, 'logs'))).isDirectory()).toBe(true);
+    });
+
+    it('should create and write nothing through a link planted at the root', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const target = plantDirectoryLink(privateTempRootPath(), path.join(tmpDir, 'link-target'));
+
+      const manager = new CacheManager(repoName, prNumber);
+
+      await expect(manager.saveLog(1, 'logs')).rejects.toThrow('is a symlink');
+      expect(await fs.readdir(target)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 

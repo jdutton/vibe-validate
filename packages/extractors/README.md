@@ -1,33 +1,20 @@
 # @vibe-validate/extractors
 
-LLM-optimized error extractors for validation output.
+Turns the output of development tools into short, structured error lists for LLMs and people.
 
 ## Features
 
-- **Intelligent Error Extraction**: Automatically detects tool type and applies appropriate extractor
-- **Token-Efficient Output**: Limits errors to first 10, removes noise, focuses on actionable info
-- **Actionable Guidance**: Provides tool-specific fixing suggestions
-- **Zero Dependencies**: Pure TypeScript implementation
+- **Recognizes the tool** from its output
+- **Structured errors**: file, line, column and message, the first ten of them
+- **Guidance** for known kinds of errors
+- **Plugins** for tools that are not built in
 
-## Supported Extractors
+## Supported tools
 
-### Test Frameworks
-- **Vitest**: Dual format support (Format 1 & 2), assertion errors, test hierarchy
-- **Jest**: Comprehensive error extraction, all failure types supported
-- **Mocha**: Native Mocha output format, stack trace parsing
-- **Jasmine**: Angular ecosystem support, Message:/Stack: section parsing
-- **TAP (Test Anything Protocol)**: Covers Tape, node-tap, YAML diagnostics parsing
-- **Ava**: Node.js community favorite, detailed block parsing with quality metadata
-- **Playwright**: Modern E2E testing, numbered failure blocks, stack trace extraction
-- **JUnit XML**: Universal test format for any framework with XML output
-
-### Code Quality Tools
-- **TypeScript (tsc)**: Parses `file(line,col): error TSxxxx: message` format
-- **ESLint**: Parses `file:line:col - severity message [rule]` format
-- **OpenAPI**: Filters validation errors from specification validators
-
-### Fallback
-- **Generic**: Fallback for unknown tools (removes npm noise)
+- **Test frameworks**: Vitest, Jest, Mocha, Jasmine, AVA, Playwright, pytest, TAP (tape, node-tap), JUnit XML
+- **Compilers and linters**: TypeScript (`tsc`), ESLint
+- **Maven**: compiler, Surefire, Checkstyle
+- **Everything else**: a generic extractor that keeps the lines that look like errors
 
 ## Installation
 
@@ -37,143 +24,59 @@ npm install @vibe-validate/extractors
 
 ## Usage
 
-### Smart Extractor (Recommended)
-
-Auto-detects tool type from step name:
-
 ```typescript
-import { extractByStepName } from '@vibe-validate/extractors';
+import { autoDetectAndExtract } from '@vibe-validate/extractors';
 
-const result = extractByStepName('TypeScript Type Checking', tscOutput);
+const output = "src/index.ts(42,5): error TS2322: Type 'string' is not assignable to type 'number'.";
+const result = autoDetectAndExtract(output, 1);
 
-console.log(result.summary);      // "3 type error(s), 0 warning(s)"
-console.log(result.guidance);     // "Type mismatch - check variable/parameter types"
-console.log(result.cleanOutput);  // Clean, formatted error list
-console.log(result.errors);       // Structured error array
+console.log(result.summary);
+console.log(result.metadata?.detection?.extractor); // typescript
+for (const error of result.errors) {
+  console.log(`${error.file}:${error.line} ${error.message}`);
+}
 ```
 
-### Direct Extractor Usage
+Pass the exit code of the command as the second argument if you have it: it tells a failed run from a passed one. If you have both streams, pass `{ stdout, stderr, combined }` instead of a string.
 
-Use direct extractors when:
-- You know the exact tool being used
-- You want explicit control over extraction
-- You need tool-specific options
+### One extractor directly
 
-**Example: Using Jest extractor directly**
+Each built-in extractor is exported as a plugin object, for example `typescriptPlugin`, `eslintPlugin`, `vitestPlugin` or `genericPlugin`:
 
 ```typescript
-import { extractJestErrors } from '@vibe-validate/extractors';
-import { execSync } from 'child_process';
+import { jestPlugin } from '@vibe-validate/extractors';
 
-const jestOutput = execSync('npx jest --no-coverage').toString();
-const result = extractJestErrors(jestOutput);
-
-console.log(`Found ${result.errors.length} test failures`);
-console.log(`Quality: ${result.metadata?.confidence}% confidence`);
-result.errors.forEach(error => {
-  console.log(`  ${error.file}:${error.line} - ${error.message}`);
-});
+const output = 'PASS test/a.test.js';
+const { confidence } = jestPlugin.detect(output); // 0 to 100
+const result = jestPlugin.extract(output);
+console.log(confidence, result.totalErrors);
 ```
 
-**All available extractors:**
-
-```typescript
-import {
-  // Test framework extractors
-  extractVitestErrors,
-  extractJestErrors,
-  extractMochaErrors,
-  extractJasmineErrors,
-  extractTAPErrors,
-  extractAvaErrors,
-  extractPlaywrightErrors,
-  extractJUnitErrors,
-
-  // Code quality extractors
-  extractTypeScriptErrors,
-  extractESLintErrors,
-  extractOpenAPIErrors,
-
-  // Fallback
-  extractGenericErrors
-} from '@vibe-validate/extractors';
-```
-
-### Utilities
+### Helpers
 
 ```typescript
 import { stripAnsiCodes, extractErrorLines } from '@vibe-validate/extractors';
 
-const clean = stripAnsiCodes(colorfulOutput);
-const errorLines = extractErrorLines(verboseOutput);
+console.log(stripAnsiCodes('\u001B[31mred\u001B[0m')); // red
+console.log(extractErrorLines('ok\nError: something broke\nok'));
 ```
 
-## API
+## Result
 
-### `extractByStepName(stepName: string, output: string): ErrorExtractorResult`
+| Field | Meaning |
+|-------|---------|
+| `summary` | One line |
+| `totalErrors` | How many errors were found |
+| `errors` | The first ten: `message`, and where known `file`, `line`, `column`, `code`, `severity` |
+| `guidance` | Optional advice |
+| `errorSummary` | Optional formatted text |
+| `metadata` | Which extractor was used (`detection`), and how sure it is |
 
-Smart extractor with auto-detection.
+The package publishes this shape as `error-extractor-result.schema.json`, and the matching Zod schema as `ErrorExtractorResultSchema`.
 
-**Detection rules:**
-- TypeScript: Step name contains "TypeScript" or "typecheck"
-- ESLint: Step name contains "ESLint" or "lint"
-- Vitest: Output contains `❯` marker or `FAIL` keyword
-- Jest: Output contains `FAIL` or `●` bullet pattern
-- Mocha: Output contains Mocha's passing/failing summary format
-- Jasmine: Output contains "Failures:" header
-- TAP: Output contains "TAP version" or "not ok" format
-- Ava: Output contains `✘ [fail]:` pattern
-- Playwright: Output contains `✘` with `.spec.ts` references
-- JUnit XML: Output starts with `<?xml` and contains `<testsuite>`
-- OpenAPI: Step name contains "OpenAPI"
-- Generic: Fallback for unknown types
+## Write your own
 
-### Type Definitions
-
-```typescript
-interface FormattedError {
-  file?: string;
-  line?: number;
-  column?: number;
-  message: string;
-  code?: string;
-  severity?: 'error' | 'warning';
-  context?: string;
-  guidance?: string;
-}
-
-interface ExtractionMetadata {
-  confidence: number;              // 0-100: Based on pattern match quality
-  completeness: number;            // % of failures with file + line + message
-  issues: string[];                // Problems encountered during extraction
-  suggestions?: string[];          // For developerFeedback mode only
-}
-
-interface ErrorExtractorResult {
-  errors: FormattedError[];        // First 10 errors (structured)
-  summary: string;                 // Human-readable summary
-  totalCount: number;              // Total error count
-  guidance?: string;               // Actionable fixing guidance
-  cleanOutput: string;             // Clean formatted output for YAML/JSON
-  metadata?: ExtractionMetadata;   // Extraction quality metadata
-}
-```
-
-## Why LLM-Optimized?
-
-1. **Token Efficiency**: Limits output to first 10 errors (most relevant)
-2. **Noise Removal**: Strips ANSI codes, npm headers, stack traces
-3. **Structured Data**: Provides parseable error objects with file:line:col
-4. **Actionable Guidance**: Suggests specific fixes based on error codes
-5. **Clean Embedding**: `cleanOutput` ready for YAML/JSON state files
-
-## Design Philosophy
-
-**Agent-First**: Designed for consumption by AI assistants (Claude Code, Cursor, etc.), not just humans.
-
-**Deterministic**: Same input always produces same output (no timestamps, no randomness).
-
-**Minimal**: Zero runtime dependencies, pure TypeScript.
+See the [authoring-extractors skill](../../docs/skills/authoring-extractors/SKILL.md). `@vibe-validate/extractors/testing` has assertion helpers for the tests of a plugin.
 
 ## License
 

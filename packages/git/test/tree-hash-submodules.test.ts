@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 
+import { withStagedTempIndex } from '../src/temp-index.js';
 import { getSubmodules, type SubmoduleInfo } from '../src/tree-hash.js';
 
 import {
@@ -14,6 +15,13 @@ import {
   initSubmodules,
   setupSingleSubmodule,
 } from './helpers/submodule-test-helpers.js';
+
+/** List submodules the way the tree hash does: on a temporary index holding `git add --all`. */
+function listSubmodules(): SubmoduleInfo[] {
+  const listing = withStagedTempIndex({}, (context) => getSubmodules(context));
+  if (!listing.ok) throw new Error(`expected a complete listing, got unknown: ${listing.cause}`);
+  return listing.submodules;
+}
 
 describe('getSubmodules', () => {
   const testDir = join(process.cwd(), 'test-fixtures', 'submodules-test');
@@ -44,16 +52,16 @@ describe('getSubmodules', () => {
   });
 
   it('should return empty array when no submodules exist', () => {
-    const submodules = getSubmodules();
-    expect(submodules).toEqual([]);
+    expect(listSubmodules()).toEqual([]);
   });
 
   it('should detect single submodule', () => {
     setupSingleSubmodule(testDir, 'libs/auth', 'https://github.com/example/auth.git');
 
-    const submodules = getSubmodules();
+    const submodules = listSubmodules();
     expect(submodules).toHaveLength(1);
     expect(submodules[0].path).toBe('libs/auth');
+    expect(submodules[0].gitlink).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it('should detect multiple submodules', () => {
@@ -78,10 +86,20 @@ describe('getSubmodules', () => {
     // Initialize submodules
     initSubmodules();
 
-    const submodules = getSubmodules();
+    const submodules = listSubmodules();
     expect(submodules).toHaveLength(2);
 
     const paths = submodules.map((s: SubmoduleInfo) => s.path).sort((a, b) => a.localeCompare(b));
     expect(paths).toEqual(['libs/auth', 'vendor/foo']);
+  });
+
+  it('reports unknown, naming the path, for an embedded repository staged with no .gitmodules entry', () => {
+    // Only the temporary index holds this gitlink, so only a listing on it sees it.
+    createSubmoduleRepo(join(testDir, 'vendor/emb'));
+
+    const listing = withStagedTempIndex({}, (context) => getSubmodules(context));
+
+    expect(listing.ok).toBe(false);
+    expect(listing.ok ? '' : listing.cause).toContain("'vendor/emb'");
   });
 });

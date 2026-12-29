@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { normalizePath } from '@vibe-validate/utils';
 import { describe, it, expect, afterEach } from 'vitest';
 
-import { normalizedTmpdir, mkdirSyncReal, toForwardSlash } from '../src/path-helpers.js';
+import { isWithin, normalizedTmpdir, mkdirSyncReal, toForwardSlash } from '../src/path-helpers.js';
 
 describe('path-helpers', () => {
   const testDirs: string[] = [];
@@ -25,6 +25,22 @@ describe('path-helpers', () => {
       }
     }
     testDirs.length = 0;
+  });
+
+  describe('isWithin()', () => {
+    const root = join(normalizedTmpdir(), 'repo');
+
+    it.each([['the folder itself', root], ['a folder in it', join(root, 'a', 'b')], ['a name that begins with dots', join(root, '..a')]])('takes %s', (_what, path) => {
+      expect(isWithin(root, path)).toBe(true);
+    });
+
+    it.each([
+      ['a sibling with the same beginning', `${root}-other`],
+      ['the parent', join(root, '..')],
+      ['another drive', process.platform === 'win32' ? String.raw`Q:\repo` : '/'],
+    ])('refuses %s', (_what, path) => {
+      expect(isWithin(root, path)).toBe(false);
+    });
   });
 
   describe('normalizedTmpdir()', () => {
