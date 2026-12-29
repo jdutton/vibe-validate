@@ -68,7 +68,7 @@ pnpm release:patch
 **After automation completes, you still need to:**
 
 1. **Push to GitHub**: `git push origin main --tags`
-2. **Publish to npm**: `pnpm publish:all` (includes pre-publish validation)
+2. **Publish to npm**: automatic when the tag is pushed; see [automated publishing](./automated-publishing.md)
 
 ## Manual Release Process (Advanced)
 
@@ -140,17 +140,7 @@ This pushes both the commit and the tag to GitHub.
 
 ### Step 7: Publish to npm
 
-```bash
-pnpm publish:all
-```
-
-This runs `pnpm pre-publish` first (validation check), then publishes all 5 packages to npm in the correct dependency order:
-
-1. `@vibe-validate/extractors` (no dependencies)
-2. `@vibe-validate/git` (no dependencies)
-3. `@vibe-validate/config` (depends on extractors)
-4. `@vibe-validate/core` (depends on extractors, git)
-5. `@vibe-validate/cli` (depends on all other packages)
+Pushing the tag publishes. To do it by hand if the workflow cannot, see [Publishing Guide](./publishing.md).
 
 ## Dry Run Testing
 
@@ -170,39 +160,6 @@ The `version:patch`, `version:minor`, and `version:major` scripts use `pnpm -r e
 
 **Manual version changes are NOT recommended** - always use the npm scripts.
 
-## GitHub Actions (Future)
-
-Once the repository is public on GitHub, we can automate releases with GitHub Actions:
-
-```yaml
-# .github/workflows/publish.yml (FUTURE)
-name: Publish to npm
-
-on:
-  push:
-    tags:
-      - 'v*'
-
-jobs:
-  publish:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
-      - run: pnpm install
-      - run: pnpm build
-      - run: pnpm pre-publish
-      - run: pnpm publish:all
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-```
-
-This would automatically publish to npm when a version tag is pushed to GitHub.
-
 ## Rollback Strategy
 
 If a published version has critical bugs:
@@ -219,8 +176,7 @@ npm deprecate @vibe-validate/config@0.9.4 "Critical bug - use 0.9.5 instead"
 
 ```bash
 # Fix the bug
-pnpm release:patch    # Bumps to 0.9.5
-pnpm publish:all      # Publishes fixed version
+pnpm release:patch    # Bumps to 0.9.5; pushing its tag publishes it
 ```
 
 **NEVER use `npm unpublish`** - this breaks existing users and is generally discouraged by npm.

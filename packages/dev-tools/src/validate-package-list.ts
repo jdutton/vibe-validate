@@ -1,8 +1,7 @@
 /**
  * Shared package list validation logic
  *
- * Used by both pre-publish-check.ts and publish-with-rollback.ts
- * to ensure all packages in packages/ are accounted for.
+ * Used by pre-publish-check.ts to ensure all packages in packages/ are accounted for.
  */
 
  

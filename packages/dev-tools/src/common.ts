@@ -8,8 +8,6 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { getPackageVersion } from '../../utils/dist/package-manager.js';
-
 /**
  * Get __filename equivalent in ESM
  */
@@ -48,16 +46,6 @@ export type Color = keyof typeof colors;
  */
 export function log(message: string, color: Color = 'reset'): void {
   console.log(`${colors[color]}${message}${colors.reset}`);
-}
-
-/**
- * Get the version of a package for a specific npm dist-tag
- * @param packageName - Package name (e.g., 'vibe-validate', '@vibe-validate/cli')
- * @param tag - npm dist-tag (e.g., 'latest', 'next')
- * @returns Version string or null if not found
- */
-export function getNpmTagVersion(packageName: string, tag: string): string | null {
-  return getPackageVersion(packageName, tag);
 }
 
 /**

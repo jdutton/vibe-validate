@@ -63,7 +63,7 @@
     "pre-release": "tsx packages/dev-tools/src/pre-publish-check.ts --release-readiness",
     "verify-npm-packages": "tsx packages/dev-tools/src/verify-npm-packages.ts",
     "publish:dry-run": "pnpm -r --filter='@vibe-validate/*' exec npm publish --dry-run",
-    "publish:all": "tsx packages/dev-tools/src/publish-all.ts \"$@\"",
+    "publish:all": "tsx packages/dev-tools/src/publish-packages.ts",
     "version:patch": "tsx packages/dev-tools/src/bump-version.ts patch",
     "version:minor": "tsx packages/dev-tools/src/bump-version.ts minor",
     "version:major": "tsx packages/dev-tools/src/bump-version.ts major",

@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write  # For creating GitHub releases
-      id-token: write  # For npm provenance
+      id-token: write  # npm trusted publishing and provenance
 
     steps:
       - name: Checkout repository
@@ -25,9 +25,28 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          # Trusted publishing needs a newer npm than Node 22 ships.
+          # No registry-url and no NODE_AUTH_TOKEN: they give npm a placeholder
+          # token, which hides why a sign-in failed.
+          node-version: "24"
           cache: pnpm
-          registry-url: 'https://registry.npmjs.org'
+
+      # npm has no token here. It trades this job's identity for a short-lived one
+      # per package. See docs/contributing/automated-publishing.md.
+      - name: Check the preconditions of trusted publishing
+        env:
+          MINIMUM: '11.5.1'
+        run: |
+          NPM_VERSION=$(npm --version)
+          if [ "$(printf '%s\n' "$MINIMUM" "$NPM_VERSION" | sort -V | sed -n 1p)" != "$MINIMUM" ]; then
+            echo "::error::npm $NPM_VERSION is older than $MINIMUM, the first with trusted publishing. Nothing was published."
+            exit 1
+          fi
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::This job has no identity to give npm: it needs 'id-token: write'. Nothing was published."
+            exit 1
+          fi
+          echo "npm $NPM_VERSION, with an identity to present"
 
       - name: Extract version from tag
         id: version
@@ -53,12 +72,13 @@ jobs:
       - name: Run pre-publish checks
         run: pnpm pre-publish
 
-      - name: Publish packages with rollback safety
+      # Skips what is already on npm, so re-running this job finishes a partial
+      # publish. Verbose, because npm says why a sign-in failed only at that level.
+      - name: Publish packages
         id: publish
-        run: pnpm exec tsx packages/dev-tools/src/publish-with-rollback.ts ${{ steps.version.outputs.version }}
+        run: pnpm exec tsx packages/dev-tools/src/publish-packages.ts ${{ steps.version.outputs.version }}
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_PROVENANCE: true
+          NPM_CONFIG_LOGLEVEL: verbose
 
       - name: Publish Claude marketplace (next)
         env:
@@ -99,7 +119,7 @@ jobs:
       - name: Cleanup temporary files
         if: always()
         run: |
-          rm -f .changelog-release.md .publish-manifest.json
+          rm -f .changelog-release.md
           echo "✅ Cleanup complete"
 
       - name: Publish summary
@@ -112,12 +132,6 @@ jobs:
 
           if [ "${{ steps.version_type.outputs.is_stable }}" = "true" ]; then
             echo "**Type:** Stable release" >> $GITHUB_STEP_SUMMARY
-
-            if [ "${{ steps.version_type.outputs.update_next }}" = "true" ]; then
-              echo "**@next Tag:** Updated" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "**@next Tag:** Not updated (already newer)" >> $GITHUB_STEP_SUMMARY
-            fi
 
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "**GitHub Release:** [View Release](https://github.com/${{ github.repository }}/releases/tag/${{ steps.version.outputs.tag }})" >> $GITHUB_STEP_SUMMARY
