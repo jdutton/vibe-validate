@@ -10,30 +10,19 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import { packageExists } from '../../utils/dist/package-manager.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const rootDir = join(__dirname, '..');
+import { PROJECT_ROOT } from './common.js';
+import { PUBLISHED_PACKAGES } from './package-lists.js';
 
 // Get expected version from CLI or package.json
 const expectedVersion = process.argv.includes('--version')
   ? process.argv[process.argv.indexOf('--version') + 1]
-  : JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf-8')).version;
+  : JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf-8')).version;
 
-// Publishable packages (exclude test-only packages)
-const publishablePackages = [
-  '@vibe-validate/extractors',
-  '@vibe-validate/git',
-  '@vibe-validate/config',
-  '@vibe-validate/history',
-  '@vibe-validate/core',
-  '@vibe-validate/cli',
-  'vibe-validate'
-];
+const publishablePackages = PUBLISHED_PACKAGES.map((dir) => (dir === 'vibe-validate' ? dir : `@vibe-validate/${dir}`));
 
 console.log(`🔍 Verifying npm packages for version ${String(expectedVersion)}...\n`);
 
@@ -88,12 +77,7 @@ if (allPublished) {
     console.log('');
   }
 
-  console.log('Run the missing publish scripts:');
-  for (const r of missing) {
-    const pkgName = r.package.replace('@vibe-validate/', '').replace('vibe-validate', 'umbrella');
-    console.log(`  pnpm publish:${pkgName}`);
-  }
-  console.log('');
+  console.log('Re-run the publish job for this tag: it publishes only what is missing.\n');
 
   process.exit(1);
 }

@@ -7,12 +7,13 @@ This document describes the automated publishing workflow for vibe-validate pack
 The automated publishing system uses GitHub Actions to:
 - Publish all 8 packages to npm when a version tag is pushed
 - Create GitHub releases with CHANGELOG content (stable versions only)
-- Handle rollback automatically if any publish fails
+- Finish a partial publish when the job is re-run
 - Support both RC (pre-release) and stable release workflows
 
 ### Key Features
 
-- **Safety First**: Rollback via unpublish/deprecate if any package fails
+- **No npm token**: CI signs in with npm trusted publishing, so nothing expires
+- **Resumable**: stops at the first failure; a re-run publishes only what is missing
 - **Semver-Aware**: RC versions use `@next`, stable updates both `@latest` and `@next` (if newer)
 - **CHANGELOG-Driven**: Extracts release notes automatically from CHANGELOG.md
 - **Transparent**: Clear logging, error reporting, and GitHub summaries
@@ -44,7 +45,7 @@ npm install vibe-validate@0.17.6-rc.1
 
 #### Stable Versions (e.g., `v0.17.6`)
 - ✅ Publish to npm with `@latest` tag
-- ✅ Update `@next` tag IF stable version is semver-newer than current `@next`
+- ✅ Move `@next` too where the stable version is newer (needs the dist-tag permission below; otherwise the log prints the commands)
 - ✅ Create GitHub release with CHANGELOG content
 - **Use Case**: Production-ready releases
 
@@ -62,56 +63,47 @@ npm install vibe-validate@latest
 2. Build all packages
 3. Run pre-publish checks
 4. Publish 8 packages in dependency order:
-   - utils → config → extractors → git → history → core → cli → vibe-validate
-5. Track published packages for rollback safety
+   - utils → config → extractors → git → core → history → cli → vibe-validate
+   - Refuses to start if npm cannot be read, or if a newer release already holds the tag
 
 **Phase 2: Update @next Tag** (stable only, if needed)
 1. Query current `@next` version from npm
 2. Compare using semver: `stable > current_next`
-3. If newer: Add `@next` tag to all 8 packages
-4. If not newer: Skip (prevents downgrade)
+3. If newer: move `@next`
+4. If not newer: skip (prevents downgrade)
+5. If npm refuses: warn and print the commands; the release itself is already out
 
 **Phase 3: Create GitHub Release** (stable only)
 1. Extract version section from CHANGELOG.md
 2. Create release with extracted content
 3. Link to tag
 
-**Rollback Phase** (on any failure)
-1. Read `.publish-manifest.json` (tracks published packages)
-2. For each published package (reverse order):
-   - Try: `npm unpublish <pkg>@<version>`
-   - If fails (72hr limit): `npm deprecate <pkg>@<version>` with warning
-3. Output clear error and recovery guide
-
 ## Setup Instructions
 
-### Step 1: Create npm Automation Token
+### Step 1: Register the publish job with npm
 
-1. Log in to https://www.npmjs.com
-2. Navigate to: **Settings → Access Tokens → Generate New Token**
-3. Select **"Granular Access Token"**
-4. Configure:
-   - **Name**: `GitHub Actions - vibe-validate`
-   - **Expiration**: 1 year (set calendar reminder to rotate)
-   - **Packages**: Select all 8 packages:
-     - `vibe-validate`
-     - `@vibe-validate/cli`
-     - `@vibe-validate/config`
-     - `@vibe-validate/core`
-     - `@vibe-validate/extractors`
-     - `@vibe-validate/git`
-     - `@vibe-validate/history`
-     - `@vibe-validate/utils`
-   - **Permissions**: **Read and write** (NOT admin)
-5. **Copy the token** (you won't see it again)
+CI has no npm token. npm trades the job's GitHub identity for a short-lived credential, one package
+at a time ([trusted publishing](https://docs.npmjs.com/trusted-publishers/)). A maintainer registers
+the job once per package, with npm 11.15.0 or later, `npm login` and a second factor:
 
-### Step 2: Configure GitHub Secret
+```bash
+npm trust github <package> --file publish.yml --repo jdutton/vibe-validate --allow-publish --yes
 
-1. Navigate to: https://github.com/jdutton/vibe-validate/settings/secrets/actions
-2. Click **"New repository secret"**
-3. **Name**: `NPM_TOKEN`
-4. **Value**: [paste token from Step 1]
-5. Click **"Add secret"**
+# Show what npm has
+npm trust list <package>
+```
+
+Tick "skip for 5 minutes" on npm's second-factor page and the other packages go through without asking.
+
+- **Do it just before a release.** A registration that has not published within 2 days expires; delete it and add it again.
+- **npm does not check the names when you save them.** Renaming `publish.yml` breaks publishing.
+- **A new package** must be published once by hand before it can be registered.
+
+### Step 2: Let the job move `@next` (optional)
+
+On npmjs.com, open each package's settings and select **Allow npm dist-tag** for its trusted
+publisher. Without it a stable release still publishes, and the log prints the
+`npm dist-tag add` commands to run by hand.
 
 ### Step 3: Verify Setup
 
@@ -264,38 +256,17 @@ git push origin main v0.17.6
 
 **Error**: Package 5 of 8 fails to publish
 
-**Automatic Handling**:
-1. Workflow attempts to unpublish packages 1-4
-2. If unpublish fails (>72hr): Deprecates with warning
-3. Workflow fails with error details
+The job stops there and lists what is on npm and what is not. Fix the cause, then re-run the job: it
+publishes only what is missing. If npm says a version already exists, wait a few minutes for its
+registry to catch up and re-run.
 
-**Manual Recovery** (if needed):
-```bash
-# Check what's published
-npm view @vibe-validate/utils@0.17.6
-npm view @vibe-validate/config@0.17.6
-# ... check all
+### Scenario 4: npm Refuses the Sign-in
 
-# Within 72 hours: Manual unpublish
-npm unpublish vibe-validate@0.17.6
-npm unpublish @vibe-validate/cli@0.17.6
-# ... reverse order
+**Error**: `ENEEDAUTH` in the "Publish packages" step
 
-# After 72 hours: Publish next patch
-pnpm bump-version 0.17.7
-# Start release process again
-```
-
-### Scenario 4: NPM_TOKEN Expired
-
-**Error**: `403 Forbidden` or authentication error
-
-**Recovery**:
-1. Log in to https://www.npmjs.com
-2. Navigate to Settings → Access Tokens
-3. **Revoke** old token
-4. Generate new token (same settings as Step 1 above)
-5. Update GitHub secret with new token
+npm's reason is on the `oidc` lines of that step's log. Usual causes: the package has no trusted
+publisher, its registration expired unused, or the repository or workflow file name does not match.
+Check with `npm trust list <package>`, register it again (Step 1), then re-run the job.
 
 ## Manual Fallback
 
@@ -311,8 +282,8 @@ pnpm -r build
 # Run pre-publish checks
 pnpm pre-publish
 
-# Publish manually
-pnpm publish:all
+# Publish manually, after npm login
+pnpm publish:all 0.17.6
 
 # Create GitHub release manually
 gh release create v0.17.6 --title "Release v0.17.6" --notes "$(tsx packages/dev-tools/src/extract-changelog.ts 0.17.6 && cat .changelog-release.md)"
@@ -322,19 +293,14 @@ See [docs/publishing.md](./publishing.md) for detailed manual procedures.
 
 ## Security Considerations
 
-### NPM_TOKEN
+### No stored npm credential
 
-- **Type**: Granular Access Token (NOT legacy token)
-- **Scope**: Limited to vibe-validate packages only
-- **Permissions**: Read + write (NOT admin)
-- **Expiration**: 1 year with rotation reminder
-- **Storage**: GitHub secrets (encrypted at rest)
-- **Access**: Only GitHub Actions workflows
-- **Logging**: Automatically masked in workflow logs
+The repository holds no npm token. Only `publish.yml` in this repository can publish, with a
+credential npm issues for that one job.
 
 ### npm Provenance
 
-The workflow enables npm provenance (`NPM_CONFIG_PROVENANCE: true`), which:
+The workflow publishes with `--provenance`, which:
 - Links published packages to GitHub Actions workflow
 - Provides supply chain transparency
 - Creates verifiable build attestation
@@ -349,7 +315,7 @@ npm view vibe-validate --json | jq .dist.attestations
 
 The workflow uses minimal permissions:
 - `contents: write` - Required for creating GitHub releases
-- `id-token: write` - Required for npm provenance
+- `id-token: write` - Required for trusted publishing and provenance
 - No other permissions granted
 
 ## Monitoring
@@ -399,20 +365,16 @@ The workflow will fail early (before publishing) if versions don't match, CHANGE
 
 ### Q: Can I re-run a failed workflow?
 
-**A:** Yes! GitHub Actions allows re-running failed workflows from the Actions UI. The workflow is idempotent for fresh runs (not for partial failures - those require manual recovery).
+**A:** Yes. It skips every package already on npm at that version and publishes the rest. It uses the workflow file stored at the tag, so a fix to the workflow needs a tag on a commit that has it.
 
 ### Q: How do I test the workflow without publishing?
 
 **A:** The publishing tools support dry-run mode:
 ```bash
-tsx packages/dev-tools/src/publish-with-rollback.ts 0.17.6 --dry-run
+pnpm publish:all 0.17.6 --dry-run
 ```
 
-This simulates the entire workflow locally without actual publishing.
-
-### Q: What if npm unpublish fails?
-
-**A:** After 72 hours, npm unpublish is restricted. The workflow automatically falls back to `npm deprecate`, which marks packages with a warning message. Users will see: "⚠️ Incomplete publish - DO NOT USE" when installing.
+This asks npm what it already has and lists what would be published.
 
 ## Related Documentation
 
@@ -425,6 +387,6 @@ This simulates the entire workflow locally without actual publishing.
 If you encounter issues:
 
 1. Check workflow logs: https://github.com/jdutton/vibe-validate/actions
-2. Verify npm token: https://www.npmjs.com/settings/jeffrdutton/tokens
+2. Read what npm trusts: `npm trust list <package>`
 3. Review this documentation
 4. File an issue: https://github.com/jdutton/vibe-validate/issues

@@ -2,8 +2,7 @@
 /**
  * Publish Tag Determination Script
  *
- * Determines npm dist-tags and version type based on version string.
- * For stable versions, checks if @next tag should be updated via semver comparison.
+ * Determines the npm dist-tag and version type from the version string.
  *
  * Usage:
  *   node tools/determine-publish-tags.js <version>
@@ -16,18 +15,17 @@
  *   is_stable=true|false
  *   is_rc=true|false
  *   primary_tag=latest|next
- *   update_next=true|false (only for stable versions)
  *
  * Exit codes:
  *   0 - Success
- *   1 - Error (invalid version, network error, etc.)
+ *   1 - Error (invalid version)
  */
 
 import { appendFileSync } from 'node:fs';
 
 import semver from 'semver';
 
-import { log, getNpmTagVersion } from './common.js';
+import { log } from './common.js';
 
 /**
  * Output GitHub Actions output variable
@@ -64,11 +62,10 @@ Outputs (GitHub Actions format):
   is_stable=true|false        # Is this a stable release?
   is_rc=true|false            # Is this an RC release?
   primary_tag=latest|next     # Primary npm dist-tag to use
-  update_next=true|false      # Should @next tag be updated? (stable only)
 
 Exit codes:
   0 - Success
-  1 - Error (invalid version, network error, etc.)
+  1 - Error (invalid version)
   `);
   process.exit(args.length === 0 ? 1 : 0);
 }
@@ -105,49 +102,11 @@ if (isStable) {
 log(`Version type: ${versionType}`, isStable ? 'green' : 'yellow');
 log(`Primary npm tag: @${primaryTag}`, 'blue');
 
-// For stable versions, check if we should update @next tag
-let updateNext = false;
-if (isStable) {
-  log('', 'reset');
-  log('Checking if @next tag should be updated...', 'blue');
-
-  try {
-    const currentNextVersion = getNpmTagVersion('vibe-validate', 'next');
-
-    if (currentNextVersion) {
-      log(`  Current @next version: ${currentNextVersion}`, 'blue');
-
-      // Compare versions using semver
-      if (semver.gt(version, currentNextVersion)) {
-        log(`  ✓ ${version} > ${currentNextVersion}`, 'green');
-        log('  → Will update @next to this stable version', 'green');
-        updateNext = true;
-      } else {
-        log(`  - ${version} <= ${currentNextVersion}`, 'yellow');
-        log('  → Will NOT update @next (already newer or equal)', 'yellow');
-        // updateNext remains false (no assignment needed)
-      }
-    } else {
-      log('  ⚠ No current @next version found on npm', 'yellow');
-      log('  → Will update @next to this stable version', 'green');
-      updateNext = true;
-    }
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    log(`  ✗ Failed to query npm registry: ${message}`, 'red');
-    log('  → Defaulting to update @next (safer)', 'yellow');
-    updateNext = true;
-  }
-}
-
 console.log('');
 log('📋 Summary:', 'blue');
 log(`  Version: ${version}`, 'reset');
 log(`  Type: ${versionType}`, 'reset');
 log(`  Primary tag: @${primaryTag}`, 'reset');
-if (isStable) {
-  log(`  Update @next: ${updateNext ? 'Yes' : 'No'}`, updateNext ? 'green' : 'yellow');
-}
 
 console.log('');
 
@@ -155,7 +114,6 @@ console.log('');
 setGitHubOutput('is_stable', isStable ? 'true' : 'false');
 setGitHubOutput('is_rc', isRC ? 'true' : 'false');
 setGitHubOutput('primary_tag', primaryTag);
-setGitHubOutput('update_next', updateNext ? 'true' : 'false');
 
 log('✅ Tag determination complete', 'green');
 console.log('');

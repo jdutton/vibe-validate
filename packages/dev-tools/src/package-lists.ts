@@ -8,8 +8,8 @@
  * - Add to PUBLISHED_PACKAGES if it should be published to npm
  * - Add to SKIP_PACKAGES if it should NOT be published (e.g., private dev tools)
  *
- * Both pre-publish-check.ts and publish-with-rollback.ts import from this file
- * to ensure they stay in sync.
+ * pre-publish-check.ts, publish-packages.ts and verify-npm-packages.ts all read this file,
+ * so they stay in sync.
  */
 
 /**
@@ -20,11 +20,11 @@
  */
 export const PUBLISHED_PACKAGES = [
   'utils',
+  'config',
   'extractors',
   'git',
-  'config',
-  'history',
   'core',
+  'history',
   'cli',
   'vibe-validate', // Umbrella package
 ] as const;
