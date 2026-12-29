@@ -1,207 +1,160 @@
 ---
 name: caching-and-locking
-description: Use when debugging cache misses, unexpected cache hits, or
-  concurrency lock conflicts. Covers the git tree hash caching model, lock
-  scopes, --no-lock, --no-wait, and the vv cleanup-temp maintenance utility.
+description: Use when a vibe-validate step ran again or was skipped
+  unexpectedly, a run reports NOT VERIFIED, or two runs collide on the lock.
+  Covers what a recorded pass is keyed on, lock scopes, --no-wait, --no-lock and
+  cleanup-temp.
 ---
 
 # caching-and-locking
 
 ## When to use
 
-Reach for this skill when the mechanics of caching or locking matter — not the day-to-day workflow:
+- A step ran again when you expected it to be skipped, or was skipped when you expected it to run.
+- A run waits for another run, or ends with `NOT VERIFIED`.
+- You are choosing `locking.concurrencyScope` for a project with fixed ports or a shared database.
+- You are writing a background hook that must not wait.
+- You want to free the space of old output files.
 
-- Validation re-ran when you expected a cache hit, or hit the cache when you expected a re-run.
-- Two runs are colliding: `vv validate` reports "already running" or blocks waiting.
-- You need to choose a `locking.concurrencyScope` for a project with shared ports or databases.
-- You want to reclaim temp space via `vv cleanup-temp`.
-- You are configuring a background hook (pre-push, editor save, agent prompt) and need `--no-wait` semantics.
+For the daily validate and fix loop, see `vibe-validate:vv-validate-dev-loop`. For the configuration keys, see `vibe-validate:setting-up-projects`.
 
-For the day-to-day validate/fix/re-validate loop, see `vibe-validate:vv-validate-dev-loop`. For where `locking` lives in config, see `vibe-validate:setting-up-projects`.
+This page describes 0.21. On 0.20 the unit is the whole run instead of the step: results are git notes, there are no suites, and `--no-wait` has another exit code (noted below). `vv --version` tells you which one you have.
 
-## Git tree hash caching — the mental model
+## How results are reused
 
-The cache key is a **git tree hash**: a deterministic SHA-1 of the working tree contents.
+vv records which steps passed, for which content and on which runtime. A step is skipped only when a pass of the same step, for the same content and the same runtime, is recorded. Everything else runs.
 
-- Content-based. Same files → same hash. No timestamps.
-- Includes tracked changes **and** untracked-but-non-ignored files.
-- Excludes `.gitignore`'d files (so secrets and build artifacts don't leak into the key).
-- Computed against a *temporary* git index so it never touches the real index or staging area.
+A recorded pass counts when all three match:
 
-Validation results are stored as **git notes** keyed by that tree hash (`refs/notes/vibe-validate/validate/<tree-hash>`). Git notes are built into git, survive branch switches, and are content-addressable — perfect for a validation cache.
+| Part | What it is |
+|------|------------|
+| Content | The git tree hash of the working tree: tracked files plus untracked files that are not ignored. Timestamps and branch names do not matter, nor do line endings where git normalises them (`core.autocrlf` or `text` in `.gitattributes`). Submodule contents count. |
+| Step | Its name, command, working directory, `env` and `continueOnError`. Changing `timeout`, `description`, `needs`, `suites` or the phase does not make a recorded pass useless, but editing the config file changes the content. |
+| Runtime | Version of the Node.js or Bun that runs vv, operating system, CPU architecture, C library, and the value of each variable in `validation.cacheEnv` (default `CI` and `NODE_ENV`). |
 
-### Invariants
+Versions of other tools are not part of it, Bun included when only the steps use it. After updating one without changing a file, run `vv validate --force` once.
 
-- Same code → same hash → instant cache hit (sub-second return of the prior result).
-- Changed code → new hash → fresh validation run, stored under the new hash.
-- Switching branches to a tree you've validated before → cache hit, even if that was days ago.
-- Reverting to a prior state → cache hit, again, because tree hashes are content-addressed.
+What follows from this:
 
-### What the cache persists across
+- **A failure is never replayed.** The failed step runs again on the next run; the steps that passed are skipped. No flag is needed. (A step with `continueOnError` is the exception: its failure does not change the verdict, so it is not run again for the same content.)
+- **Suites share passes.** A suite is a named selection of steps. A step that passed in the `commit` suite is skipped when `default` contains it too.
+- **A step that passed can run again because of another one.** If a step has to run, the steps it depends on run first and the steps that depend on it run after it, even with a recorded pass, because vv records results and not files such as `dist/`, which may come from other content or be missing in a new worktree. `needs: [build]` on a step means exactly those steps, `needs: []` means none. Without `needs`, vv does not know, and counts every step of the suite before it: earlier phases, and in a phase that is not parallel the earlier steps of the same phase.
+- **Going back to earlier content is free.** Switch branches, revert or commit: if the files are the same, the passes still count.
+- **A step that did not run is never reported as passed.** A run ends as `PASSED`, `FAILED` or `NOT VERIFIED`. The last one means that vv has no answer.
 
-- Branch switches (if the resulting tree is identical to one already validated).
-- Git commits and merges that don't actually change file content.
-- Time passing — the cache is not TTL'd.
-- Worktree creation (the notes ref is shared across worktrees of the same repo).
+Results live in one git ref, `refs/vibe-validate/ledger`. It is local to the clone and shared by its worktrees. It is not pushed or fetched, so CI and your colleagues have their own. Only `git push --mirror` sends it along, with the extracted errors and branch names in it.
 
-## Why did validation re-run?
-
-A cache miss means the tree hash changed. Common culprits:
-
-- **An edit you made.** Any tracked file modification, new file, deletion, or rename changes the hash. Expected.
-- **A generated file that isn't gitignored.** `.tsbuildinfo`, `coverage/`, editor temp files, OS detritus (`.DS_Store`), or build outputs can slip into the tree hash. Add them to `.gitignore`.
-- **Lockfile updates.** `pnpm-lock.yaml`, `package-lock.json`, `yarn.lock` changing is deliberate invalidation — dependencies changed, validation should re-run.
-- **Line-ending normalization.** CRLF ↔ LF conversions rewrite content and change the hash. Configure `.gitattributes` consistently across the team.
-- **`--force` flag.** `vv validate --force` bypasses the cache unconditionally.
-- **Config change.** Editing `vibe-validate.config.yaml` changes the tree hash (it's a tracked file), so validation re-runs.
-
-Diagnose with:
+## Read what happened
 
 ```bash
-git status --short    # What's modified/untracked?
-git diff              # What exactly changed?
+vv validate           # says per step: CACHED, PASSED, FAILED, and why a step had to run
+vv validate --check   # asks only, runs nothing
+vv state              # the recorded answer for the current files, as YAML
+vv history list       # recent runs
 ```
 
-## Why didn't my change take effect?
+The verdict line sums it up:
 
-A cache hit when you expected a miss is rarer but more confusing. Possible causes:
-
-- **The change is in a `.gitignore`'d path.** Ignored files are excluded from the tree hash by design. If validation depends on one, either un-ignore it or trigger with `--force`.
-- **Environment variable or machine-level state.** Tree hashes capture files, not `process.env` or installed tool versions. A step that behaves differently based on external state will return a stale cached verdict.
-- **Non-deterministic step.** If a validation step is flaky or depends on network/clock, the cached "pass" may not reflect current reality. Investigate the step itself; don't paper over it with `--force` long-term.
-- **Submodule working-tree edits.** A modification inside a submodule doesn't automatically invalidate the parent repo's tree hash — vibe-validate handles this specifically, but older installations or unusual setups can drift. If in doubt, `vv validate --force`.
-
-Use `vv validate --force` as a one-shot diagnostic to confirm the cache is the issue, then fix the root cause (usually `.gitignore` or a non-deterministic step).
-
-## Inspecting the cache
-
-```bash
-vv state              # Current tree hash + cached result (YAML)
-vv history list       # Recent validation runs
-vv validate --check   # Exit 0 if cached pass, 1 otherwise; does not execute
+```
+PASSED suite=default tree=dac2d86c0b49 node=v24.21.0 (1 executed, 2 cached)
 ```
 
-Low-level (rarely needed):
+`vv validate --check` exits 0 when every step of the suite has a recorded pass, 1 when a failure is recorded, and 2 when there is no answer yet.
 
-```bash
-git write-tree                                          # Current tree hash
-git notes --ref=refs/notes/vibe-validate/validate list  # All cached entries
-```
+## A step ran again
 
-## Concurrency locking
+vv prints the reason above the steps, for example `never ran: Unit tests` or `recorded failure in run <id>: Unit tests`. Common causes:
 
-### What it prevents
+- **The files changed.** Look at `git status --short`. A generated file that is not ignored (`coverage/`, `.tsbuildinfo`, `.DS_Store`, build output) changes the content each time. Add it to `.gitignore`.
+- **The step failed last time.** It always runs again.
+- **A step that has to run depends on it, or it depends on that step.** Without `needs`, this applies to every step before and after the one that has to run; vv then says `run again, because ...` and names the steps on which to declare `needs`.
+- **It passed only in a suite without a step whose output it may read.** vv says `passed only in a run without <step>`. Name that step in `needs`, or declare `needs: []`.
+- **The runtime changed.** Another Node version, or `CI` set in one shell and not in the other.
+- **The pass was not recorded.** vv says so when it happens. It records no pass when the files changed during the run, when the run did not hold the lock (`--no-lock`, or the wait ran out), when it could not read the state of a submodule, for a step when an earlier step it depends on did not pass, or outside a git repository.
+- **`--force` was given.** It runs every step, recorded or not.
 
-Two `vv validate` runs racing in the same project can corrupt cache state, fight over ports, or stomp on shared test databases. vibe-validate acquires a lock at start and releases it on completion (or crash cleanup).
+If a step changes files that are not ignored, the passes of that run are not recorded, because the content at the end is not the content that was tested. Ignore the files or write them elsewhere.
 
-Defaults:
+## A step was skipped but should have run
 
-- **Enabled**: one validation at a time per lock scope.
-- **Wait mode**: a second run waits up to 5 minutes for the first to finish, then proceeds.
-- **Directory scope**: each working directory has its own lock, so independent worktrees run in parallel.
+The key covers files and runtime only. A step whose result depends on anything else can have a pass that is out of date:
 
-### Lock scopes
+- **An ignored file** such as `.env`, or `node_modules` after a manual change.
+- **An environment variable.** Add its name to `validation.cacheEnv`. Your list replaces the default, so keep `CI` and `NODE_ENV` in it. Never list a secret.
+- **The network, a database, the clock or a tool installed on the machine.**
 
-| Scope | Lock granularity | Use when |
-|-------|------------------|----------|
-| `directory` (default) | Per working directory | Unit tests only, no shared ports/databases, parallel worktrees desired |
-| `project` | Per project (auto-detected from git remote or `package.json` name) | Tests bind fixed ports, share a test database, or hold global state |
+Run `vv validate --force` once. If a step now fails, that failure replaces the old pass. Then remove the hidden dependency; do not make `--force` a habit.
 
-Set in `vibe-validate.config.yaml`:
+## Locking
 
+One validation runs at a time per lock scope, so that two runs do not fight over build output, ports or databases. A second run waits up to 300 seconds. When the first one finishes, the second asks for the recorded passes again, so for the same content it usually has nothing left to run. A run that has nothing to execute does not wait at all.
+
+| `locking.concurrencyScope` | One run at a time per | Use when |
+|----------------------------|-----------------------|----------|
+| `directory` (default) | working directory | Worktrees can validate in parallel |
+| `project` | project, across worktrees and clones | Steps use fixed ports or a shared database |
+
+<!-- config:partial -->
 ```yaml
 locking:
-  enabled: true              # default
-  concurrencyScope: project  # or: directory
-  projectId: my-app          # optional; auto-detected otherwise
+  concurrencyScope: project
+  projectId: my-app   # optional: default is the repository name from the git remote, then the package.json name
 ```
 
-Project ID detection order: git remote URL (stripped of path/`.git`) → `package.json` `name` field (scope stripped) → error if using `project` scope without either.
+### Flags
 
-For the full config shape, see `vibe-validate:setting-up-projects`.
+| Flag | Effect |
+|------|--------|
+| `--wait-timeout <seconds>` | How long to wait. When the time is over, vv runs without the lock and records no pass. `0` tries once. |
+| `--no-wait` | Do not wait. If another run holds the lock, end with `NOT VERIFIED` and exit code 3. On 0.20 the exit code is 0. |
+| `--no-lock` | Do not take the lock. The steps run, but no pass is recorded. |
 
-### CLI overrides
+To switch locking off for a project whose steps never disturb each other, set `locking.enabled: false`. Its passes are recorded as usual.
 
-- `vv validate --no-lock` — skip lock acquisition entirely for this run. One-off use: CI containers, manual debugging, isolated environments.
-- `vv validate --no-wait` — if a validation is already running, exit immediately with code 0 instead of waiting. Designed for background hooks (pre-push, agent prompt hooks, editor-save triggers) that must never block the user.
-- `vv validate --wait-timeout <seconds>` — override the default 300-second wait. Shorter for CI, longer for slow suites.
+### Background hooks
 
-### Lock vs. wait — they're independent
-
-- **Lock** = whether this run acquires the mutex at all.
-- **Wait** = whether this run blocks if someone else holds the mutex.
-
-So `--no-lock` allows concurrent runs (risky if scopes conflict); `--no-wait` plays nice with the lock but fails fast instead of queueing. Pick based on the scenario, not interchangeably.
-
-### Stale locks
-
-Locks are files under the system temp directory:
-
-- Directory scope: `/tmp/vibe-validate-<encoded-path>.lock`
-- Project scope: `/tmp/vibe-validate-project-<project-id>.lock`
-
-Crashed processes leave stale locks. vibe-validate detects dead PIDs and cleans them up on the next run, so persistent "already running" errors with no actual process are rare. If you hit one:
+A hook that must never make somebody wait uses `--no-wait`. Exit code 3 then means "another run is busy, nothing was verified". Let that through only where the check is a convenience:
 
 ```bash
-ps aux | grep vibe-validate       # Confirm nothing is actually running
-ls /tmp/vibe-validate*.lock       # See the stale lock
-rm /tmp/vibe-validate*.lock       # Remove it
-vv validate                       # Retry
+rc=0
+npx vibe-validate validate --no-wait || rc=$?
+[ "$rc" -eq 3 ] && exit 0   # busy: not verified, do not block
+exit "$rc"
 ```
 
-## `vv cleanup-temp` — reclaiming temp space
+Do not do this in a gate that others rely on, such as CI.
 
-Every validation run writes LLM-optimized YAML output to a temp file so `vv state` can surface it after the fact. Over time these accumulate.
+### Lock files
+
+They are in a private folder of your user under the system temp directory (`vibe-validate-<uid>/locks`). A running validation refreshes its lock. The lock of a process that died is taken over automatically after about a minute, so there is nothing to delete by hand. Two processes with different `TMPDIR` values do not see each other's locks.
+
+## Free space
+
+vv keeps the full output of commands in the same private temp folder. `cleanup-temp` deletes that of `vv run` (folder `runs`) and of validation steps (folder `steps`), except for a validation that is still going on:
 
 ```bash
-vv cleanup-temp                    # Delete files older than 7 days (default)
-vv cleanup-temp --older-than 30    # Keep last 30 days
-vv cleanup-temp --all              # Delete everything
-vv cleanup-temp --dry-run          # Preview what would be deleted
-vv cleanup-temp --yaml             # LLM-friendly output
+vv cleanup-temp --dry-run         # show what would go
+vv cleanup-temp                   # older than 7 days
+vv cleanup-temp --older-than 30
+vv cleanup-temp --all
 ```
 
-`cleanup-temp` does not touch git notes — the validation cache itself is unaffected. To prune cached validation results, use `vv history prune` (see `vibe-validate:vv-validate-dev-loop` for history commands).
+With `VV_TEMP_DIR` set, it cleans the two folders there. It never touches recorded results. To remove recorded results, use `vv history prune`, with `--dry-run` first. The affected steps then run again, and the entries are gone from `vv history`, which you may want for `vibe-validate:recovering-work`.
 
-`cleanup-temp` respects the same locking rules as `vv validate`: don't run it concurrently with an active validation in the same scope.
+## Problems
 
-## Diagnostic recipes
-
-### "Validation always re-runs"
-
-1. `git status --short` — is something generated but not ignored?
-2. `git write-tree` twice in a row with no edits — hash stable?
-3. If stable but cache always misses: `vv doctor` to confirm the notes ref exists and git is configured.
-4. Check for `.tsbuildinfo`, `coverage/`, editor dirs in the working tree — add to `.gitignore`.
-
-### "Validation never re-runs even after my edits"
-
-1. `git status --short` — is your change in an ignored path?
-2. `vv state` — does the reported `treeHash` match `git write-tree` output?
-3. Run `vv validate --force` once. If that produces a different result, the cache was stale for a reason worth understanding (non-deterministic step, env-dependent behavior) — investigate; don't adopt `--force` as a workaround.
-
-### "Locked every time"
-
-1. `ps aux | grep vibe-validate` — real process, or stale?
-2. If stale: `rm /tmp/vibe-validate*.lock`.
-3. If real but wrong scope (e.g., parallel worktrees blocking each other for unit-test-only code): switch `concurrencyScope` to `directory`.
-4. If the lock is doing its job but you need this specific run to skip it (CI in isolated containers): `--no-lock`.
-
-### "Background hook hangs on commit/push"
-
-The hook is waiting for the lock. Switch to `--no-wait` in the hook script — it exits immediately (code 0) when validation is already running, never blocking the user's commit or push.
-
-### "Want to reset the cache clean-room"
-
-```bash
-vv history prune --all     # Drop all cached validation results
-vv cleanup-temp --all      # Drop all temp output files
-vv validate --force        # Fresh validation from scratch
-```
+| You see | Do this |
+|---------|---------|
+| Every run executes every step | Compare the `tree=` value of two runs without an edit between them. If it differs, a step or tool writes files that are not ignored: `git status --short` shows them. If it is the same, read the reason vv prints. |
+| `NOT VERIFIED`, exit code 3 | Another run holds the lock and you passed `--no-wait`. Wait for it, or drop the flag. |
+| `NOT VERIFIED`, exit code 2 | `--check` found no answer. Run `vv validate`. |
+| Worktrees wait for each other | `concurrencyScope` is `project`. Use `directory` if the steps share nothing. |
+| A run waits, and you do not know for what | The message names the process id and start time of the run that holds the lock. |
+| The ledger or the lock folder is reported as unusable | Run `vv doctor`; it names the cause and the fix. |
 
 ## See also
 
-- `vibe-validate:vv-validate-dev-loop` — the day-to-day validate/fix/re-validate loop that benefits from this cache.
-- `vibe-validate:setting-up-projects` — where `locking.concurrencyScope` and other config keys live.
-- `vibe-validate:recovering-work` — using tree hashes and git notes as a recovery channel for lost files.
-- For the full git-notes-based tracking architecture: `docs/git-validation-tracking.md` at the repo root is the canonical reference.
+- `vibe-validate:vv-validate-dev-loop` for the daily loop.
+- `vibe-validate:setting-up-projects` for suites, `cacheEnv` and `locking`. The full list of keys is in its `configuration-reference.md`.
+- `vibe-validate:recovering-work` for getting files back from an earlier run.
+- How recorded results are stored: https://github.com/jdutton/vibe-validate/blob/main/docs/git-validation-tracking.md

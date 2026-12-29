@@ -7,6 +7,140 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-28
+
+**Upgrade because older versions could report a pass for code that nothing had checked.** The cases are listed first under Fixed. Entries marked **Breaking** are explained in the [migration guide](https://github.com/jdutton/vibe-validate/blob/main/docs/migration-0.21.md); `vibe-validate config --validate` lists what has to change in your configuration.
+
+### Security
+
+- **The CLI now declares `semver` `^7.8.6`** (GHSA-rfgr-cjwv-66j6, slow parsing of a crafted version range). A fresh install under the old `^7.7.3` range already resolves the patched release; the new floor moves an existing lockfile that holds an older one once it updates.
+
+- **Locks and saved command output are in a private folder per user.** On a machine with several users the old folders in the shared temp folder could be read, or prepared, by somebody else. The new one is readable only by you, and links planted in its place are not followed.
+
+- **Installing `vibe-validate` no longer installs vibe-agent-toolkit.** It brought hundreds of packages, and all known advisories except one in `zod`, for an install hook that did not work (see Fixed). Only the packages of vibe-validate and their own dependencies are installed now.
+
+- **Found secrets are no longer printed.** The commit hook runs gitleaks with `--redact` and secretlint with `--maskSecrets`, so terminals, CI logs and assistants see the file and the line only. A `scanCommand` of your own runs as you wrote it.
+
+### Added
+
+- **Suites: run a small set of checks for a commit and everything in CI.** Tag steps with `suites`, declare them under `validation.suites` (with `includes` and `optIn`), and run one with `--suite` on `validate`, `pre-commit` and `state`. A step that passed for one suite counts for every suite that contains it.
+
+- **`hooks.preCommit.suite` and `ci.suite`** choose the suite of the commit hook and of the workflow that `generate-workflow` writes.
+
+- **`needs` on a step** names earlier steps it depends on. They are added when the suite does not select them, and the step does not run when one of them failed. `needs: []` says that there are none. Declare it to run less: without it, a step counts as depending on every step before it, and those run again with it, because the build output on disk may come from other content.
+
+- **`validation.cacheEnv`** lists the environment variables whose values a pass depends on; the default is `CI` and `NODE_ENV`.
+
+- **`state` says for every suite** whether it is covered, failed or uncovered, and why.
+
+- **Flaky steps are named**: a step that failed and then passed on exactly the same content and runtime.
+
+- **`history prune --tree <hash>`** removes what is recorded for one tree.
+
+- **`doctor` has new checks**: CI lines that validate without the suite in `ci.suite`, submodules whose state cannot be determined, and history that an older version still writes. `-v` shows every check.
+
+### Changed
+
+- **Breaking: results are recorded per step, for the content and the runtime.** Only steps without a recorded pass run, with the steps they depend on and those that depend on them, and a recorded failure is never replayed as the answer. Older results are not read, so everything runs once after the update.
+
+- **Breaking: `CI` no longer selects steps.** A CI job or a script that runs more than the default suite passes `--suite`. `validate` says how many steps are outside the suite it ran.
+
+- **Breaking: `validate --no-wait` exits 3** when steps have to run while another run holds the lock.
+
+- **Breaking: YAML output.** Results have `verdict` and `suite`, and steps have `provenance` and `outcome`. A step that did not run this time has no `command`, `exitCode` or `passed`. The steps in `history --yaml` have no `command` or `exitCode`, and cached steps are not listed there. A skipped check in `doctor --yaml` has `passed: false` and `skipped: true`.
+
+- **Breaking: arguments are checked.** Commands refuse options and arguments they do not know, and options that take a number accept whole numbers only. Only `pre-commit` still accepts extra arguments, because hook managers append file names to it.
+
+- **Breaking: `doctor --yaml` exits 1 when a check failed**, as `doctor` does. It exited 0.
+
+- **Breaking: the API of `@vibe-validate/core`, `config`, `history` and `git`** changed with the new storage.
+
+- **`pre-commit` waits up to 300 seconds for another run**, and usually takes its result. It waited 30 seconds and then ran the same steps beside the other run.
+
+- **"Safe to commit." is printed only when it is true**: the commit suite passed, and git would commit exactly the content that was checked. Otherwise the output names the reason.
+
+- **A tree that is already covered is answered at once**, even while another run holds the lock.
+
+- **Breaking: more mistakes in a configuration are errors**, all reported at once: two steps with the same name, a step name that starts with `vv:`, and a shell operator such as `&&` in `ci.dependencyLockCheck.command`, which runs without a shell and could pass without checking anything.
+
+- **`validate` and `pre-commit` write a log of the whole run only with `--debug`**, in the folder of that run. They wrote one every time, where nothing deleted it.
+
+- **`cleanup-temp` also deletes the saved output of `validate` and `pre-commit`**, with the logs that older versions left, but never that of a run that is still going on. It also works below `VV_TEMP_DIR`, deletes only what has a name that vibe-validate gives, and stops when one of its folders is a link.
+
+- **`doctor` fails when the recorded results cannot be read** or the working tree cannot be hashed.
+
+### Fixed
+
+False passes:
+
+- **Steps skipped by `runScope` were recorded as passed**, so a local run could answer for checks that only CI runs, and the other way round.
+
+- **`validate --no-wait` exited 0 although nothing had been checked** when another run held the lock.
+
+- **Files that changed during a run got a pass** for content the steps had not seen. A pass is now recorded only when the content is the same after the run.
+
+- **In a hook of a linked worktree or a submodule, broken code could match an older pass**, because only part of the repository was hashed when the configuration is in a subfolder.
+
+- **A submodule whose state could not be read was left out without a word**, and so were the files of a submodule that is checked out but not initialized. Nothing is cached now until its state can be read.
+
+- **A configuration that was edited while a run waited for another one was ignored**, and the new content got a pass from the old steps. The configuration is now read again with the content.
+
+- **A run that had lost its lock, or never had it, recorded passes**, and could delete the lock of the run that took over. It now records only failures.
+
+- **`vibe-validate run` exited 0 without running the command** when an unknown option stood before it, or when the command had an option such as `--version`. It now exits 1 and names the unknown option; options after the command go to the command.
+
+- **`vibe-validate run` exited 0 when a signal ended the command**, for example when it ran out of memory. It now exits with 128 plus the signal number and names the signal.
+
+- **`vibe-validate run` cached passes it should not have**: of commands that changed files, and of commands that start vibe-validate themselves.
+
+- **A step that is itself `vibe-validate validate` could pass without building anything**, for example for a package in a monorepo, and the next step then read old build output. As a step, `validate` now always runs its steps.
+
+- **A run in which no step was executed or cached counted as passed.** It now fails.
+
+- **A partially staged file could be missed** with `diff.relative` set or after a rename, so the check saw other content than the commit.
+
+- **Secret scanning missed staged files**: those above a configuration in a subfolder, those not on disk (sparse checkout), and types such as svg. A commit is refused when no scanner can read a staged file.
+
+Other fixes:
+
+- **`npm install -g vibe-validate` no longer adds a plugin of another project to Claude Code.** It added the one of vibe-agent-toolkit and not the one of vibe-validate, although the README said so. The [README](https://github.com/jdutton/vibe-validate#claude-code-plugin) shows how to install the plugin.
+
+- **Breaking: `failFast: false`, `continueOnError` and `timeout` (in milliseconds) take effect.** They were accepted and ignored.
+
+- **Ctrl-C, SIGTERM, a closed terminal and a closed pipe stop the running steps** with their children. They used to keep running beside the next run, and a process they left behind could keep the run and its lock waiting.
+
+- **`git rm --cached .env` can be committed.** The secret scan no longer reads files that the commit deletes.
+
+- **`cleanup` works with a default branch that is not `main`.** It could delete that branch. It also no longer calls a branch safe to delete that exists only in your clone, prints how to restore each deleted branch, works on a detached HEAD, and `--dry-run` no longer switches branches. Without the GitHub CLI, or without an answer from GitHub, it fails before it switches branches, and the commands it prints work for names with characters that a shell reads.
+
+- **`history prune --older-than` with `--all` or `--run` is refused.** It ignored the number and removed everything.
+
+- **`--wait-timeout 0` tries once.** It waited 300 seconds.
+
+- **A hook no longer fails to start secretlint** with npm 11.21 on Windows in a pnpm project, and a scanner that could not run is not reported as a found secret.
+
+- **The dependency lock check works in a git hook** when the project has git dependencies.
+
+- **`pre-commit` works in projects without `package.json`**, such as Python, Go and Rust projects: the dependency lock check is skipped there, unless you set `ci.dependencyLockCheck.command`, for example to `uv lock --check`. When the check fails, it now names the install that updates the lock file and the setting that turns the check off.
+
+- **A git process that hangs while recorded results are read is stopped after 30 seconds without an answer**, and the read fails instead of waiting forever.
+
+- **`create-extractor` describes how to load the plugin it writes.** Its README showed settings that the configuration rejects.
+
+- **`init --template ... --setup-workflow --setup-hooks` writes the configuration too.** It wrote only the hook and failed. The workflow is now the one that `generate-workflow` writes and `doctor` expects, and `generate-workflow` now uses `ci.packageManager` when it is set, so it can write a different workflow than before.
+
+- **`VV_ROOT_DIR` says when it is ignored**, because the folder it names holds no build. The installed version ran instead, without a word.
+
+- **`snapshot` no longer suggests commands that replace your staged changes**, and says that git deletes snapshots after a while.
+
+### Removed
+
+- **Breaking: `runScope`.** A configuration that uses it stops with an error that names the steps and shows how to write the same thing with suites.
+
+- **Breaking: `init --fix-gitignore`.** There is no state file to ignore any more.
+
+- **The history in `refs/notes/vibe-validate/validate` and `runs`.** These refs are deleted automatically once nothing has written to them for 14 days.
+
 ## [0.20.2] - 2026-11-25
 
 ### Security
